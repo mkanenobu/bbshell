@@ -9,10 +9,11 @@ struct ArithParser {
     src: str
     pos: u64
     eval_enabled: bool
+    depth: u64
 }
 
-fn ArithParser.new(src: str) -> ArithParser {
-    ArithParser { src: src.clone(), pos: 0, eval_enabled: true }
+fn ArithParser.new(src: str, depth: u64) -> ArithParser {
+    ArithParser { src: src.clone(), pos: 0, eval_enabled: true, depth }
 }
 
 fn ArithParser.skip_ws(mut p: ArithParser) {
@@ -42,11 +43,31 @@ fn is_ident_cont(b: u8) -> bool {
     is_ident_start(b) || (b >= '0' && b <= '9')
 }
 
-fn read_var_int(st: bsh.state.ShellState, name: str) -> i64 needs { bsh.sys.Native } {
-    let val_s = st.get_var(name) ?? "0"
-    let trimmed = val_s.trim()
+fn eval_str_as_int(mut st: bsh.state.ShellState, raw: str, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let trimmed = raw.trim()
     if trimmed.len() == 0 { return 0 }
-    parse_int_literal(trimmed) ?? 0i64
+    if parse_int_literal(trimmed) is .Some(n) {
+        return n
+    }
+    if depth >= 16u64 {
+        fail ArithError { msg: "expression recursion level exceeded" }
+    }
+    eval_with_depth(trimmed, mut st, depth + 1u64)?
+}
+
+fn read_var_int(mut st: bsh.state.ShellState, name: str, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    match st.get_var(name) {
+        .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
+        .None => {
+            if st.nounset {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                fail ArithError { msg: "unbound variable" }
+            }
+            0
+        },
+    }
 }
 
 fn write_var_int(mut st: bsh.state.ShellState, name: str, val: i64) needs { bsh.sys.Native } {
@@ -141,11 +162,11 @@ fn ArithParser.eval_expr(mut p: ArithParser, mut st: bsh.state.ShellState) -> i6
     v
 }
 
-fn read_array_int(st: bsh.state.ShellState, name: str, idx: i64) -> i64 needs { bsh.sys.Native } {
-    let val_s = st.get_indexed_elem(name, idx) ?? "0"
-    let trimmed = val_s.trim()
-    if trimmed.len() == 0 { return 0 }
-    parse_int_literal(trimmed) ?? 0i64
+fn read_array_int(mut st: bsh.state.ShellState, name: str, idx: i64, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    match st.get_indexed_elem(name, idx) {
+        .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
+        .None => 0,
+    }
 }
 
 fn write_array_int(mut st: bsh.state.ShellState, name: str, idx: i64, val: i64) needs { bsh.sys.Native } {
@@ -193,9 +214,13 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
         let c3: u8 = if p.pos + 2 < p.src.len() { p.src.byte(p.pos + 2) } else { 0u8 }
         if ((c == '<' && c2 == '<') || (c == '>' && c2 == '>')) && c3 == '=' {
             p.pos = p.pos + 3
-            let cur = match arr_idx {
-                .Some(idx) => read_array_int(st, name, idx),
-                .None => read_var_int(st, name),
+            let cur = if p.eval_enabled {
+                match arr_idx {
+                    .Some(idx) => read_array_int(mut st, name, idx, p.depth)?,
+                    .None => read_var_int(mut st, name, p.depth)?,
+                }
+            } else {
+                0
             }
             let rhs = p.eval_assign(mut st)?
             if !p.eval_enabled { return 0 }
@@ -209,9 +234,13 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
         }
         if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^') && c2 == '=' {
             p.pos = p.pos + 2
-            let cur = match arr_idx {
-                .Some(idx) => read_array_int(st, name, idx),
-                .None => read_var_int(st, name),
+            let cur = if p.eval_enabled {
+                match arr_idx {
+                    .Some(idx) => read_array_int(mut st, name, idx, p.depth)?,
+                    .None => read_var_int(mut st, name, p.depth)?,
+                }
+            } else {
+                0
             }
             let rhs = p.eval_assign(mut st)?
             if !p.eval_enabled { return 0 }
@@ -517,12 +546,12 @@ fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i
             }
             p.pos = p.pos + 1
             if !p.eval_enabled { return 0 }
-            let next = read_array_int(st, name, idx) + delta
+            let next = read_array_int(mut st, name, idx, p.depth)? + delta
             write_array_int(mut st, name, idx, next)
             return next
         }
         if !p.eval_enabled { return 0 }
-        let next = read_var_int(st, name) + delta
+        let next = read_var_int(mut st, name, p.depth)? + delta
         write_var_int(mut st, name, next)
         return next
     }
@@ -613,7 +642,7 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
                 fail ArithError { msg: "expected ']' in array subscript" }
             }
             p.pos = p.pos + 1
-            let cur = read_array_int(st, name, idx)
+            let cur = if p.eval_enabled { read_array_int(mut st, name, idx, p.depth)? } else { 0 }
             if p.peek() == '+' && p.peek2() == '+' {
                 p.pos = p.pos + 2
                 if p.eval_enabled { write_array_int(mut st, name, idx, cur + 1) }
@@ -626,7 +655,7 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
             }
             return cur
         }
-        let cur = read_var_int(st, name)
+        let cur = if p.eval_enabled { read_var_int(mut st, name, p.depth)? } else { 0 }
         // Postfix ++ / --
         if p.peek() == '+' && p.peek2() == '+' {
             p.pos = p.pos + 2
@@ -643,18 +672,22 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     fail ArithError { msg: "unexpected token in arithmetic expression" }
 }
 
-pub fn eval(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn eval_with_depth(expr: str, mut st: bsh.state.ShellState, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
     let trimmed = expr.trim()
     if trimmed.len() == 0 {
         return 0
     }
-    let p = ArithParser.new(trimmed)
+    let p = ArithParser.new(trimmed, depth)
     let v = p.eval_expr(mut st)?
     p.skip_ws()
     if p.pos < p.src.len() {
         fail ArithError { msg: "trailing tokens in arithmetic expression" }
     }
     v
+}
+
+pub fn eval(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    eval_with_depth(expr, mut st, 0u64)?
 }
 
 test "arithmetic evaluation with ++, --, bitwise, comma, hex" {

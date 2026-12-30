@@ -237,12 +237,27 @@ fn expand_heredoc(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sy
     out
 }
 
-/// Evaluates a bash arithmetic expression after performing parameter/command expansion when `$` is present.
+fn strip_line_continuations(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' && i + 1 < s.len() && s.byte(i + 1) == '\n' {
+            i = i + 2
+        } else {
+            out.push_byte(s.byte(i))
+            i = i + 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Evaluates a bash arithmetic expression after performing parameter/command expansion when `$` or backticks are present.
 fn eval_arith_expanded(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { bsh.arith.ArithError } {
-    let expanded = if expr.contains("$") {
-        expand_prompt_vars(expr, mut st)
+    let clean = if expr.contains("\\\n") { strip_line_continuations(expr) } else { expr.clone() }
+    let expanded = if clean.contains("$") || clean.contains("`") {
+        expand_prompt_vars(clean, mut st)
     } else {
-        expr.clone()
+        clean
     }
     bsh.arith.eval(expanded, mut st)?
 }
@@ -494,6 +509,11 @@ fn expand_param(name: str, subscript: Option<str>, op: bsh.ast.ParamOp, mut st: 
             let idx = eval_arith_expanded(sub, mut st) ?? 0i64
             st.get_indexed_elem(name, idx)
         }
+        if op is .Keys || op is .Indirect {
+            let target = elem_opt ?? ""
+            if target.len() == 0 { return "" }
+            return st.get_param(target) ?? ""
+        }
         return expand_scalar_op(name, move elem_opt, op, mut st)
     }
 
@@ -618,26 +638,56 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
             }
         },
         .TrimPrefixShort(pat_w) => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
             bsh.pattern.strip_prefix_short(v, pat, st.opt_extglob)
         },
         .TrimPrefixLong(pat_w) => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
             bsh.pattern.strip_prefix_long(v, pat, st.opt_extglob)
         },
         .TrimSuffixShort(pat_w) => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
             bsh.pattern.strip_suffix_short(v, pat, st.opt_extglob)
         },
         .TrimSuffixLong(pat_w) => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
             bsh.pattern.strip_suffix_long(v, pat, st.opt_extglob)
         },
         .Slice { offset, length } => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let off = eval_arith_expanded(offset, mut st) ?? 0i64
             let len_opt: Option<i64> = match length {
@@ -647,12 +697,24 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
             slice_str(v, off, len_opt)
         },
         .Replace { pat, rep, all } => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let p = expand_word_pattern(pat, mut st)
             let r = expand_word_single(rep, mut st)
             bsh.pattern.replace_pattern(v, p, r, bsh.pattern.ReplaceOpts { all, extglob: st.opt_extglob })
         },
         .CaseMod { upper, all, pat } => {
+            if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
+                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                st.should_exit = true
+                st.exit_code = 127
+                return ""
+            }
             let v = val_opt ?? ""
             let pat_s: Option<str> = match pat {
                 .Some(pw) => .Some(expand_word_pattern(pw, mut st)),
@@ -837,6 +899,8 @@ fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str need
             let n = try { eval_arith_expanded(expr, mut st)? } catch {
                 e => {
                     bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                    st.arith_failed = true
+                    st.last_status = 1
                     0i64
                 }
             }
@@ -901,6 +965,41 @@ pub fn expand_word_single(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str 
     out
 }
 
+fn utf8_char_step(s: str, pos: u64) -> u64 {
+    if pos >= s.len() { return s.len() }
+    let b = s.byte(pos)
+    let w: u64 = if (b & 0x80u8) == 0u8 { 1u64 }
+        else if (b & 0xE0u8) == 0xC0u8 { 2u64 }
+        else if (b & 0xF0u8) == 0xE0u8 { 3u64 }
+        else if (b & 0xF8u8) == 0xF0u8 { 4u64 }
+        else { 1u64 }
+    let nx = pos + w
+    if nx > s.len() { s.len() } else { nx }
+}
+
+fn is_ifs_char_slice(ch: str, ifs: str) -> bool {
+    if ch.len() == 1 {
+        let b = ch.byte(0)
+        let i: u64 = 0
+        while i < ifs.len() {
+            if ifs.byte(i) == b { return true }
+            i = i + 1
+        }
+        return false
+    }
+    ifs.contains(ch)
+}
+
+fn is_ifs_ws_slice(ch: str, ifs: str) -> bool {
+    if ch.len() != 1 { return false }
+    let b = ch.byte(0)
+    (b == ' ' || b == '\t' || b == '\n') && is_ifs_char_slice(ch, ifs)
+}
+
+fn is_ifs_nonws_slice(ch: str, ifs: str) -> bool {
+    is_ifs_char_slice(ch, ifs) && !is_ifs_ws_slice(ch, ifs)
+}
+
 fn is_ifs_char(b: u8, ifs: str) -> bool {
     let i: u64 = 0
     while i < ifs.len() {
@@ -926,22 +1025,33 @@ fn split_ifs(s: str, ifs: str) -> Vec<str> {
     }
     let n = s.len()
     let i: u64 = 0
-    while i < n && is_ifs_ws(s.byte(i), ifs) {
-        i = i + 1
+    while i < n {
+        let nx = utf8_char_step(s, i)
+        if !is_ifs_ws_slice(s[i..nx], ifs) { break }
+        i = nx
     }
     while i < n {
         let start = i
-        while i < n && !is_ifs_char(s.byte(i), ifs) {
-            i = i + 1
+        while i < n {
+            let nx = utf8_char_step(s, i)
+            if is_ifs_char_slice(s[i..nx], ifs) { break }
+            i = nx
         }
         out.push(s[start..i].clone())
-        while i < n && is_ifs_ws(s.byte(i), ifs) {
-            i = i + 1
+        while i < n {
+            let nx = utf8_char_step(s, i)
+            if !is_ifs_ws_slice(s[i..nx], ifs) { break }
+            i = nx
         }
-        if i < n && is_ifs_nonws(s.byte(i), ifs) {
-            i = i + 1
-            while i < n && is_ifs_ws(s.byte(i), ifs) {
-                i = i + 1
+        if i < n {
+            let nx = utf8_char_step(s, i)
+            if is_ifs_nonws_slice(s[i..nx], ifs) {
+                i = nx
+                while i < n {
+                    let nx2 = utf8_char_step(s, i)
+                    if !is_ifs_ws_slice(s[i..nx2], ifs) { break }
+                    i = nx2
+                }
             }
         }
     }
@@ -1287,6 +1397,214 @@ fn word_has_unquoted_glob(w: bsh.ast.Word) -> bool {
     false
 }
 
+struct ExpandedField {
+    text: str
+    pat: str
+    has_glob: bool
+}
+
+struct FieldBuilder {
+    fields: Vec<ExpandedField>
+    cur_text: str
+    cur_pat: str
+    cur_has_glob: bool
+    has_cur: bool
+    pending_ws: bool
+    after_nonws: bool
+}
+
+fn FieldBuilder.new() -> FieldBuilder {
+    FieldBuilder {
+        fields: Vec.new<ExpandedField>(),
+        cur_text: "",
+        cur_pat: "",
+        cur_has_glob: false,
+        has_cur: false,
+        pending_ws: false,
+        after_nonws: false,
+    }
+}
+
+fn FieldBuilder.flush(mut fb: FieldBuilder) {
+    fb.fields.push(ExpandedField {
+        text: fb.cur_text.clone(),
+        pat: fb.cur_pat.clone(),
+        has_glob: fb.cur_has_glob,
+    })
+    fb.cur_text = ""
+    fb.cur_pat = ""
+    fb.cur_has_glob = false
+    fb.has_cur = false
+    fb.pending_ws = false
+}
+
+fn FieldBuilder.push_literal_text(mut fb: FieldBuilder, s: str, allow_glob: bool) {
+    if fb.pending_ws && fb.has_cur {
+        fb.flush()
+    }
+    fb.pending_ws = false
+    fb.after_nonws = false
+    fb.has_cur = true
+    fb.cur_text.push(s)
+    if allow_glob {
+        fb.cur_pat.push(s)
+        if has_glob_meta(s) { fb.cur_has_glob = true }
+    } else {
+        fb.cur_pat.push(escape_glob_chars(s))
+    }
+}
+
+fn FieldBuilder.feed_unquoted_ifs(mut fb: FieldBuilder, s: str, ifs: str) {
+    if ifs.len() == 0 {
+        if s.len() > 0 {
+            if fb.pending_ws && fb.has_cur {
+                fb.flush()
+            }
+            fb.pending_ws = false
+            fb.after_nonws = false
+            fb.has_cur = true
+            fb.cur_text.push(s)
+            fb.cur_pat.push(s)
+            if has_glob_meta(s) { fb.cur_has_glob = true }
+        }
+        return
+    }
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let nx = utf8_char_step(s, i)
+        let ch = s[i..nx]
+        if is_ifs_ws_slice(ch, ifs) {
+            if fb.has_cur {
+                fb.pending_ws = true
+            }
+            i = nx
+        } else if is_ifs_nonws_slice(ch, ifs) {
+            if fb.has_cur {
+                fb.flush()
+                fb.after_nonws = true
+            } else {
+                fb.fields.push(ExpandedField { text: "", pat: "", has_glob: false })
+                fb.after_nonws = true
+            }
+            i = nx
+        } else {
+            if fb.pending_ws && fb.has_cur {
+                fb.flush()
+            }
+            fb.pending_ws = false
+            fb.after_nonws = false
+            fb.has_cur = true
+            fb.cur_text.push(ch)
+            fb.cur_pat.push(ch)
+            if has_glob_meta(ch) { fb.cur_has_glob = true }
+            i = nx
+        }
+    }
+}
+
+fn try_unquoted_array_elems(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+    if try_expand_array_part(pp, mut st) is .Some(v) {
+        return .Some(move v)
+    }
+    if pp is .Param { name, subscript, op } {
+        if name == "*" && subscript.is_none() && (op is .Plain) {
+            return .Some(st.positional.clone())
+        }
+        if subscript is .Some(sub) {
+            if sub == "*" && (op is .Plain) {
+                return .Some(st.array_values(name))
+            }
+        }
+    }
+    .None
+}
+
+fn try_unquoted_param_branch_word(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> Option<bsh.ast.Word> needs { bsh.sys.Native } {
+    if pp is .Param { name, subscript, op } {
+        if subscript.is_none() {
+            let val_opt = st.get_param(name)
+            match op {
+                .Default(fb) => {
+                    let use_fb = match val_opt { .Some(v) => v.len() == 0, .None => true }
+                    if use_fb { return .Some(fb.clone()) }
+                },
+                .DefaultUnset(fb) => {
+                    if val_opt.is_none() { return .Some(fb.clone()) }
+                },
+                .Alt(alt) => {
+                    let use_alt = match val_opt { .Some(v) => v.len() > 0, .None => false }
+                    if use_alt { return .Some(alt.clone()) }
+                },
+                .AltUnset(alt) => {
+                    if val_opt.is_some() { return .Some(alt.clone()) }
+                },
+                _ => {},
+            }
+        }
+    }
+    .None
+}
+
+fn feed_word_parts(
+    parts: Vec<bsh.ast.WordPart>,
+    ifs: str,
+    split_literals: bool,
+    mut fb: FieldBuilder,
+    mut st: bsh.state.ShellState,
+) needs { bsh.sys.Native } {
+    let idx: u64 = 0
+    for p in parts {
+        match p {
+            .Literal(lit) => {
+                if !split_literals && idx == 0
+                    && (lit == "~" || lit.starts_with("~/") || lit == "~+" || lit.starts_with("~+/")
+                        || lit == "~-" || lit.starts_with("~-/"))
+                {
+                    let slash = lit.find("/") ?? lit.len()
+                    let t_exp = expand_tilde(lit[0..slash].clone(), st)
+                    fb.push_literal_text(t_exp, false)
+                    if slash < lit.len() {
+                        fb.push_literal_text(lit[slash..lit.len()].clone(), true)
+                    }
+                } else if split_literals {
+                    fb.feed_unquoted_ifs(lit, ifs)
+                } else {
+                    fb.push_literal_text(lit, true)
+                }
+            },
+            .SingleQuoted(s) => {
+                fb.push_literal_text(s, false)
+            },
+            .DoubleQuoted(inner) => {
+                let s = ""
+                for ip in inner {
+                    s.push(expand_part(ip, mut st))
+                }
+                fb.push_literal_text(s, false)
+            },
+            _ => {
+                if try_unquoted_array_elems(p, mut st) is .Some(elems) {
+                    let ei: u64 = 0
+                    while ei < elems.len() {
+                        if ei > 0 && fb.has_cur {
+                            fb.flush()
+                        }
+                        fb.feed_unquoted_ifs(elems[ei], ifs)
+                        ei = ei + 1
+                    }
+                } else if try_unquoted_param_branch_word(p, mut st) is .Some(branch_w) {
+                    feed_word_parts(branch_w.parts, ifs, true, mut fb, mut st)
+                } else {
+                    let val = expand_part(p, mut st)
+                    fb.feed_unquoted_ifs(val, ifs)
+                }
+            },
+        }
+        idx = idx + 1
+    }
+}
+
 pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
     let out = Vec.new<str>()
     let ifs = st.ifs()
@@ -1299,50 +1617,36 @@ pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> V
         }
     }
     for w in braced {
-        if try_expand_array_word(w, mut st) is .Some(elems) {
-            for e in move elems {
-                out.push(move e)
+        // Quoted array word like "$@" / "${arr[@]}" / "pre_${arr[@]}_suf"
+        if w.parts.len() == 1 && (w.parts[0] is .DoubleQuoted(_)) {
+            if try_expand_array_word(w, mut st) is .Some(elems) {
+                for e in move elems {
+                    out.push(move e)
+                }
+                continue
             }
-            continue
         }
-        let quoted = w.is_quoted() || word_param_branch_is_quoted(w, st)
-        let unquoted_glob = word_has_unquoted_glob(w)
-        let expanded = expand_word_single(w, mut st)
-        if quoted {
-            if unquoted_glob && !st.noglob {
-                let pat = expand_word_pattern(w, mut st)
-                let matches = expand_glob_with_opts(pat, st)
+        let fb = FieldBuilder.new()
+        feed_word_parts(w.parts, ifs, false, mut fb, mut st)
+        if fb.has_cur {
+            fb.flush()
+        }
+        for field in fb.fields {
+            if !st.noglob && field.has_glob {
+                let matches = expand_glob_with_opts(field.pat, st)
                 if matches.len() > 0 {
-                    for m in move matches { out.push(move m) }
+                    for m in move matches {
+                        out.push(move m)
+                    }
                 } else if st.opt_failglob {
-                    bsh.sys.write_stderr("bsh: no match: $expanded\n")
+                    bsh.sys.write_stderr("bsh: no match: ${field.text}\n")
                     st.glob_failed = true
                     st.last_status = 1
                 } else if !st.opt_nullglob {
-                    out.push(move expanded)
+                    out.push(field.text.clone())
                 }
             } else {
-                out.push(move expanded)
-            }
-        } else {
-            let fields = split_ifs(expanded, ifs)
-            for f in fields {
-                if !st.noglob && has_glob_meta(f) {
-                    let matches = expand_glob_with_opts(f, st)
-                    if matches.len() > 0 {
-                        for m in move matches {
-                            out.push(move m)
-                        }
-                    } else if st.opt_failglob {
-                        bsh.sys.write_stderr("bsh: no match: $f\n")
-                        st.glob_failed = true
-                        st.last_status = 1
-                    } else if !st.opt_nullglob {
-                        out.push(f.clone())
-                    }
-                } else {
-                    out.push(f.clone())
-                }
+                out.push(field.text.clone())
             }
         }
     }
@@ -2040,7 +2344,7 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             let name = arg.clone()
             if make_local {
                 st.mark_local(name)
-                if !flag_indexed && !flag_assoc && !clear_int && !clear_lower && !clear_upper && !clear_export {
+                if flag_indexed || flag_assoc || (!clear_int && !clear_lower && !clear_upper && !clear_export) {
                     let _ = st.unset_var_checked(name)
                 }
             }
@@ -5088,12 +5392,14 @@ fn exec_simple_inner(
     mut st: bsh.state.ShellState,
 ) -> i32 needs { bsh.sys.Native } {
     st.glob_failed = false
+    st.arith_failed = false
     let args = expand_words(words, mut st)
     if st.should_exit {
         return st.exit_code
     }
-    if st.glob_failed {
+    if st.glob_failed || st.arith_failed {
         st.glob_failed = false
+        st.arith_failed = false
         return 1
     }
 

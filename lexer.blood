@@ -241,7 +241,7 @@ fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool) -> (b
             push_lit(mut parts, mut lit)
             return (bsh.ast.Word.new(move parts), false)
         }
-        if stop_on_slash && c == '/' {
+        if stop_on_slash && c == '/' && (parts.len() > 0 || lit.len() > 0) {
             l.pos = l.pos + 1
             push_lit(mut parts, mut lit)
             return (bsh.ast.Word.new(move parts), true)
@@ -255,7 +255,11 @@ fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool) -> (b
         } else if c == '\\' {
             l.pos = l.pos + 1
             if !l.at_end() {
-                lit.push_byte(l.peek())
+                let nc = l.peek()
+                if stop_on_slash && (nc == '*' || nc == '?' || nc == '[' || nc == ']' || nc == '\\') {
+                    lit.push_byte('\\')
+                }
+                lit.push_byte(nc)
                 l.pos = l.pos + 1
             }
         } else if c == '$' {

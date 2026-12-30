@@ -123,6 +123,7 @@ pub struct ShellState {
     opt_extglob: bool
     opt_failglob: bool
     glob_failed: bool
+    arith_failed: bool
     comp_nospace: bool
     shopt_extra: Map<str, bool>
     lineno: u64
@@ -241,6 +242,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         opt_extglob: false,
         opt_failglob: false,
         glob_failed: false,
+        arith_failed: false,
         comp_nospace: false,
         shopt_extra: default_shopt_extra(),
         lineno: 1,
@@ -1228,8 +1230,26 @@ pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bs
         return .Some(std.text.from_utf8_lossy(fl.view_of()))
     }
     if name == "*" || name == "@" {
-        let ifs = st.ifs()
-        let sep = if ifs.len() > 0 { ifs[0..1].clone() } else { "" }
+        if st.positional.len() == 0 {
+            return .None
+        }
+        let sep = if name == "@" {
+            " "
+        } else {
+            let ifs = st.ifs()
+            if ifs.len() > 0 {
+                let b0 = ifs.byte(0)
+                let w: u64 = if (b0 & 0x80u8) == 0u8 { 1u64 }
+                    else if (b0 & 0xE0u8) == 0xC0u8 { 2u64 }
+                    else if (b0 & 0xF0u8) == 0xE0u8 { 3u64 }
+                    else if (b0 & 0xF8u8) == 0xF0u8 { 4u64 }
+                    else { 1u64 }
+                let lim = if w <= ifs.len() { w } else { ifs.len() }
+                ifs[0..lim].clone()
+            } else {
+                ""
+            }
+        }
         let out = ""
         let first = true
         for p in st.positional {
