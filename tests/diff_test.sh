@@ -233,6 +233,9 @@ run_bash_case "arith short-circuit &&, ||, ?: avoids side effects and div-by-0" 
 run_bash_case "CDPATH directory search" 'd=/tmp/bsh_cdp_$$; rm -rf "$d"; mkdir -p "$d/sub"; CDPATH="$d" cd sub >/dev/null && [[ "$(pwd)" == */sub ]] && echo cdp_ok; rm -rf "$d"'
 run_bash_case "wait -n waits for first finishing background job" 'sleep 0.04 & (sleep 0.2; exit 3) & wait -n; echo "first:$?"; wait; echo "done"'
 run_bash_case "mapfile -t -d '' NUL-delimited and -O origin" 'mapfile -t -d "" -O 2 arr < <(printf "a\0b\0"); echo "${#arr[@]}:${!arr[*]}:${arr[2]}:${arr[3]}"'
+run_bash_case "history -s, fc -lnr, and history -d match GNU Bash" 'history -c; history -s "alpha one"; history -s "beta two"; history -s "gamma three"; fc -lnr -2147483648; history -d 2; echo "---"; fc -ln -2147483648'
+run_bash_case "temp prefix assignment exports to command builtin child" 'last_hist=42 command env | grep "^last_hist=42$"; echo "after:${last_hist:-unset}"'
+run_bash_case "bind -x and bind -X shell command bindings" 'bind -m emacs-standard -x "\"\C-r\": __test_hist__" 2>/dev/null; bind -X 2>/dev/null | grep -q "__test_hist__" && echo bind_x_ok'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

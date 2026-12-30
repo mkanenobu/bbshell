@@ -697,6 +697,7 @@ enum StepAction {
     Eof,
     ClearScreen,
     Complete,
+    RunShellCmd(str),
 }
 
 fn key_canonical_name(key: Key) -> Option<str> {
@@ -769,31 +770,43 @@ fn Editor.run_named_action(mut ed: Editor, action: str) -> StepAction {
         ed.search_query = ""
         ed.search_saved_text = ed.buf.text.clone()
         ed.search_saved_cursor = ed.buf.cursor
-        ed.search_match = ed.find_history_match("", ed.history.len())
+        ed.update_search(ed.history.len())
         return .Continue
     }
     .Continue
 }
 
-fn Editor.handle_search_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -> StepAction {
+fn Editor.handle_search_key(
+    mut ed: Editor,
+    key: Key,
+    bindings: Map<str, str>,
+    shell_bindings: Map<str, str>,
+) -> StepAction {
     match key {
         .Resize => .Continue,
-        .CtrlR => {
-            let next_from = match ed.search_match {
-                .Some(idx) if idx > 0 => idx - 1,
-                _ => ed.history.len(),
+        .CtrlR | .Up | .CtrlP => {
+            if ed.search_match is .Some(idx) {
+                if idx > 0 {
+                    if ed.find_history_match(ed.search_query, idx - 1) is .Some(older) {
+                        ed.search_match = .Some(older)
+                        ed.buf.set(ed.history[older])
+                    }
+                }
+            } else {
+                ed.update_search(ed.history.len())
             }
-            ed.update_search(next_from)
             .Continue
         },
-        .CtrlS => {
-            let next_from = match ed.search_match {
-                .Some(idx) if idx + 1 < ed.history.len() => idx + 1,
-                _ => 0u64,
-            }
-            ed.search_match = ed.find_history_match_forward(ed.search_query, next_from)
+        .CtrlS | .Down | .CtrlN => {
             if ed.search_match is .Some(idx) {
-                ed.buf.set(ed.history[idx])
+                if idx + 1 < ed.history.len() {
+                    if ed.find_history_match_forward(ed.search_query, idx + 1) is .Some(newer) {
+                        ed.search_match = .Some(newer)
+                        ed.buf.set(ed.history[newer])
+                    }
+                }
+            } else {
+                ed.update_search(ed.history.len())
             }
             .Continue
         },
@@ -826,12 +839,17 @@ fn Editor.handle_search_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
         },
         _ => {
             ed.search_mode = false
-            ed.handle_normal_key(key, bindings)
+            ed.handle_normal_key(key, bindings, shell_bindings)
         },
     }
 }
 
-fn Editor.handle_normal_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -> StepAction {
+fn Editor.handle_normal_key(
+    mut ed: Editor,
+    key: Key,
+    bindings: Map<str, str>,
+    shell_bindings: Map<str, str>,
+) -> StepAction {
     if !(key is .Tab) {
         ed.last_was_tab = false
     }
@@ -841,7 +859,15 @@ fn Editor.handle_normal_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
     if !(key is .AltDot | .Resize) {
         ed.yank_arg_active = false
     }
-    // Check user `bind` keymap first
+    // Check `bind -x` shell-command bindings first
+    if shell_bindings.len() > 0 {
+        if key_canonical_name(key) is .Some(kname) {
+            if shell_bindings.get_view(kname) is .Some(cmd_v) {
+                return .RunShellCmd(cmd_v.to_owned())
+            }
+        }
+    }
+    // Check user `bind` keymap
     if bindings.len() > 0 {
         if key_canonical_name(key) is .Some(kname) {
             if bindings.get_view(kname) is .Some(action_v) {
@@ -922,7 +948,7 @@ fn Editor.handle_normal_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
             ed.search_query = ""
             ed.search_saved_text = ed.buf.text.clone()
             ed.search_saved_cursor = ed.buf.cursor
-            ed.search_match = ed.find_history_match("", ed.history.len())
+            ed.update_search(ed.history.len())
             .Continue
         },
         .Eof => .Eof,
@@ -930,11 +956,16 @@ fn Editor.handle_normal_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
     }
 }
 
-fn Editor.handle_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -> StepAction {
+fn Editor.handle_key(
+    mut ed: Editor,
+    key: Key,
+    bindings: Map<str, str>,
+    shell_bindings: Map<str, str>,
+) -> StepAction {
     if ed.search_mode {
-        ed.handle_search_key(key, bindings)
+        ed.handle_search_key(key, bindings, shell_bindings)
     } else {
-        ed.handle_normal_key(key, bindings)
+        ed.handle_normal_key(key, bindings, shell_bindings)
     }
 }
 
@@ -999,7 +1030,7 @@ pub fn builtin_names() -> Vec<str> {
     v.push("builtin"); v.push("cd"); v.push("command"); v.push("compgen")
     v.push("complete"); v.push("compopt"); v.push("continue"); v.push("declare"); v.push("dirs")
     v.push("echo"); v.push("eval"); v.push("exec"); v.push("exit")
-    v.push("export"); v.push("false"); v.push("fg"); v.push("getopts")
+    v.push("export"); v.push("false"); v.push("fc"); v.push("fg"); v.push("getopts")
     v.push("hash"); v.push("history"); v.push("jobs"); v.push("kill"); v.push("let")
     v.push("local"); v.push("mapfile"); v.push("popd"); v.push("printf")
     v.push("pushd"); v.push("pwd"); v.push("read"); v.push("readarray")
@@ -1460,6 +1491,102 @@ fn read_tty_key() -> Key needs { bsh.sys.Native } {
     .Char(std.text.from_utf8_lossy(bytes.view_of()))
 }
 
+/// Sanitizes control chars/newlines and truncates `s` to fit within `max_cols` terminal columns.
+fn truncate_preview_line(s: str, max_cols: u64) -> str {
+    if max_cols == 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    let used: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b < 32u8 || b == 127u8 {
+            if used + 1 > max_cols { break }
+            out.push_byte(' ')
+            used = used + 1
+            i = i + 1
+            continue
+        }
+        let nx = next_char_pos(s, i)
+        let ch = s[i..nx].clone()
+        let cw = display_width(ch)
+        if used + cw > max_cols {
+            break
+        }
+        out.push_str(ch)
+        used = used + cw
+        i = nx
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Collects up to `max_items` matching history entries starting from the active match downward.
+fn collect_search_preview(ed: Editor, max_items: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if ed.history.len() == 0 || max_items == 0 {
+        return out
+    }
+    let .Some(active_idx) = ed.search_match else {
+        return out
+    }
+    let seen = Set.new<str>()
+    let active_cmd = ed.history[active_idx].clone()
+    let _ = seen.insert(active_cmd.clone())
+    out.push(move active_cmd)
+
+    let i = active_idx
+    let scanned: u64 = 0
+    while i > 0 && out.len() < max_items && scanned < 20000u64 {
+        i = i - 1
+        scanned = scanned + 1
+        let cand = ed.history[i]
+        if ed.search_query.len() == 0 || cand.contains(ed.search_query) {
+            if seen.insert(cand.clone()) {
+                out.push(cand.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Parses `READLINE_POINT` (decimal or `0x...` hex such as fzf's `0x7fffffff`), clamped to `max_len`.
+fn parse_readline_point(raw: str, max_len: u64) -> u64 {
+    let s = raw.trim()
+    if s.len() == 0 { return 0u64 }
+    if s.starts_with("-") { return 0u64 }
+    if (s.starts_with("0x") || s.starts_with("0X")) && s.len() > 2 {
+        let val: u64 = 0
+        let i: u64 = 2
+        while i < s.len() {
+            let c = s.byte(i)
+            let d: u64 = if c >= '0' && c <= '9' {
+                (c - '0').to_u64()
+            } else if c >= 'a' && c <= 'f' {
+                (c - 'a').to_u64() + 10u64
+            } else if c >= 'A' && c <= 'F' {
+                (c - 'A').to_u64() + 10u64
+            } else {
+                break
+            }
+            if val >= max_len {
+                return max_len
+            }
+            val = val * 16u64 + d
+            i = i + 1
+        }
+        return if val > max_len { max_len } else { val }
+    }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(s)?)
+    } catch {
+        std.Overflow { .. } | std.Malformed { .. } => .None,
+    }
+    match parsed {
+        .Some(v) => if v > max_len { max_len } else { v },
+        .None => max_len,
+    }
+}
+
 fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
     let cols = bsh.sys.Native.tty_cols().to_u64()
     let out = std.bytes.Bytes.new()
@@ -1504,10 +1631,34 @@ fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
         out.push_str(" \r")
     }
 
-    // Move UP from `lay.end_row` to `lay.cursor_row`
-    if lay.end_row > lay.cursor_row {
+    // In Ctrl-R search mode, render up to 6 matching history candidates below the prompt
+    let extra_rows: u64 = 0
+    if ed.search_mode {
+        let preview = collect_search_preview(ed, 6u64)
+        let max_item_cols = if cols > 4u64 { cols - 4u64 } else { 2u64 }
+        let pi: u64 = 0
+        while pi < preview.len() {
+            out.push_str("\r\n")
+            let shown = truncate_preview_line(preview[pi], max_item_cols)
+            if pi == 0 {
+                out.push_str("\x1b[7m> ")
+                out.push_str(shown)
+                out.push_str("\x1b[0m")
+            } else {
+                out.push_str("\x1b[2m  ")
+                out.push_str(shown)
+                out.push_str("\x1b[0m")
+            }
+            extra_rows = extra_rows + 1
+            pi = pi + 1
+        }
+    }
+
+    // Move UP from `lay.end_row + extra_rows` to `lay.cursor_row`
+    let bottom_row = lay.end_row + extra_rows
+    if bottom_row > lay.cursor_row {
         out.push_str("\x1b[")
-        out.push_u64(lay.end_row - lay.cursor_row)
+        out.push_u64(bottom_row - lay.cursor_row)
         out.push_byte('A')
     }
     out.push_byte('\r')
@@ -1558,7 +1709,7 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
     render_line(prompt, mut ed)
     loop {
         let key = read_tty_key()
-        match ed.handle_key(key, st.key_bindings) {
+        match ed.handle_key(key, st.key_bindings, st.shell_bindings) {
             .Continue => render_line(prompt, mut ed),
             .ClearScreen => {
                 bsh.sys.write_stdout("\x1b[2J\x1b[H")
@@ -1567,6 +1718,54 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
             },
             .Complete => {
                 let _ = ed.apply_completion(mut st)
+                render_line(prompt, mut ed)
+            },
+            .RunShellCmd(cmd_str) => {
+                // Clear current prompt line and temporarily restore cooked TTY for interactive widgets (e.g. fzf)
+                let clr = std.bytes.Bytes.new()
+                if ed.rendered_cursor_row > 0 {
+                    clr.push_str("\x1b[")
+                    clr.push_u64(ed.rendered_cursor_row)
+                    clr.push_byte('A')
+                }
+                clr.push_str("\r\x1b[J")
+                let _ = bsh.sys.Native.write_fd(1, clr.view_of())
+                bsh.sys.Native.tty_raw_leave()
+
+                let saved_status = st.last_status
+                let pt_str = ""
+                std.text.push_u64(mut pt_str, ed.buf.cursor)
+                st.set_var("READLINE_LINE", ed.buf.text)
+                st.set_var("READLINE_POINT", pt_str)
+
+                let _ = bsh.exec.eval_str(mut st, cmd_str)
+
+                let new_line = st.get_var("READLINE_LINE") ?? ed.buf.text.clone()
+                let new_pt_raw = st.get_var("READLINE_POINT") ?? ""
+                st.unset_var("READLINE_LINE")
+                st.unset_var("READLINE_POINT")
+                st.last_status = saved_status
+
+                if st.history_dirty {
+                    ed.sync_from(st.history)
+                    st.history_dirty = false
+                }
+                if new_line != ed.buf.text {
+                    ed.push_undo()
+                    ed.buf.text = new_line
+                }
+                let pt = if new_pt_raw.len() > 0 {
+                    parse_readline_point(new_pt_raw, ed.buf.text.len())
+                } else {
+                    ed.buf.text.len()
+                }
+                ed.buf.cursor = ed.buf.text.floor_char_boundary(pt)
+
+                if st.should_exit {
+                    return .Eof
+                }
+                let _ = bsh.sys.Native.tty_raw_enter()
+                ed.rendered_cursor_row = 0
                 render_line(prompt, mut ed)
             },
             .Accept(line) => {
@@ -1594,34 +1793,34 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
 test "readline UTF-8 editing, kill ring Alt-Y, and Undo" {
     let ed = Editor.new()
     let empty_bind = Map.new<str, str>()
-    let _ = ed.handle_key(.Char("こ"), empty_bind)
-    let _ = ed.handle_key(.Char("ん"), empty_bind)
-    let _ = ed.handle_key(.Char("に"), empty_bind)
-    let _ = ed.handle_key(.Char("ち"), empty_bind)
-    let _ = ed.handle_key(.Char("は"), empty_bind)
+    let _ = ed.handle_key(.Char("こ"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("ん"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("に"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("ち"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("は"), empty_bind, empty_bind)
     assert ed.buf.text == "こんにちは"
     assert display_width(ed.buf.text) == 10
 
-    let _ = ed.handle_key(.Left, empty_bind)
-    let _ = ed.handle_key(.Left, empty_bind)
-    let _ = ed.handle_key(.Backspace, empty_bind)
+    let _ = ed.handle_key(.Left, empty_bind, empty_bind)
+    let _ = ed.handle_key(.Left, empty_bind, empty_bind)
+    let _ = ed.handle_key(.Backspace, empty_bind, empty_bind)
     assert ed.buf.text == "こんちは"
 
     // Undo restores deleted char!
-    let _ = ed.handle_key(.CtrlUnderscore, empty_bind)
+    let _ = ed.handle_key(.CtrlUnderscore, empty_bind, empty_bind)
     assert ed.buf.text == "こんにちは"
 
     // Multi-slot kill ring: kill "first", then kill "second", Ctrl-Y + Alt-Y cycles!
     ed.buf.set("first")
-    let _ = ed.handle_key(.CtrlU, empty_bind)
+    let _ = ed.handle_key(.CtrlU, empty_bind, empty_bind)
     ed.buf.set("second")
-    let _ = ed.handle_key(.CtrlU, empty_bind)
+    let _ = ed.handle_key(.CtrlU, empty_bind, empty_bind)
     assert ed.buf.text == ""
-    let _ = ed.handle_key(.CtrlY, empty_bind)
+    let _ = ed.handle_key(.CtrlY, empty_bind, empty_bind)
     assert ed.buf.text == "second"
-    let _ = ed.handle_key(.AltY, empty_bind)
+    let _ = ed.handle_key(.AltY, empty_bind, empty_bind)
     assert ed.buf.text == "first"
-    let _ = ed.handle_key(.AltY, empty_bind)
+    let _ = ed.handle_key(.AltY, empty_bind, empty_bind)
     assert ed.buf.text == "second"
 }
 
@@ -1650,8 +1849,9 @@ test "readline wrap layout, path escaping, HISTCONTROL, and bind" {
 
     // 4. Dynamic `bind` macro & action
     let binds = Map.new<str, str>()
+    let empty_shell = Map.new<str, str>()
     binds.insert("\\C-t", "\"hello_macro\"")
-    let _ = ed.handle_key(.CtrlT, binds)
+    let _ = ed.handle_key(.CtrlT, binds, empty_shell)
     assert ed.buf.text == "hello_macro"
 }
 
@@ -1663,36 +1863,36 @@ test "readline history navigation and Ctrl-R reverse search" {
     ed.add_history("echo second")
     ed.hist_idx = ed.history.len()
 
-    let _ = ed.handle_key(.Char("d"), empty_bind)
-    let _ = ed.handle_key(.Char("r"), empty_bind)
-    let _ = ed.handle_key(.Up, empty_bind)
+    let _ = ed.handle_key(.Char("d"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("r"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Up, empty_bind, empty_bind)
     assert ed.buf.text == "echo second"
-    let _ = ed.handle_key(.Up, empty_bind)
+    let _ = ed.handle_key(.Up, empty_bind, empty_bind)
     assert ed.buf.text == "git status"
-    let _ = ed.handle_key(.Down, empty_bind)
+    let _ = ed.handle_key(.Down, empty_bind, empty_bind)
     assert ed.buf.text == "echo second"
-    let _ = ed.handle_key(.Down, empty_bind)
+    let _ = ed.handle_key(.Down, empty_bind, empty_bind)
     assert ed.buf.text == "dr"
 
-    let _ = ed.handle_key(.CtrlR, empty_bind)
-    let _ = ed.handle_key(.Char("e"), empty_bind)
-    let _ = ed.handle_key(.Char("c"), empty_bind)
+    let _ = ed.handle_key(.CtrlR, empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("e"), empty_bind, empty_bind)
+    let _ = ed.handle_key(.Char("c"), empty_bind, empty_bind)
     assert ed.buf.text == "echo second"
     // Repeated Ctrl-R steps to older match; Ctrl-S steps forward again!
-    let _ = ed.handle_key(.CtrlR, empty_bind)
+    let _ = ed.handle_key(.CtrlR, empty_bind, empty_bind)
     assert ed.buf.text == "echo first"
-    let _ = ed.handle_key(.CtrlS, empty_bind)
+    let _ = ed.handle_key(.CtrlS, empty_bind, empty_bind)
     assert ed.buf.text == "echo second"
-    let act = ed.handle_key(.Enter, empty_bind)
+    let act = ed.handle_key(.Enter, empty_bind, empty_bind)
     assert act is .Accept(_)
 
     // Alt-. (yank-last-arg) inserts last word and cycles backwards through history
     ed.buf.set("cat ")
-    let _ = ed.handle_key(.AltDot, empty_bind)
+    let _ = ed.handle_key(.AltDot, empty_bind, empty_bind)
     assert ed.buf.text == "cat second"
-    let _ = ed.handle_key(.AltDot, empty_bind)
+    let _ = ed.handle_key(.AltDot, empty_bind, empty_bind)
     assert ed.buf.text == "cat status"
-    let _ = ed.handle_key(.AltDot, empty_bind)
+    let _ = ed.handle_key(.AltDot, empty_bind, empty_bind)
     assert ed.buf.text == "cat first"
 
     // Multi-word completion tokenizer (COMP_WORDS / COMP_CWORD)
@@ -1700,4 +1900,26 @@ test "readline history navigation and Ctrl-R reverse search" {
     assert t1.0.len() == 3 && t1.0[0] == "git" && t1.0[1] == "checkout" && t1.0[2] == "ma" && t1.1 == 2
     let t2 = tokenize_comp_words("echo ok && git log ", 19)
     assert t2.0.len() == 3 && t2.0[0] == "git" && t2.0[1] == "log" && t2.0[2] == "" && t2.1 == 2
+
+    // Ctrl-R preview collection, Up/Down navigation, READLINE_POINT parsing, and bind -x dispatch
+    let _ = ed.handle_key(.CtrlR, empty_bind, empty_bind)
+    let prev = collect_search_preview(ed, 6u64)
+    assert prev.len() == 3 && prev[0] == "echo second" && prev[1] == "git status" && prev[2] == "echo first"
+    let _ = ed.handle_key(.Up, empty_bind, empty_bind)
+    assert ed.buf.text == "git status"
+    let prev2 = collect_search_preview(ed, 6u64)
+    assert prev2.len() == 2 && prev2[0] == "git status" && prev2[1] == "echo first"
+    let _ = ed.handle_key(.Down, empty_bind, empty_bind)
+    assert ed.buf.text == "echo second"
+    let _ = ed.handle_key(.Esc, empty_bind, empty_bind)
+
+    assert parse_readline_point("0x7fffffff", 12u64) == 12u64
+    assert parse_readline_point("0x10", 100u64) == 16u64
+    assert parse_readline_point("5", 12u64) == 5u64
+    assert truncate_preview_line("a\nb\tcdef", 5u64) == "a b c"
+
+    let sh_binds = Map.new<str, str>()
+    sh_binds.insert("\\C-r", "__fzf_history__")
+    let sh_act = ed.handle_key(.CtrlR, empty_bind, sh_binds)
+    assert sh_act is .RunShellCmd(_)
 }
