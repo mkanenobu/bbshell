@@ -226,6 +226,13 @@ run_bash_case "declare +u removes variable attributes" 'declare -u V=abc; echo "
 run_bash_case "arith prefix ++arr[i] and postfix arr[i]++" 'a=(10 20); echo $((a[0]++)) $((++a[1])) "${a[0]}:${a[1]}"'
 run_bash_case "type -P resolves external PATH executable" 'type -P echo | grep -q "/echo$" && echo type_p_ok'
 run_bash_case "unquoted \${var:-\"a b\"} preserves inner double quotes" 'printf "<%s>" ${UNSET_X:-"a b"}; echo'
+run_bash_case "positional slicing \${@:off:len}, \${*:off}, and \${@: -2}" 'set -- a b c d e; printf "<%s>" "${@:2:2}"; echo "|${*:3}|${@: -2}|${@:1:2}"'
+run_bash_case "positional elementwise pattern ops \${@%_*}" 'set -- foo_1 bar_2; printf "<%s>" "${@%_*}"; echo'
+run_bash_case "POSIX character classes [[:digit:]] and [[:upper:]]" 's="a1b2"; shopt -s extglob; [[ "123" == +([[:digit:]]) ]] && echo re_ok; echo "${s//[[:digit:]]/X}"; case "Z" in [[:upper:]]) echo up_ok ;; esac'
+run_bash_case "arith short-circuit &&, ||, ?: avoids side effects and div-by-0" 'x=0; echo $(( 0 && (x=1) )) $(( 1 || (x=2) )) $(( 0 && 1/0 )) $(( 1 ? 10 : 1/0 )) "x=$x"'
+run_bash_case "CDPATH directory search" 'd=/tmp/bsh_cdp_$$; rm -rf "$d"; mkdir -p "$d/sub"; CDPATH="$d" cd sub >/dev/null && [[ "$(pwd)" == */sub ]] && echo cdp_ok; rm -rf "$d"'
+run_bash_case "wait -n waits for first finishing background job" 'sleep 0.04 & (sleep 0.2; exit 3) & wait -n; echo "first:$?"; wait; echo "done"'
+run_bash_case "mapfile -t -d '' NUL-delimited and -O origin" 'mapfile -t -d "" -O 2 arr < <(printf "a\0b\0"); echo "${#arr[@]}:${!arr[*]}:${arr[2]}:${arr[3]}"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

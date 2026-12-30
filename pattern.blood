@@ -31,6 +31,40 @@ pub fn match_pattern_with(pat: str, text: str, opts: MatchOpts) -> bool {
     }
 }
 
+fn match_posix_class(cls: str, ch: u8) -> bool {
+    if cls == "digit" { return ch >= '0' && ch <= '9' }
+    if cls == "lower" { return ch >= 'a' && ch <= 'z' }
+    if cls == "upper" { return ch >= 'A' && ch <= 'Z' }
+    if cls == "alpha" { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') }
+    if cls == "alnum" { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') }
+    if cls == "word" { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' }
+    if cls == "space" { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == 11u8 || ch == 12u8 }
+    if cls == "blank" { return ch == ' ' || ch == '\t' }
+    if cls == "xdigit" { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') }
+    if cls == "cntrl" { return ch < 32u8 || ch == 127u8 }
+    if cls == "graph" { return ch >= 33u8 && ch <= 126u8 }
+    if cls == "print" { return ch >= 32u8 && ch <= 126u8 }
+    if cls == "punct" {
+        return ch >= 33u8 && ch <= 126u8
+            && !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+    }
+    false
+}
+
+fn find_posix_class_end(pat: str, i: u64) -> Option<u64> {
+    if i + 4 >= pat.len() || pat.byte(i) != '[' || pat.byte(i + 1) != ':' {
+        return .None
+    }
+    let j = i + 2
+    while j + 1 < pat.len() {
+        if pat.byte(j) == ':' && pat.byte(j + 1) == ']' {
+            return .Some(j + 2)
+        }
+        j = j + 1
+    }
+    .None
+}
+
 fn match_bracket(pat: str, start: u64, ch: u8) -> Option<u64> {
     let n = pat.len()
     let i = start + 1 // skip '['
@@ -49,6 +83,14 @@ fn match_bracket(pat: str, start: u64, ch: u8) -> Option<u64> {
             return if ok { .Some(i + 1) } else { .None }
         }
         first = false
+        if find_posix_class_end(pat, i) is .Some(cls_end) {
+            let cls_name = pat[i + 2..cls_end - 2]
+            if match_posix_class(cls_name, ch) {
+                matched = true
+            }
+            i = cls_end
+            continue
+        }
         let lo = c
         if c == '\\' && i + 1 < n {
             i = i + 1
@@ -83,7 +125,9 @@ fn bracket_close(pat: str, start: u64) -> Option<u64> {
             return .Some(i + 1)
         }
         first = false
-        if c == '\\' && i + 1 < n {
+        if find_posix_class_end(pat, i) is .Some(cls_end) {
+            i = cls_end
+        } else if c == '\\' && i + 1 < n {
             i = i + 2
         } else {
             i = i + 1

@@ -8,10 +8,11 @@ pub struct ArithError {
 struct ArithParser {
     src: str
     pos: u64
+    eval_enabled: bool
 }
 
 fn ArithParser.new(src: str) -> ArithParser {
-    ArithParser { src: src.clone(), pos: 0 }
+    ArithParser { src: src.clone(), pos: 0, eval_enabled: true }
 }
 
 fn ArithParser.skip_ws(mut p: ArithParser) {
@@ -181,9 +182,11 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
         if c == '=' && c2 != '=' {
             p.pos = p.pos + 1
             let rhs = p.eval_assign(mut st)?
-            match arr_idx {
-                .Some(idx) => write_array_int(mut st, name, idx, rhs),
-                .None => write_var_int(mut st, name, rhs),
+            if p.eval_enabled {
+                match arr_idx {
+                    .Some(idx) => write_array_int(mut st, name, idx, rhs),
+                    .None => write_var_int(mut st, name, rhs),
+                }
             }
             return rhs
         }
@@ -195,6 +198,7 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
                 .None => read_var_int(st, name),
             }
             let rhs = p.eval_assign(mut st)?
+            if !p.eval_enabled { return 0 }
             let sh = (rhs & 63i64).to_u64()
             let res: i64 = if c == '<' { (cur.to_u64() << sh).to_i64() } else { cur >> sh.to_i64() }
             match arr_idx {
@@ -210,6 +214,7 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
                 .None => read_var_int(st, name),
             }
             let rhs = p.eval_assign(mut st)?
+            if !p.eval_enabled { return 0 }
             let res: i64 = if c == '+' { cur + rhs }
                 else if c == '-' { cur - rhs }
                 else if c == '*' { cur * rhs }
@@ -239,13 +244,18 @@ fn ArithParser.eval_ternary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     p.skip_ws()
     if p.peek() == '?' {
         p.pos = p.pos + 1
+        let prev = p.eval_enabled
+        p.eval_enabled = prev && (cond != 0)
         let tval = p.eval_expr(mut st)?
+        p.eval_enabled = prev
         p.skip_ws()
         if p.peek() != ':' {
             fail ArithError { msg: "expected ':' in ternary expression" }
         }
         p.pos = p.pos + 1
+        p.eval_enabled = prev && (cond == 0)
         let fval = p.eval_ternary(mut st)?
+        p.eval_enabled = prev
         return if cond != 0 { tval } else { fval }
     }
     cond
@@ -257,7 +267,10 @@ fn ArithParser.eval_log_or(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
         p.skip_ws()
         if p.peek() == '|' && p.peek2() == '|' {
             p.pos = p.pos + 2
+            let prev = p.eval_enabled
+            p.eval_enabled = prev && (v == 0)
             let rhs = p.eval_log_and(mut st)?
+            p.eval_enabled = prev
             v = if v != 0 || rhs != 0 { 1 } else { 0 }
         } else {
             break
@@ -272,7 +285,10 @@ fn ArithParser.eval_log_and(mut p: ArithParser, mut st: bsh.state.ShellState) ->
         p.skip_ws()
         if p.peek() == '&' && p.peek2() == '&' {
             p.pos = p.pos + 2
+            let prev = p.eval_enabled
+            p.eval_enabled = prev && (v != 0)
             let rhs = p.eval_bit_or(mut st)?
+            p.eval_enabled = prev
             v = if v != 0 && rhs != 0 { 1 } else { 0 }
         } else {
             break
@@ -442,6 +458,7 @@ fn ArithParser.eval_pow(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64
     if p.peek() == '*' && p.peek2() == '*' {
         p.pos = p.pos + 2
         let exp = p.eval_pow(mut st)?
+        if !p.eval_enabled { return 0 }
         return int_pow(base, exp)?
     }
     base
@@ -455,15 +472,17 @@ fn ArithParser.eval_mul(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64
         if c == '*' && p.peek2() != '*' {
             p.pos = p.pos + 1
             let rhs = p.eval_pow(mut st)?
-            v = v * rhs
+            v = if p.eval_enabled { v * rhs } else { 0 }
         } else if c == '/' {
             p.pos = p.pos + 1
             let rhs = p.eval_pow(mut st)?
+            if !p.eval_enabled { v = 0; continue }
             if rhs == 0 { fail ArithError { msg: "division by 0" } }
             v = v / rhs
         } else if c == '%' {
             p.pos = p.pos + 1
             let rhs = p.eval_pow(mut st)?
+            if !p.eval_enabled { v = 0; continue }
             if rhs == 0 { fail ArithError { msg: "division by 0" } }
             v = v % rhs
         } else {
@@ -497,10 +516,12 @@ fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i
                 fail ArithError { msg: "expected ']' in array subscript" }
             }
             p.pos = p.pos + 1
+            if !p.eval_enabled { return 0 }
             let next = read_array_int(st, name, idx) + delta
             write_array_int(mut st, name, idx, next)
             return next
         }
+        if !p.eval_enabled { return 0 }
         let next = read_var_int(st, name) + delta
         write_var_int(mut st, name, next)
         return next
@@ -595,12 +616,12 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
             let cur = read_array_int(st, name, idx)
             if p.peek() == '+' && p.peek2() == '+' {
                 p.pos = p.pos + 2
-                write_array_int(mut st, name, idx, cur + 1)
+                if p.eval_enabled { write_array_int(mut st, name, idx, cur + 1) }
                 return cur
             }
             if p.peek() == '-' && p.peek2() == '-' {
                 p.pos = p.pos + 2
-                write_array_int(mut st, name, idx, cur - 1)
+                if p.eval_enabled { write_array_int(mut st, name, idx, cur - 1) }
                 return cur
             }
             return cur
@@ -609,12 +630,12 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
         // Postfix ++ / --
         if p.peek() == '+' && p.peek2() == '+' {
             p.pos = p.pos + 2
-            write_var_int(mut st, name, cur + 1)
+            if p.eval_enabled { write_var_int(mut st, name, cur + 1) }
             return cur
         }
         if p.peek() == '-' && p.peek2() == '-' {
             p.pos = p.pos + 2
-            write_var_int(mut st, name, cur - 1)
+            if p.eval_enabled { write_var_int(mut st, name, cur - 1) }
             return cur
         }
         return cur
