@@ -8,6 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -415,7 +418,39 @@ int32_t bsh_execvp_packed(const uint8_t *packed, size_t packed_len) {
     }
     argv[idx] = NULL;
 
-    execvp(argv[0], argv);
+    if (strchr(argv[0], '/') != NULL) {
+        execv(argv[0], argv);
+        if (errno == ENOEXEC) {
+            char self_path[4096];
+            int have_self = 0;
+#ifdef __APPLE__
+            uint32_t sz = (uint32_t)sizeof(self_path);
+            if (_NSGetExecutablePath(self_path, &sz) == 0) {
+                have_self = 1;
+            }
+#else
+            ssize_t n = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1);
+            if (n > 0) {
+                self_path[n] = '\0';
+                have_self = 1;
+            }
+#endif
+            if (have_self) {
+                char **sh_argv = (char **)calloc(count + 2, sizeof(char *));
+                if (sh_argv) {
+                    sh_argv[0] = self_path;
+                    for (size_t k = 0; k < count; k++) {
+                        sh_argv[k + 1] = argv[k];
+                    }
+                    sh_argv[count + 1] = NULL;
+                    execv(self_path, sh_argv);
+                    free(sh_argv);
+                }
+            }
+        }
+    } else {
+        execvp(argv[0], argv);
+    }
     int err = errno;
     write_err_msg(argv[0], strerror(err));
     free(argv);

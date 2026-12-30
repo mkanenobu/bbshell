@@ -70,6 +70,11 @@ pub struct SavedOpts {
     allexport: bool
 }
 
+pub struct HashEntry {
+    path: str
+    hits: u64
+}
+
 pub struct ShellState {
     vars: Map<str, VarCell>
     exported: Set<str>
@@ -128,11 +133,15 @@ pub struct ShellState {
     exec_direct: bool
     comp_nospace: bool
     shopt_extra: Map<str, bool>
+    seto_extra: Map<str, bool>
+    cmd_hash: Map<str, HashEntry>
     lineno: u64
     opt_char_pos: u64
     rng_state: u64
     start_sec: i64
     in_cond_depth: u64
+    in_dquote_depth: u64
+    cmd_subst_count: u64
     in_exit_trap: bool
     in_err_trap: bool
     in_debug_trap: bool
@@ -147,8 +156,11 @@ pub struct ShellState {
 
 fn default_shopt_extra() -> Map<str, bool> {
     let m = Map.new<str, bool>()
-    m.insert("autocd", false)
+    m.insert("array_expand_once", false)
     m.insert("assoc_expand_once", false)
+    m.insert("autocd", false)
+    m.insert("bash_source_fullpath", false)
+    m.insert("cdable_vars", false)
     m.insert("cdspell", false)
     m.insert("checkhash", false)
     m.insert("checkjobs", false)
@@ -161,12 +173,15 @@ fn default_shopt_extra() -> Map<str, bool> {
     m.insert("compat42", false)
     m.insert("compat43", false)
     m.insert("compat44", false)
+    m.insert("complete_fullquote", true)
     m.insert("direxpand", false)
     m.insert("dirspell", false)
     m.insert("execfail", false)
+    m.insert("extdebug", false)
     m.insert("extquote", true)
     m.insert("force_fignore", true)
     m.insert("globasciiranges", true)
+    m.insert("globskipdots", true)
     m.insert("globstar", false)
     m.insert("gnu_errfmt", false)
     m.insert("histappend", false)
@@ -174,6 +189,7 @@ fn default_shopt_extra() -> Map<str, bool> {
     m.insert("histverify", false)
     m.insert("hostcomplete", true)
     m.insert("huponexit", false)
+    m.insert("inherit_errexit", false)
     m.insert("interactive_comments", true)
     m.insert("lithist", false)
     m.insert("localvar_inherit", false)
@@ -181,12 +197,38 @@ fn default_shopt_extra() -> Map<str, bool> {
     m.insert("login_shell", false)
     m.insert("mailwarn", false)
     m.insert("no_empty_cmd_completion", false)
+    m.insert("noexpand_translation", false)
+    m.insert("patsub_replacement", true)
     m.insert("progcomp", true)
     m.insert("progcomp_alias", false)
     m.insert("promptvars", true)
+    m.insert("restricted_shell", false)
     m.insert("shift_verbose", false)
     m.insert("sourcepath", true)
+    m.insert("varredir_close", false)
     m.insert("xpg_echo", false)
+    m
+}
+
+fn default_seto_extra() -> Map<str, bool> {
+    let m = Map.new<str, bool>()
+    m.insert("braceexpand", true)
+    m.insert("emacs", false)
+    m.insert("hashall", true)
+    m.insert("histexpand", false)
+    m.insert("history", false)
+    m.insert("ignoreeof", false)
+    m.insert("interactive-comments", true)
+    m.insert("keyword", false)
+    m.insert("monitor", false)
+    m.insert("nolog", false)
+    m.insert("notify", false)
+    m.insert("onecmd", false)
+    m.insert("physical", false)
+    m.insert("posix", false)
+    m.insert("privileged", false)
+    m.insert("verbose", false)
+    m.insert("vi", false)
     m
 }
 
@@ -241,7 +283,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         opt_nocaseglob: false,
         opt_nocasematch: false,
         opt_lastpipe: false,
-        opt_expand_aliases: true,
+        opt_expand_aliases: false,
         opt_extglob: false,
         opt_failglob: false,
         glob_failed: false,
@@ -249,11 +291,15 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         exec_direct: false,
         comp_nospace: false,
         shopt_extra: default_shopt_extra(),
+        seto_extra: default_seto_extra(),
+        cmd_hash: Map.new<str, HashEntry>(),
         lineno: 1,
         opt_char_pos: 0,
         rng_state: 0x5DEECE66Du64,
         start_sec: 0,
         in_cond_depth: 0,
+        in_dquote_depth: 0,
+        cmd_subst_count: 0,
         in_exit_trap: false,
         in_err_trap: false,
         in_debug_trap: false,
@@ -817,15 +863,23 @@ pub fn ShellState.declare_indexed(mut st: ShellState, name: str) -> bool needs {
         bsh.sys.write_stderr("bsh: $name: readonly variable\n")
         return false
     }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
     if st.vars.get_view(name) is .Some(c) {
         if c.val is .Indexed(_) { return true }
+        exported = c.exported
+        integer = c.integer
+        lower = c.lower
+        upper = c.upper
     }
     let arr = IndexedArray.new()
     if st.get_var(name) is .Some(old) {
         arr.elems.insert(0i64, move old)
         arr.max_key = 0
     }
-    st.vars.insert(name.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+    st.vars.insert(name.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported, integer, lower, upper })
     true
 }
 
@@ -834,10 +888,38 @@ pub fn ShellState.declare_assoc(mut st: ShellState, name: str) -> bool needs { b
         bsh.sys.write_stderr("bsh: $name: readonly variable\n")
         return false
     }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
     if st.vars.get_view(name) is .Some(c) {
         if c.val is .Assoc(_) { return true }
+        exported = c.exported
+        integer = c.integer
+        lower = c.lower
+        upper = c.upper
     }
-    st.vars.insert(name.clone(), VarCell { val: .Assoc(Map.new<str, str>()), readonly: false, exported: false })
+    st.vars.insert(name.clone(), VarCell { val: .Assoc(Map.new<str, str>()), readonly: false, exported, integer, lower, upper })
+    true
+}
+
+pub fn ShellState.clear_assoc_array(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        return false
+    }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
+    if st.vars.get_view(rname) is .Some(c) {
+        exported = c.exported
+        integer = c.integer
+        lower = c.lower
+        upper = c.upper
+    }
+    st.vars.insert(rname.clone(), VarCell { val: .Assoc(Map.new<str, str>()), readonly: false, exported, integer, lower, upper })
     true
 }
 
@@ -859,7 +941,17 @@ pub fn ShellState.clear_indexed_array(mut st: ShellState, name: str) -> bool nee
         bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
-    st.vars.insert(rname.clone(), VarCell { val: .Indexed(IndexedArray.new()), readonly: false, exported: false })
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
+    if st.vars.get_view(rname) is .Some(c) {
+        exported = c.exported
+        integer = c.integer
+        lower = c.lower
+        upper = c.upper
+    }
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(IndexedArray.new()), readonly: false, exported, integer, lower, upper })
     true
 }
 
@@ -869,14 +961,24 @@ pub fn ShellState.set_indexed_array(mut st: ShellState, name: str, items: Vec<st
         bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
+    if st.vars.get_view(rname) is .Some(c) {
+        exported = c.exported
+        integer = c.integer
+        lower = c.lower
+        upper = c.upper
+    }
     let arr = IndexedArray.new()
     let idx: i64 = 0
     for item in items {
-        arr.elems.insert(idx, item.clone())
+        arr.elems.insert(idx, transform_case(item, lower, upper))
         idx = idx + 1
     }
     arr.max_key = idx - 1
-    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported, integer, lower, upper })
     true
 }
 
@@ -886,27 +988,37 @@ pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec
         bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
     // Move existing array out of the map to mutate in place in O(1) without cloning the map!
     let arr = match st.vars.remove(rname) {
-        .Some(c) => match c.val {
-            .Indexed(existing) => existing,
-            .Scalar(s) => {
-                let na = IndexedArray.new()
-                na.elems.insert(0i64, move s)
-                na.max_key = 0
-                na
-            },
-            .Assoc(_) | .Nameref(_) => IndexedArray.new(),
+        .Some(c) => {
+            exported = c.exported
+            integer = c.integer
+            lower = c.lower
+            upper = c.upper
+            match c.val {
+                .Indexed(existing) => existing,
+                .Scalar(s) => {
+                    let na = IndexedArray.new()
+                    na.elems.insert(0i64, move s)
+                    na.max_key = 0
+                    na
+                },
+                .Assoc(_) | .Nameref(_) => IndexedArray.new(),
+            }
         },
         .None => IndexedArray.new(),
     }
     let next_idx = arr.max_key + 1
     for item in items {
-        arr.elems.insert(next_idx, item.clone())
+        arr.elems.insert(next_idx, transform_case(item, lower, upper))
         arr.max_key = next_idx
         next_idx = next_idx + 1
     }
-    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported, integer, lower, upper })
     true
 }
 
@@ -916,22 +1028,32 @@ pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val:
         bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
     let arr = match st.vars.remove(rname) {
-        .Some(c) => match c.val {
-            .Indexed(existing) => existing,
-            .Scalar(s) => {
-                let na = IndexedArray.new()
-                na.elems.insert(0i64, move s)
-                na.max_key = 0
-                na
-            },
-            .Assoc(_) | .Nameref(_) => IndexedArray.new(),
+        .Some(c) => {
+            exported = c.exported
+            integer = c.integer
+            lower = c.lower
+            upper = c.upper
+            match c.val {
+                .Indexed(existing) => existing,
+                .Scalar(s) => {
+                    let na = IndexedArray.new()
+                    na.elems.insert(0i64, move s)
+                    na.max_key = 0
+                    na
+                },
+                .Assoc(_) | .Nameref(_) => IndexedArray.new(),
+            }
         },
         .None => IndexedArray.new(),
     }
     let target = resolve_indexed_key(arr, idx)
     if target < 0 {
-        st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+        st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported, integer, lower, upper })
         bsh.sys.write_stderr("bsh: $rname: bad array subscript\n")
         return false
     }
@@ -941,15 +1063,15 @@ pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val:
             .None => "",
         }
         cur.push(val)
-        cur
+        transform_case(cur, lower, upper)
     } else {
-        val.clone()
+        transform_case(val, lower, upper)
     }
     arr.elems.insert(target, move final_val)
     if target > arr.max_key {
         arr.max_key = target
     }
-    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported, integer, lower, upper })
     true
 }
 
@@ -959,10 +1081,20 @@ pub fn ShellState.set_assoc_elem(mut st: ShellState, name: str, key: str, val: s
         bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
+    let exported = false
+    let integer = false
+    let lower = false
+    let upper = false
     let m = match st.vars.remove(rname) {
-        .Some(c) => match c.val {
-            .Assoc(existing) => existing,
-            _ => Map.new<str, str>(),
+        .Some(c) => {
+            exported = c.exported
+            integer = c.integer
+            lower = c.lower
+            upper = c.upper
+            match c.val {
+                .Assoc(existing) => existing,
+                _ => Map.new<str, str>(),
+            }
         },
         .None => Map.new<str, str>(),
     }
@@ -972,12 +1104,12 @@ pub fn ShellState.set_assoc_elem(mut st: ShellState, name: str, key: str, val: s
             .None => "",
         }
         cur.push(val)
-        cur
+        transform_case(cur, lower, upper)
     } else {
-        val.clone()
+        transform_case(val, lower, upper)
     }
     m.insert(key.clone(), move final_val)
-    st.vars.insert(rname.clone(), VarCell { val: .Assoc(move m), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Assoc(move m), readonly: false, exported, integer, lower, upper })
     true
 }
 

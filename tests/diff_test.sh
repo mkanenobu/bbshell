@@ -20,7 +20,7 @@ run_case() {
     local bash_out bsh_out bash_rc bsh_rc
     bash_out=$(bash --posix -c "$code" 2>&1)
     bash_rc=$?
-    bsh_out=$("$BSH" -c "$code" 2>&1)
+    bsh_out=$("$BSH" --posix -c "$code" 2>&1)
     bsh_rc=$?
 
     if [ "$bash_out" = "$bsh_out" ] && [ "$bash_rc" -eq "$bsh_rc" ]; then

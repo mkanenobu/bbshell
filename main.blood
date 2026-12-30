@@ -31,6 +31,11 @@ fn source_if_readable(path: str, mut st: bsh.state.ShellState) -> bool needs { b
 }
 
 fn init_interactive_defaults(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    st.opt_expand_aliases = true
+    st.seto_extra.insert("emacs", true)
+    st.seto_extra.insert("monitor", true)
+    st.seto_extra.insert("history", true)
+    st.seto_extra.insert("histexpand", true)
     if st.get_var("PS1").is_none() {
         st.set_var("PS1", "bsh$$ ")
     }
@@ -439,6 +444,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
             }
             if a == "--login" {
                 opts.is_login = true
+                i = i + 1
+                continue
+            }
+            if a == "--posix" {
+                st.seto_extra.insert("posix", true)
+                st.opt_expand_aliases = true
                 i = i + 1
                 continue
             }
