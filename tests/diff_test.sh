@@ -133,6 +133,20 @@ run_bash_case "case modification ^ ^^ , ,," 's="hello World"; echo "${s^}" "${s^
 run_bash_case "indirect expansion \${!ref}" 'target=hello_indirect; ref=target; echo "${!ref}"'
 run_bash_case "scalar += append" 's=hello; s+=" world"; echo "$s"'
 
+# Step 4: Practical bash compatibility
+run_bash_case "PIPESTATUS array and set -o pipefail" 'set -o pipefail; (exit 2) | true | (exit 5); echo "rc=$? ps=${PIPESTATUS[@]}"'
+run_bash_case "shopt -s nullglob" 'shopt -s nullglob; set -- /nonexistent_bsh_glob_*; echo "count=$#"'
+run_bash_case "shopt -s nocasematch in case and [[ ]]" 'shopt -s nocasematch; [[ "Hello" == hello ]] && echo eq_ok; [[ "HeLLo" =~ ^hello$ ]] && echo re_ok; case "FOO" in foo) echo case_ok ;; esac'
+run_bash_case "shopt -s lastpipe sets vars in parent" 'shopt -s lastpipe; echo "alpha beta" | read a b; echo "$a:$b"'
+run_bash_case "shopt -q exit status" 'shopt -q nullglob; echo $?; shopt -s nullglob; shopt -q nullglob; echo $?'
+run_bash_case "declare -n nameref read/write/array/unset -n" 'x=10; declare -n r=x; r=25; echo "$x:$r"; a=(p q); declare -n ar=a; ar[1]=Z; echo "${a[@]}"; unset -n r; echo "${r:-unset}:$x"'
+run_bash_case "source / . with args and return" 'f=/tmp/bsh_src_$$.sh; printf "S_VAR=from_src:\$1\nreturn 7\nS_VAR=unreachable\n" > "$f"; source "$f" arg1; echo "$?:$S_VAR"; rm -f "$f"'
+run_bash_case "mapfile -t with -s and -n" 'mapfile -t -s 1 -n 2 lines <<< $'"'"'zero\none\ntwo\nthree'"'"'; echo "${#lines[@]}:${lines[0]}:${lines[1]}"'
+run_bash_case "command and builtin bypass functions" 'echo() { builtin echo "wrapped:$*"; }; echo hi; command echo raw; builtin echo direct'
+run_bash_case "type -t classifies alias/keyword/function/builtin/file" 'shopt -s expand_aliases; f() { :; }; alias mya=ls; type -t mya if f echo sh'
+run_bash_case "FUNCNAME call stack" 'inner() { echo "${FUNCNAME[0]}<-${FUNCNAME[1]}"; }; outer() { inner; }; outer'
+run_bash_case "compgen -W word completion" 'compgen -W "start stop status restart" st | sort | tr "\n" ","'
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

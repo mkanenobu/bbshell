@@ -15,6 +15,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static char *dup_cstr(const uint8_t *ptr, size_t len) {
@@ -269,6 +270,10 @@ int32_t bsh_waitpid_opts(int32_t pid, int32_t nohang, int32_t untraced,
 
 int32_t bsh_isatty(int32_t fd) {
     return isatty(fd) ? 1 : 0;
+}
+
+int64_t bsh_time_sec(void) {
+    return (int64_t)time(NULL);
 }
 
 int32_t bsh_getpid(void) {
@@ -545,7 +550,7 @@ static size_t g_re_len = 0;
 /* Returns: 1=match (groups packed NUL-separated in g_re_buf, total bytes in *out_bytes), 0=no match, 2=invalid regex */
 int32_t bsh_regex_match_begin(const uint8_t *text_ptr, size_t text_len,
                               const uint8_t *pat_ptr, size_t pat_len,
-                              uint64_t *out_bytes) {
+                              int32_t icase, uint64_t *out_bytes) {
     if (g_re_buf) {
         free(g_re_buf);
         g_re_buf = NULL;
@@ -560,7 +565,8 @@ int32_t bsh_regex_match_begin(const uint8_t *text_ptr, size_t text_len,
         return 2;
     }
     regex_t re;
-    int rc = regcomp(&re, pat, REG_EXTENDED);
+    int flags = REG_EXTENDED | (icase ? REG_ICASE : 0);
+    int rc = regcomp(&re, pat, flags);
     free(pat);
     if (rc != 0) {
         free(text);

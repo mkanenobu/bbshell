@@ -492,16 +492,18 @@ fn longest_common_prefix(items: Vec<str>) -> str {
     lcp
 }
 
-fn builtin_names() -> Vec<str> {
+pub fn builtin_names() -> Vec<str> {
     let v = Vec.new<str>()
-    v.push("alias"); v.push("bg"); v.push("break"); v.push("cd")
+    v.push("alias"); v.push("bg"); v.push("break"); v.push("builtin")
+    v.push("cd"); v.push("command"); v.push("compgen"); v.push("complete")
     v.push("continue"); v.push("declare"); v.push("echo"); v.push("eval")
     v.push("exit"); v.push("export"); v.push("false"); v.push("fg")
-    v.push("history"); v.push("jobs"); v.push("local"); v.push("printf")
-    v.push("pwd"); v.push("read"); v.push("readonly"); v.push("return")
-    v.push("set"); v.push("shift"); v.push("test"); v.push("trap")
-    v.push("true"); v.push("typeset"); v.push("unalias"); v.push("unset")
-    v.push("wait")
+    v.push("history"); v.push("jobs"); v.push("local"); v.push("mapfile")
+    v.push("printf"); v.push("pwd"); v.push("read"); v.push("readarray")
+    v.push("readonly"); v.push("return"); v.push("set"); v.push("shift")
+    v.push("shopt"); v.push("source"); v.push("test"); v.push("trap")
+    v.push("true"); v.push("type"); v.push("typeset"); v.push("unalias")
+    v.push("unset"); v.push("wait")
     v
 }
 
@@ -517,9 +519,58 @@ fn find_word_start(text: str, cursor: u64) -> u64 {
     i
 }
 
-fn collect_completions(word: str, is_cmd_pos: bool, st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+fn first_word_of_command(text: str, up_to: u64) -> str {
+    let trimmed = text[0..up_to].trim()
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == ' ' || b == '\t' { break }
+        i = i + 1
+    }
+    trimmed[0..i].clone()
+}
+
+fn collect_completions(word: str, is_cmd_pos: bool, cmd_name: str, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
     let seen = Set.new<str>()
     let out = Vec.new<str>()
+
+    // Programmable completion registered via `complete`
+    if !is_cmd_pos && cmd_name.len() > 0 {
+        if st.completions.get_cloned(cmd_name) is .Some(spec) {
+            if spec.wordlist is .Some(wl) {
+                for w in wl.split(" ") {
+                    let tw = w.trim()
+                    if tw.len() > 0 && tw.starts_with(word) && seen.insert(tw.clone()) {
+                        out.push(move tw)
+                    }
+                }
+            }
+            if spec.func_name is .Some(fname) {
+                let req = bsh.exec.CompRequest {
+                    func_name: fname.clone(),
+                    cmd_name: cmd_name.clone(),
+                    cur_word: word.clone(),
+                    prev_word: cmd_name.clone(),
+                }
+                for r in bsh.exec.run_comp_func(req, mut st) {
+                    if r.starts_with(word) && seen.insert(r.clone()) {
+                        out.push(r.clone())
+                    }
+                }
+            }
+            if spec.files || spec.dirs {
+                for ent in bsh.sys.list_dir_entries(".") {
+                    let is_d = ent.ends_with("/")
+                    if spec.dirs && !is_d { continue }
+                    if ent.starts_with(word) && seen.insert(ent.clone()) {
+                        out.push(ent.clone())
+                    }
+                }
+            }
+            out.sort()
+            return out
+        }
+    }
 
     if is_cmd_pos && !word.contains("/") && !word.starts_with(".") && !word.starts_with("~") {
         // 1. Builtins
@@ -597,11 +648,12 @@ fn collect_completions(word: str, is_cmd_pos: bool, st: bsh.state.ShellState) ->
     out
 }
 
-fn Editor.apply_completion(mut ed: Editor, st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
     let ws = find_word_start(ed.buf.text, ed.buf.cursor)
     let word = ed.buf.text[ws..ed.buf.cursor].clone()
     let is_cmd_pos = ed.buf.text[0..ws].trim().len() == 0
-    let cands = collect_completions(word, is_cmd_pos, st)
+    let cmd_name = if is_cmd_pos { "" } else { first_word_of_command(ed.buf.text, ws) }
+    let cands = collect_completions(word, is_cmd_pos, cmd_name, mut st)
     if cands.len() == 0 {
         return false
     }
@@ -800,7 +852,7 @@ fn read_line_cooked(prompt: str) -> ReadOutcome needs { bsh.sys.Native } {
 }
 
 /// Reads one line interactively using Blood's pure-Blood Readline editor.
-pub fn Editor.readline(mut ed: Editor, prompt: str, st: bsh.state.ShellState) -> ReadOutcome needs { bsh.sys.Native } {
+pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState) -> ReadOutcome needs { bsh.sys.Native } {
     if bsh.sys.Native.tty_raw_enter() != 0 {
         return read_line_cooked(prompt)
     }
@@ -824,7 +876,7 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, st: bsh.state.ShellState) ->
                 render_line(prompt, ed)
             },
             .Complete => {
-                let _ = ed.apply_completion(st)
+                let _ = ed.apply_completion(mut st)
                 render_line(prompt, ed)
             },
             .Accept(line) => {

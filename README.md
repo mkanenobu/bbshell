@@ -14,9 +14,9 @@
 - `ast.blood` — `Word = Vec<WordPart>` を採用した拡張しやすい AST
 - `lexer.blood` — クォート・ANSI-C `$'...'`・展開・IO番号・ヒアドキュメント・`((...))`・`<(...)`・`=~` 正規表現モード・未完了入力検出対応の字句解析器
 - `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・`&`・`if`/`while`/`for`/`for ((...))`/`case`/`[[ ... ]]`/`(( ... ))`・関数定義）
-- `state.blood` — スカラー・インデックス配列・連想配列・`readonly`・関数動的スコープ (`local`)・trap・alias・ジョブテーブル管理
+- `state.blood` — スカラー・配列・連想配列・nameref (`declare -n`)・`readonly`・動的スコープ (`local`)・`shopt`・`FUNCNAME`/`PIPESTATUS`・補完仕様 (`complete`)・trap・alias・ジョブテーブル管理
 - `arith.blood` — `$((...))` / `((...))` 算術式評価器（配列要素・`++`/`--`・ビット演算・カンマ・16進/8進対応）
-- `exec.blood` — 展開エンジン（ブレース・配列/連想配列・スライス・置換・大小文字・間接参照・プロセス置換・IFS・glob）・`[[ ... ]]`（`=~` + `BASH_REMATCH` 配列）・ジョブ制御・`declare`/`local`/`readonly` 等ビルトイン実行器
+- `exec.blood` — 展開エンジン（ブレース・配列/連想配列・スライス・置換・大小文字・間接参照・プロセス置換・IFS・glob）・`[[ ... ]]`（`=~` + `BASH_REMATCH`）・`pipefail`/`lastpipe`・`shopt`/`source`/`mapfile`/`command`/`builtin`/`type`/`compgen`/`complete` 実行器
 - `main.blood` — `PS1`/`PS2` 複数行継続対応の Readline 対話 REPL / `-c` / スクリプトファイル / stdin 実行エントリ
 - `tests/diff_test.sh` — 本家 `bash --posix` との差分テスト
 

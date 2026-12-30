@@ -35,7 +35,7 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
         } else {
             st.get_var("PS2") ?? "> "
         }
-        let line = match ed.readline(prompt, st) {
+        let line = match ed.readline(prompt, mut st) {
             .Line(s) => s,
             .Interrupted => {
                 buf = ""
@@ -106,6 +106,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     provide { bsh.sys.Native } {
         let args = std.os.args()
         let st = bsh.state.ShellState.new("bsh")
+        st.start_sec = bsh.sys.Native.time_sec()
 
         // Case 1: bsh -c <command> [arg0 args...]
         if args.len() >= 2 && args[0] == "-c" {

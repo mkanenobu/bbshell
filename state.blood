@@ -18,6 +18,7 @@ pub enum VarValue {
     Scalar(str),
     Indexed(Map<i64, str>),
     Assoc(Map<str, str>),
+    Nameref(str),
 }
 
 pub struct VarCell {
@@ -26,13 +27,22 @@ pub struct VarCell {
     exported: bool = false
 }
 
+pub struct CompSpec {
+    wordlist: Option<str> = .None
+    func_name: Option<str> = .None
+    files: bool = false
+    dirs: bool = false
+}
+
 pub struct ShellState {
     vars: Map<str, VarCell>
     exported: Set<str>
     scope_stack: Vec<Map<str, Option<VarCell>>>
     funcs: Map<str, bsh.ast.Cmd>
+    func_stack: Vec<str>
     traps: Map<str, str>
     aliases: Map<str, str>
+    completions: Map<str, CompSpec>
     history: Vec<str>
     jobs: Vec<Job>
     next_job_id: u64
@@ -47,6 +57,15 @@ pub struct ShellState {
     errexit: bool
     nounset: bool
     xtrace: bool
+    pipefail: bool
+    opt_nullglob: bool
+    opt_dotglob: bool
+    opt_nocaseglob: bool
+    opt_nocasematch: bool
+    opt_lastpipe: bool
+    opt_expand_aliases: bool
+    rng_state: u64
+    start_sec: i64
     in_cond_depth: u64
     in_exit_trap: bool
     should_exit: bool
@@ -63,8 +82,10 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         exported: Set.new<str>(),
         scope_stack: Vec.new<Map<str, Option<VarCell>>>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
+        func_stack: Vec.new<str>(),
         traps: Map.new<str, str>(),
         aliases: Map.new<str, str>(),
+        completions: Map.new<str, CompSpec>(),
         history: Vec.new<str>(),
         jobs: Vec.new<Job>(),
         next_job_id: 1,
@@ -79,6 +100,15 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         errexit: false,
         nounset: false,
         xtrace: false,
+        pipefail: false,
+        opt_nullglob: false,
+        opt_dotglob: false,
+        opt_nocaseglob: false,
+        opt_nocasematch: false,
+        opt_lastpipe: false,
+        opt_expand_aliases: true,
+        rng_state: 0x5DEECE66Du64,
+        start_sec: 0,
         in_cond_depth: 0,
         in_exit_trap: false,
         should_exit: false,
@@ -88,6 +118,67 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         break_count: 0,
         continue_count: 0,
     }
+}
+
+/// Resolves `declare -n` nameref chains to the target variable name (capped at 16 hops for cycle safety).
+pub fn ShellState.resolve_nameref(st: ShellState, name: str) -> str {
+    let cur = name.clone()
+    let hops: u64 = 0
+    while hops < 16 {
+        if st.vars.get_view(cur) is .Some(c) {
+            if c.val is .Nameref(target) {
+                cur = target.clone()
+                hops = hops + 1
+                continue
+            }
+        }
+        break
+    }
+    cur
+}
+
+pub fn ShellState.set_nameref(mut st: ShellState, name: str, target: str) -> bool needs { bsh.sys.Native } {
+    if st.is_readonly(name) {
+        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+        return false
+    }
+    st.vars.insert(name.clone(), VarCell { val: .Nameref(target.clone()), readonly: false, exported: false })
+    true
+}
+
+pub fn ShellState.sync_funcname(mut st: ShellState) needs { bsh.sys.Native } {
+    let m = Map.new<i64, str>()
+    let n = st.func_stack.len()
+    let idx: i64 = 0
+    let i = n
+    while i > 0 {
+        i = i - 1
+        m.insert(idx, st.func_stack[i].clone())
+        idx = idx + 1
+    }
+    if n == 0 {
+        let _ = st.vars.remove("FUNCNAME")
+    } else {
+        st.vars.insert("FUNCNAME", VarCell { val: .Indexed(move m), readonly: false, exported: false })
+    }
+}
+
+pub fn ShellState.set_pipestatus(mut st: ShellState, codes: Vec<i32>) {
+    let m = Map.new<i64, str>()
+    let idx: i64 = 0
+    for c in codes {
+        let s = ""
+        std.text.push_i64(mut s, c.to_i64())
+        m.insert(idx, move s)
+        idx = idx + 1
+    }
+    st.vars.insert("PIPESTATUS", VarCell { val: .Indexed(move m), readonly: false, exported: false })
+}
+
+@overflow(wrap)
+pub fn ShellState.next_random(mut st: ShellState) -> u64 {
+    st.rng_state = st.rng_state * 6364136223846793005u64 + 1442695040888963407u64
+    (st.rng_state >> 33u64) & 32767u64
 }
 
 pub fn ShellState.add_job(mut st: ShellState, pgid: i32, cmd_text: str, status: JobStatus) -> u64 {
@@ -176,21 +267,35 @@ pub fn ShellState.set_readonly(mut st: ShellState, name: str) needs { bsh.sys.Na
 }
 
 pub fn ShellState.is_assoc(st: ShellState, name: str) -> bool {
-    match st.vars.get_view(name) {
+    let resolved = st.resolve_nameref(name)
+    match st.vars.get_view(resolved) {
         .Some(c) => c.val is .Assoc(_),
         .None => false,
     }
 }
 
 pub fn ShellState.is_array(st: ShellState, name: str) -> bool {
-    match st.vars.get_view(name) {
+    let resolved = st.resolve_nameref(name)
+    match st.vars.get_view(resolved) {
         .Some(c) => c.val is .Indexed(_) | .Assoc(_),
         .None => false,
     }
 }
 
 pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.sys.Native } {
-    if st.vars.get_view(name) is .Some(cell) {
+    let resolved = st.resolve_nameref(name)
+    if resolved == "BASH_VERSION" {
+        return .Some("5.2.0(1)-bsh")
+    }
+    if resolved == "SECONDS" {
+        let now = bsh.sys.Native.time_sec()
+        let base = if st.start_sec == 0 { now } else { st.start_sec }
+        let elapsed = if now >= base { now - base } else { 0i64 }
+        let s = ""
+        std.text.push_i64(mut s, elapsed)
+        return .Some(move s)
+    }
+    if st.vars.get_view(resolved) is .Some(cell) {
         return match cell.val {
             .Scalar(s) => .Some(s.clone()),
             .Indexed(m) => {
@@ -205,9 +310,10 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
                     .None => .None,
                 }
             },
+            .Nameref(_) => .None,
         }
     }
-    bsh.sys.getenv_opt(name)
+    bsh.sys.getenv_opt(resolved)
 }
 
 pub fn ShellState.set_var(mut st: ShellState, name: str, val: str) needs { bsh.sys.Native } {
@@ -215,15 +321,26 @@ pub fn ShellState.set_var(mut st: ShellState, name: str, val: str) needs { bsh.s
 }
 
 pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bool needs { bsh.sys.Native } {
-    if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+    let resolved = st.resolve_nameref(name)
+    if resolved == "RANDOM" {
+        let seed = std.num.parse_u64(val.trim()) ?? 1u64
+        st.rng_state = seed
+        return true
+    }
+    if resolved == "SECONDS" {
+        let offset = std.num.parse_i64(val.trim()) ?? 0i64
+        st.start_sec = bsh.sys.Native.time_sec() - offset
+        return true
+    }
+    if st.is_readonly(resolved) {
+        bsh.sys.write_stderr("bsh: $resolved: readonly variable\n")
         return false
     }
-    let exp = st.exported.contains(name) || bsh.sys.getenv_opt(name).is_some()
-    st.vars.insert(name.clone(), VarCell { val: .Scalar(val.clone()), readonly: false, exported: exp })
+    let exp = st.exported.contains(resolved) || bsh.sys.getenv_opt(resolved).is_some()
+    st.vars.insert(resolved.clone(), VarCell { val: .Scalar(val.clone()), readonly: false, exported: exp })
     if exp {
-        st.exported.insert(name.clone())
-        let _ = bsh.sys.Native.setenv(name, val)
+        st.exported.insert(resolved.clone())
+        let _ = bsh.sys.Native.setenv(resolved, val)
     }
     true
 }
@@ -257,8 +374,9 @@ pub fn ShellState.declare_assoc(mut st: ShellState, name: str) -> bool needs { b
 }
 
 pub fn ShellState.set_indexed_array(mut st: ShellState, name: str, items: Vec<str>) -> bool needs { bsh.sys.Native } {
-    if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
     let m = Map.new<i64, str>()
@@ -267,16 +385,17 @@ pub fn ShellState.set_indexed_array(mut st: ShellState, name: str, items: Vec<st
         m.insert(idx, item.clone())
         idx = idx + 1
     }
-    st.vars.insert(name.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
     true
 }
 
 pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec<str>) -> bool needs { bsh.sys.Native } {
-    if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
-    let m = match st.vars.get_cloned(name) {
+    let m = match st.vars.get_cloned(rname) {
         .Some(c) => match c.val {
             .Indexed(existing) => existing,
             .Scalar(s) => {
@@ -284,7 +403,7 @@ pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec
                 nm.insert(0i64, move s)
                 nm
             },
-            .Assoc(_) => Map.new<i64, str>(),
+            .Assoc(_) | .Nameref(_) => Map.new<i64, str>(),
         },
         .None => Map.new<i64, str>(),
     }
@@ -298,16 +417,17 @@ pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec
         m.insert(next_idx, item.clone())
         next_idx = next_idx + 1
     }
-    st.vars.insert(name.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
     true
 }
 
 pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val: str, append: bool) -> bool needs { bsh.sys.Native } {
-    if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
-    let m = match st.vars.get_cloned(name) {
+    let m = match st.vars.get_cloned(rname) {
         .Some(c) => match c.val {
             .Indexed(existing) => existing,
             .Scalar(s) => {
@@ -315,13 +435,13 @@ pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val:
                 nm.insert(0i64, move s)
                 nm
             },
-            .Assoc(_) => Map.new<i64, str>(),
+            .Assoc(_) | .Nameref(_) => Map.new<i64, str>(),
         },
         .None => Map.new<i64, str>(),
     }
     let target = resolve_indexed_key(m, idx)
     if target < 0 {
-        bsh.sys.write_stderr("bsh: $name: bad array subscript\n")
+        bsh.sys.write_stderr("bsh: $rname: bad array subscript\n")
         return false
     }
     let final_val = if append {
@@ -335,16 +455,17 @@ pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val:
         val.clone()
     }
     m.insert(target, move final_val)
-    st.vars.insert(name.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
     true
 }
 
 pub fn ShellState.set_assoc_elem(mut st: ShellState, name: str, key: str, val: str, append: bool) -> bool needs { bsh.sys.Native } {
-    if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
-    let m = match st.vars.get_cloned(name) {
+    let m = match st.vars.get_cloned(rname) {
         .Some(c) => match c.val {
             .Assoc(existing) => existing,
             _ => Map.new<str, str>(),
@@ -362,7 +483,7 @@ pub fn ShellState.set_assoc_elem(mut st: ShellState, name: str, key: str, val: s
         val.clone()
     }
     m.insert(key.clone(), move final_val)
-    st.vars.insert(name.clone(), VarCell { val: .Assoc(move m), readonly: false, exported: false })
+    st.vars.insert(rname.clone(), VarCell { val: .Assoc(move m), readonly: false, exported: false })
     true
 }
 
@@ -378,7 +499,8 @@ fn resolve_indexed_key(m: Map<i64, str>, idx: i64) -> i64 {
 }
 
 pub fn ShellState.get_indexed_elem(st: ShellState, name: str, idx: i64) -> Option<str> needs { bsh.sys.Native } {
-    if st.vars.get_view(name) is .Some(c) {
+    let rname = st.resolve_nameref(name)
+    if st.vars.get_view(rname) is .Some(c) {
         return match c.val {
             .Indexed(m) => {
                 let target = resolve_indexed_key(m, idx)
@@ -397,16 +519,18 @@ pub fn ShellState.get_indexed_elem(st: ShellState, name: str, idx: i64) -> Optio
                     .None => .None,
                 }
             },
+            .Nameref(_) => .None,
         }
     }
     if idx == 0 || idx == -1 {
-        return bsh.sys.getenv_opt(name)
+        return bsh.sys.getenv_opt(rname)
     }
     .None
 }
 
 pub fn ShellState.get_assoc_elem(st: ShellState, name: str, key: str) -> Option<str> {
-    if st.vars.get_view(name) is .Some(c) {
+    let rname = st.resolve_nameref(name)
+    if st.vars.get_view(rname) is .Some(c) {
         if c.val is .Assoc(m) {
             return match m.get_view(key) {
                 .Some(v) => .Some(v.to_owned()),
@@ -418,8 +542,9 @@ pub fn ShellState.get_assoc_elem(st: ShellState, name: str, key: str) -> Option<
 }
 
 pub fn ShellState.array_values(st: ShellState, name: str) -> Vec<str> needs { bsh.sys.Native } {
+    let rname = st.resolve_nameref(name)
     let out = Vec.new<str>()
-    if st.vars.get_view(name) is .Some(c) {
+    if st.vars.get_view(rname) is .Some(c) {
         match c.val {
             .Indexed(m) => {
                 let keys = Vec.new<i64>()
@@ -442,18 +567,20 @@ pub fn ShellState.array_values(st: ShellState, name: str) -> Vec<str> needs { bs
                 }
             },
             .Scalar(s) => out.push(s.clone()),
+            .Nameref(_) => {},
         }
         return out
     }
-    if bsh.sys.getenv_opt(name) is .Some(ev) {
+    if bsh.sys.getenv_opt(rname) is .Some(ev) {
         out.push(move ev)
     }
     out
 }
 
 pub fn ShellState.array_keys(st: ShellState, name: str) -> Vec<str> needs { bsh.sys.Native } {
+    let rname = st.resolve_nameref(name)
     let out = Vec.new<str>()
-    if st.vars.get_view(name) is .Some(c) {
+    if st.vars.get_view(rname) is .Some(c) {
         match c.val {
             .Indexed(m) => {
                 let keys = Vec.new<i64>()
@@ -474,32 +601,36 @@ pub fn ShellState.array_keys(st: ShellState, name: str) -> Vec<str> needs { bsh.
                 }
             },
             .Scalar(_) => out.push("0"),
+            .Nameref(_) => {},
         }
         return out
     }
-    if bsh.sys.getenv_opt(name).is_some() {
+    if bsh.sys.getenv_opt(rname).is_some() {
         out.push("0")
     }
     out
 }
 
 pub fn ShellState.array_len(st: ShellState, name: str) -> u64 needs { bsh.sys.Native } {
-    if st.vars.get_view(name) is .Some(c) {
+    let rname = st.resolve_nameref(name)
+    if st.vars.get_view(rname) is .Some(c) {
         return match c.val {
             .Indexed(m) => m.len(),
             .Assoc(m) => m.len(),
             .Scalar(_) => 1u64,
+            .Nameref(_) => 0u64,
         }
     }
-    if bsh.sys.getenv_opt(name).is_some() { 1u64 } else { 0u64 }
+    if bsh.sys.getenv_opt(rname).is_some() { 1u64 } else { 0u64 }
 }
 
 pub fn ShellState.unset_elem(mut st: ShellState, name: str, key: str, idx_opt: Option<i64>) -> bool needs { bsh.sys.Native } {
-    if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
         return false
     }
-    if st.vars.get_cloned(name) is .Some(c) {
+    if st.vars.get_cloned(rname) is .Some(c) {
         match c.val {
             .Indexed(existing) => {
                 let m = existing
@@ -508,18 +639,19 @@ pub fn ShellState.unset_elem(mut st: ShellState, name: str, key: str, idx_opt: O
                 if target >= 0 {
                     let _ = m.remove(target)
                 }
-                st.vars.insert(name.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
+                st.vars.insert(rname.clone(), VarCell { val: .Indexed(move m), readonly: false, exported: false })
             },
             .Assoc(existing) => {
                 let m = existing
                 let _ = m.remove(key)
-                st.vars.insert(name.clone(), VarCell { val: .Assoc(move m), readonly: false, exported: false })
+                st.vars.insert(rname.clone(), VarCell { val: .Assoc(move m), readonly: false, exported: false })
             },
             .Scalar(_) => {
                 if (idx_opt ?? -1i64) == 0 {
-                    let _ = st.vars.remove(name)
+                    let _ = st.vars.remove(rname)
                 }
             },
+            .Nameref(_) => {},
         }
     }
     true
@@ -554,13 +686,23 @@ pub fn ShellState.unset_var(mut st: ShellState, name: str) needs { bsh.sys.Nativ
 }
 
 pub fn ShellState.unset_var_checked(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: unset: $rname: cannot unset: readonly variable\n")
+        return false
+    }
+    let _ = st.vars.remove(rname)
+    let _ = st.exported.remove(rname)
+    let _ = bsh.sys.Native.unsetenv(rname)
+    true
+}
+
+pub fn ShellState.unset_nameref_itself(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
     if st.is_readonly(name) {
         bsh.sys.write_stderr("bsh: unset: $name: cannot unset: readonly variable\n")
         return false
     }
     let _ = st.vars.remove(name)
-    let _ = st.exported.remove(name)
-    let _ = bsh.sys.Native.unsetenv(name)
     true
 }
 
