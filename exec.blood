@@ -1653,6 +1653,37 @@ fn builtin_unalias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
     rc
 }
 
+fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    if args.len() > 1 && args[1] == "-c" {
+        st.history.clear()
+        return 0
+    }
+    let total = st.history.len()
+    let start: u64 = if args.len() > 1 {
+        let n = std.num.parse_u64(args[1]) ?? total
+        if n < total { total - n } else { 0u64 }
+    } else {
+        0u64
+    }
+    let i = start
+    while i < total {
+        let num = i + 1
+        let s = ""
+        std.text.push_u64(mut s, num)
+        let pad = if s.len() < 5 { 5 - s.len() } else { 0u64 }
+        let line = ""
+        let k: u64 = 0
+        while k < pad { line.push(" "); k = k + 1 }
+        line.push(s)
+        line.push("  ")
+        line.push(st.history[i])
+        line.push("\n")
+        bsh.sys.write_stdout(line)
+        i = i + 1
+    }
+    0
+}
+
 fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
     let name = args[0]
     if name == ":" || name == "true" { return .Some(0) }
@@ -1667,6 +1698,7 @@ fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.st
     if name == "bg" { return .Some(builtin_bg(args, mut st)) }
     if name == "alias" { return .Some(builtin_alias(args, mut st)) }
     if name == "unalias" { return .Some(builtin_unalias(args, mut st)) }
+    if name == "history" { return .Some(builtin_history(args, mut st)) }
     if name == "declare" || name == "typeset" || name == "local" || name == "readonly" {
         return .Some(builtin_declare(args, decl_assigns, mut st))
     }
@@ -1832,7 +1864,7 @@ fn exec_simple_inner(
         || args[0] == "echo" || args[0] == "printf" || args[0] == "read"
         || args[0] == "trap" || args[0] == "jobs" || args[0] == "wait"
         || args[0] == "fg" || args[0] == "bg" || args[0] == "alias"
-        || args[0] == "unalias" || args[0] == "declare" || args[0] == "typeset"
+        || args[0] == "unalias" || args[0] == "history" || args[0] == "declare" || args[0] == "typeset"
         || args[0] == "local" || args[0] == "readonly" || args[0] == "pwd"
         || args[0] == "cd" || args[0] == "export" || args[0] == "unset"
         || args[0] == "set" || args[0] == "shift" || args[0] == "test"

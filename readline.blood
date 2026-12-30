@@ -1,0 +1,920 @@
+namespace bsh.readline
+
+pub enum ReadOutcome {
+    Line(str),
+    Interrupted,
+    Eof,
+}
+
+pub enum Key {
+    Char(str),
+    Enter,
+    Backspace,
+    Delete,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    WordLeft,
+    WordRight,
+    CtrlA,
+    CtrlB,
+    CtrlC,
+    CtrlD,
+    CtrlE,
+    CtrlF,
+    CtrlG,
+    CtrlK,
+    CtrlL,
+    CtrlN,
+    CtrlP,
+    CtrlR,
+    CtrlT,
+    CtrlU,
+    CtrlW,
+    CtrlY,
+    Esc,
+    Eof,
+    Unknown,
+}
+
+// ---- UTF-8 & Display Width Helpers ----
+
+fn is_utf8_cont(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+fn utf8_seq_len(first: u8) -> u64 {
+    if (first & 0x80u8) == 0u8 { 1 }
+    else if (first & 0xE0u8) == 0xC0u8 { 2 }
+    else if (first & 0xF0u8) == 0xE0u8 { 3 }
+    else if (first & 0xF8u8) == 0xF0u8 { 4 }
+    else { 1 }
+}
+
+pub fn prev_char_pos(s: str, pos: u64) -> u64 {
+    if pos == 0 { return 0 }
+    let i = pos - 1
+    while i > 0 && is_utf8_cont(s.byte(i)) {
+        i = i - 1
+    }
+    i
+}
+
+pub fn next_char_pos(s: str, pos: u64) -> u64 {
+    if pos >= s.len() { return s.len() }
+    let step = utf8_seq_len(s.byte(pos))
+    let next = pos + step
+    if next > s.len() { s.len() } else { next }
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128u8
+}
+
+fn is_wide_codepoint(cp: u32) -> bool {
+    (cp >= 0x1100u32 && cp <= 0x115Fu32)
+        || (cp >= 0x2E80u32 && cp <= 0x303Eu32)
+        || (cp >= 0x3040u32 && cp <= 0xA4CFu32)
+        || (cp >= 0xAC00u32 && cp <= 0xD7A3u32)
+        || (cp >= 0xF900u32 && cp <= 0xFAFFu32)
+        || (cp >= 0xFE10u32 && cp <= 0xFE6Fu32)
+        || (cp >= 0xFF01u32 && cp <= 0xFF60u32)
+        || (cp >= 0xFFE0u32 && cp <= 0xFFE6u32)
+        || (cp >= 0x1F300u32 && cp <= 0x1FAFFu32)
+        || (cp >= 0x20000u32 && cp <= 0x2FFFFu32)
+}
+
+/// Estimates terminal column width of a UTF-8 string (skipping ANSI CSI sequences, counting CJK/emoji as 2).
+pub fn display_width(s: str) -> u64 {
+    let w: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        // Skip ANSI CSI escape sequence: ESC [ ... final_byte
+        if b == 27u8 && i + 1 < n && s.byte(i + 1) == '[' {
+            i = i + 2
+            while i < n {
+                let c = s.byte(i)
+                i = i + 1
+                if c >= 0x40u8 && c <= 0x7Eu8 { break }
+            }
+            continue
+        }
+        if b < 128u8 {
+            if b >= 32u8 && b != 127u8 {
+                w = w + 1
+            }
+            i = i + 1
+            continue
+        }
+        let dec = std.text.decode_char(s, i)
+        if dec.len == 0 {
+            i = i + 1
+            continue
+        }
+        w = w + (if is_wide_codepoint(dec.c) { 2u64 } else { 1u64 })
+        i = i + dec.len
+    }
+    w
+}
+
+// ---- UTF-8 LineBuffer ----
+
+pub struct LineBuffer {
+    text: str
+    cursor: u64
+}
+
+pub fn LineBuffer.new() -> LineBuffer {
+    LineBuffer { text: "", cursor: 0 }
+}
+
+pub fn LineBuffer.set(mut lb: LineBuffer, s: str) {
+    lb.text = s.clone()
+    lb.cursor = lb.text.len()
+}
+
+pub fn LineBuffer.clear(mut lb: LineBuffer) {
+    lb.text = ""
+    lb.cursor = 0
+}
+
+pub fn LineBuffer.insert(mut lb: LineBuffer, s: str) {
+    if s.len() == 0 { return }
+    let out = lb.text[0..lb.cursor].clone()
+    out.push(s)
+    out.push(lb.text[lb.cursor..lb.text.len()])
+    lb.cursor = lb.cursor + s.len()
+    lb.text = move out
+}
+
+pub fn LineBuffer.backspace(mut lb: LineBuffer) -> bool {
+    if lb.cursor == 0 { return false }
+    let prev = prev_char_pos(lb.text, lb.cursor)
+    let out = lb.text[0..prev].clone()
+    out.push(lb.text[lb.cursor..lb.text.len()])
+    lb.text = move out
+    lb.cursor = prev
+    true
+}
+
+pub fn LineBuffer.delete_char(mut lb: LineBuffer) -> bool {
+    if lb.cursor >= lb.text.len() { return false }
+    let next = next_char_pos(lb.text, lb.cursor)
+    let out = lb.text[0..lb.cursor].clone()
+    out.push(lb.text[next..lb.text.len()])
+    lb.text = move out
+    true
+}
+
+pub fn LineBuffer.move_left(mut lb: LineBuffer) {
+    lb.cursor = prev_char_pos(lb.text, lb.cursor)
+}
+
+pub fn LineBuffer.move_right(mut lb: LineBuffer) {
+    lb.cursor = next_char_pos(lb.text, lb.cursor)
+}
+
+pub fn LineBuffer.move_home(mut lb: LineBuffer) {
+    lb.cursor = 0
+}
+
+pub fn LineBuffer.move_end(mut lb: LineBuffer) {
+    lb.cursor = lb.text.len()
+}
+
+pub fn LineBuffer.move_word_left(mut lb: LineBuffer) {
+    let i = lb.cursor
+    while i > 0 {
+        let p = prev_char_pos(lb.text, i)
+        if !is_word_byte(lb.text.byte(p)) { i = p } else { break }
+    }
+    while i > 0 {
+        let p = prev_char_pos(lb.text, i)
+        if is_word_byte(lb.text.byte(p)) { i = p } else { break }
+    }
+    lb.cursor = i
+}
+
+pub fn LineBuffer.move_word_right(mut lb: LineBuffer) {
+    let n = lb.text.len()
+    let i = lb.cursor
+    while i < n && !is_word_byte(lb.text.byte(i)) {
+        i = next_char_pos(lb.text, i)
+    }
+    while i < n && is_word_byte(lb.text.byte(i)) {
+        i = next_char_pos(lb.text, i)
+    }
+    lb.cursor = i
+}
+
+pub fn LineBuffer.kill_to_end(mut lb: LineBuffer) -> str {
+    if lb.cursor >= lb.text.len() { return "" }
+    let killed = lb.text[lb.cursor..lb.text.len()].clone()
+    lb.text = lb.text[0..lb.cursor].clone()
+    killed
+}
+
+pub fn LineBuffer.kill_to_start(mut lb: LineBuffer) -> str {
+    if lb.cursor == 0 { return "" }
+    let killed = lb.text[0..lb.cursor].clone()
+    lb.text = lb.text[lb.cursor..lb.text.len()].clone()
+    lb.cursor = 0
+    killed
+}
+
+pub fn LineBuffer.kill_prev_word(mut lb: LineBuffer) -> str {
+    if lb.cursor == 0 { return "" }
+    let i = lb.cursor
+    while i > 0 {
+        let p = prev_char_pos(lb.text, i)
+        let b = lb.text.byte(p)
+        if b == ' ' || b == '\t' { i = p } else { break }
+    }
+    while i > 0 {
+        let p = prev_char_pos(lb.text, i)
+        let b = lb.text.byte(p)
+        if b != ' ' && b != '\t' { i = p } else { break }
+    }
+    let killed = lb.text[i..lb.cursor].clone()
+    let out = lb.text[0..i].clone()
+    out.push(lb.text[lb.cursor..lb.text.len()])
+    lb.text = move out
+    lb.cursor = i
+    killed
+}
+
+pub fn LineBuffer.transpose_chars(mut lb: LineBuffer) {
+    if lb.text.len() < 2 || lb.cursor == 0 { return }
+    let end = if lb.cursor == lb.text.len() { lb.cursor } else { next_char_pos(lb.text, lb.cursor) }
+    let c2_start = prev_char_pos(lb.text, end)
+    if c2_start == 0 { return }
+    let c1_start = prev_char_pos(lb.text, c2_start)
+    let out = lb.text[0..c1_start].clone()
+    out.push(lb.text[c2_start..end])
+    out.push(lb.text[c1_start..c2_start])
+    out.push(lb.text[end..lb.text.len()])
+    lb.text = move out
+    lb.cursor = end
+}
+
+// ---- Editor State (History, Kill Ring, Ctrl-R Search, Completion) ----
+
+pub struct Editor {
+    buf: LineBuffer
+    history: Vec<str>
+    kill_ring: str
+    hist_idx: u64
+    draft: str
+    search_mode: bool
+    search_query: str
+    search_match: Option<u64>
+    search_saved_text: str
+    search_saved_cursor: u64
+    last_was_tab: bool
+}
+
+pub fn Editor.new() -> Editor {
+    Editor {
+        buf: LineBuffer.new(),
+        history: Vec.new<str>(),
+        kill_ring: "",
+        hist_idx: 0,
+        draft: "",
+        search_mode: false,
+        search_query: "",
+        search_match: .None,
+        search_saved_text: "",
+        search_saved_cursor: 0,
+        last_was_tab: false,
+    }
+}
+
+pub fn Editor.add_history(mut ed: Editor, line: str) {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 { return }
+    // Avoid immediate duplicate entries
+    if ed.history.len() > 0 && ed.history[ed.history.len() - 1] == line {
+        return
+    }
+    ed.history.push(line.clone())
+}
+
+pub fn Editor.history_entries(ed: Editor) -> Vec<str> {
+    ed.history.clone()
+}
+
+fn Editor.history_prev(mut ed: Editor) {
+    if ed.history.len() == 0 || ed.hist_idx == 0 { return }
+    if ed.hist_idx == ed.history.len() {
+        ed.draft = ed.buf.text.clone()
+    }
+    ed.hist_idx = ed.hist_idx - 1
+    ed.buf.set(ed.history[ed.hist_idx])
+}
+
+fn Editor.history_next(mut ed: Editor) {
+    if ed.hist_idx >= ed.history.len() { return }
+    ed.hist_idx = ed.hist_idx + 1
+    if ed.hist_idx == ed.history.len() {
+        ed.buf.set(ed.draft)
+    } else {
+        ed.buf.set(ed.history[ed.hist_idx])
+    }
+}
+
+fn Editor.find_history_match(ed: Editor, query: str, from_idx: u64) -> Option<u64> {
+    if ed.history.len() == 0 { return .None }
+    let i = if from_idx >= ed.history.len() { ed.history.len() } else { from_idx + 1 }
+    while i > 0 {
+        i = i - 1
+        if query.len() == 0 || ed.history[i].contains(query) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn Editor.update_search(mut ed: Editor, from_idx: u64) {
+    ed.search_match = ed.find_history_match(ed.search_query, from_idx)
+    if ed.search_match is .Some(idx) {
+        ed.buf.set(ed.history[idx])
+    }
+}
+
+enum StepAction {
+    Continue,
+    Accept(str),
+    Interrupt,
+    Eof,
+    ClearScreen,
+    Complete,
+}
+
+fn Editor.handle_search_key(mut ed: Editor, key: Key) -> StepAction {
+    match key {
+        .CtrlR => {
+            let next_from = match ed.search_match {
+                .Some(idx) if idx > 0 => idx - 1,
+                _ => ed.history.len(),
+            }
+            ed.update_search(next_from)
+            .Continue
+        },
+        .Backspace => {
+            if ed.search_query.len() > 0 {
+                let p = prev_char_pos(ed.search_query, ed.search_query.len())
+                ed.search_query = ed.search_query[0..p].clone()
+                ed.update_search(ed.history.len())
+            }
+            .Continue
+        },
+        .Char(ch) => {
+            ed.search_query.push(ch)
+            ed.update_search(ed.history.len())
+            .Continue
+        },
+        .Enter => {
+            ed.search_mode = false
+            .Accept(ed.buf.text.clone())
+        },
+        .CtrlG | .CtrlC => {
+            ed.search_mode = false
+            ed.buf.text = ed.search_saved_text.clone()
+            ed.buf.cursor = ed.search_saved_cursor
+            if key is .CtrlC { .Interrupt } else { .Continue }
+        },
+        .Esc => {
+            ed.search_mode = false
+            .Continue
+        },
+        _ => {
+            // Any movement/edit key exits search keeping the matched line and applies that key
+            ed.search_mode = false
+            ed.handle_normal_key(key)
+        },
+    }
+}
+
+fn Editor.handle_normal_key(mut ed: Editor, key: Key) -> StepAction {
+    let was_tab = key is .Tab
+    if !was_tab {
+        ed.last_was_tab = false
+    }
+    match key {
+        .Char(ch) => { ed.buf.insert(ch); .Continue },
+        .Enter => .Accept(ed.buf.text.clone()),
+        .Backspace => { let _ = ed.buf.backspace(); .Continue },
+        .Delete => { let _ = ed.buf.delete_char(); .Continue },
+        .Tab => .Complete,
+        .Left | .CtrlB => { ed.buf.move_left(); .Continue },
+        .Right | .CtrlF => { ed.buf.move_right(); .Continue },
+        .Home | .CtrlA => { ed.buf.move_home(); .Continue },
+        .End | .CtrlE => { ed.buf.move_end(); .Continue },
+        .WordLeft => { ed.buf.move_word_left(); .Continue },
+        .WordRight => { ed.buf.move_word_right(); .Continue },
+        .Up | .CtrlP => { ed.history_prev(); .Continue },
+        .Down | .CtrlN => { ed.history_next(); .Continue },
+        .CtrlD => {
+            if ed.buf.text.len() == 0 {
+                .Eof
+            } else {
+                let _ = ed.buf.delete_char()
+                .Continue
+            }
+        },
+        .CtrlC => {
+            ed.buf.clear()
+            .Interrupt
+        },
+        .CtrlK => {
+            let k = ed.buf.kill_to_end()
+            if k.len() > 0 { ed.kill_ring = move k }
+            .Continue
+        },
+        .CtrlU => {
+            let k = ed.buf.kill_to_start()
+            if k.len() > 0 { ed.kill_ring = move k }
+            .Continue
+        },
+        .CtrlW => {
+            let k = ed.buf.kill_prev_word()
+            if k.len() > 0 { ed.kill_ring = move k }
+            .Continue
+        },
+        .CtrlY => {
+            if ed.kill_ring.len() > 0 {
+                ed.buf.insert(ed.kill_ring)
+            }
+            .Continue
+        },
+        .CtrlT => { ed.buf.transpose_chars(); .Continue },
+        .CtrlL => .ClearScreen,
+        .CtrlR => {
+            ed.search_mode = true
+            ed.search_query = ""
+            ed.search_saved_text = ed.buf.text.clone()
+            ed.search_saved_cursor = ed.buf.cursor
+            ed.search_match = ed.find_history_match("", ed.history.len())
+            .Continue
+        },
+        .Eof => .Eof,
+        .CtrlG | .Esc | .Unknown => .Continue,
+    }
+}
+
+fn Editor.handle_key(mut ed: Editor, key: Key) -> StepAction {
+    if ed.search_mode {
+        ed.handle_search_key(key)
+    } else {
+        ed.handle_normal_key(key)
+    }
+}
+
+// ---- Tab Completion (Commands + Files/Dirs) ----
+
+fn longest_common_prefix(items: Vec<str>) -> str {
+    if items.len() == 0 { return "" }
+    let lcp = items[0].clone()
+    let i: u64 = 1
+    while i < items.len() {
+        let common = std.bytes.common_prefix_len(lcp, items[i])
+        let safe = lcp.floor_char_boundary(common)
+        lcp = lcp[0..safe].clone()
+        if lcp.len() == 0 { break }
+        i = i + 1
+    }
+    lcp
+}
+
+fn builtin_names() -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push("alias"); v.push("bg"); v.push("break"); v.push("cd")
+    v.push("continue"); v.push("declare"); v.push("echo"); v.push("eval")
+    v.push("exit"); v.push("export"); v.push("false"); v.push("fg")
+    v.push("history"); v.push("jobs"); v.push("local"); v.push("printf")
+    v.push("pwd"); v.push("read"); v.push("readonly"); v.push("return")
+    v.push("set"); v.push("shift"); v.push("test"); v.push("trap")
+    v.push("true"); v.push("typeset"); v.push("unalias"); v.push("unset")
+    v.push("wait")
+    v
+}
+
+fn find_word_start(text: str, cursor: u64) -> u64 {
+    let i = cursor
+    while i > 0 {
+        let b = text.byte(i - 1)
+        if b == ' ' || b == '\t' || b == '|' || b == ';' || b == '&' || b == '(' || b == '<' || b == '>' {
+            break
+        }
+        i = i - 1
+    }
+    i
+}
+
+fn collect_completions(word: str, is_cmd_pos: bool, st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+    let seen = Set.new<str>()
+    let out = Vec.new<str>()
+
+    if is_cmd_pos && !word.contains("/") && !word.starts_with(".") && !word.starts_with("~") {
+        // 1. Builtins
+        for b in builtin_names() {
+            if b.starts_with(word) && seen.insert(b.clone()) {
+                out.push(b.clone())
+            }
+        }
+        // 2. Shell functions & aliases
+        st.funcs.for_each { k, _ =>
+            if k.starts_with(word) && seen.insert(k.clone()) {
+                out.push(k.clone())
+            }
+        }
+        st.aliases.for_each { k, _ =>
+            if k.starts_with(word) && seen.insert(k.clone()) {
+                out.push(k.clone())
+            }
+        }
+        // 3. Commands on $PATH (only if word is non-empty to keep list concise)
+        if word.len() > 0 {
+            let path_env = st.get_var("PATH") ?? ""
+            for dir in path_env.split(":") {
+                if dir.len() == 0 { continue }
+                for ent in bsh.sys.list_dir_entries(dir) {
+                    if ent.ends_with("/") { continue }
+                    if ent.starts_with(word) && seen.insert(ent.clone()) {
+                        out.push(ent.clone())
+                    }
+                }
+            }
+        }
+        out.sort()
+        return out
+    }
+
+    // Path completion
+    let slash_pos: Option<u64> = .None
+    let idx = word.len()
+    while idx > 0 {
+        idx = idx - 1
+        if word.byte(idx) == '/' {
+            slash_pos = .Some(idx)
+            break
+        }
+    }
+    let dir_prefix = match slash_pos {
+        .Some(sp) => word[0..sp + 1].clone(),
+        .None => "",
+    }
+    let base_prefix = match slash_pos {
+        .Some(sp) => word[sp + 1..word.len()].clone(),
+        .None => word.clone(),
+    }
+    let lookup_dir = if dir_prefix.len() == 0 {
+        "."
+    } else if dir_prefix.starts_with("~/") {
+        let home = st.get_var("HOME") ?? "~"
+        let full = home.clone()
+        full.push(dir_prefix[1..dir_prefix.len()])
+        full
+    } else {
+        dir_prefix.clone()
+    }
+    let show_hidden = base_prefix.starts_with(".")
+    for ent in bsh.sys.list_dir_entries(lookup_dir) {
+        if !show_hidden && ent.starts_with(".") { continue }
+        if ent.starts_with(base_prefix) {
+            let cand = dir_prefix.clone()
+            cand.push(ent)
+            out.push(move cand)
+        }
+    }
+    out.sort()
+    out
+}
+
+fn Editor.apply_completion(mut ed: Editor, st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+    let ws = find_word_start(ed.buf.text, ed.buf.cursor)
+    let word = ed.buf.text[ws..ed.buf.cursor].clone()
+    let is_cmd_pos = ed.buf.text[0..ws].trim().len() == 0
+    let cands = collect_completions(word, is_cmd_pos, st)
+    if cands.len() == 0 {
+        return false
+    }
+    if cands.len() == 1 {
+        let repl = cands[0].clone()
+        if !repl.ends_with("/") {
+            repl.push(" ")
+        }
+        let next = ed.buf.text[0..ws].clone()
+        next.push(repl)
+        let new_cur = next.len()
+        next.push(ed.buf.text[ed.buf.cursor..ed.buf.text.len()])
+        ed.buf.text = move next
+        ed.buf.cursor = new_cur
+        ed.last_was_tab = false
+        return false
+    }
+    let lcp = longest_common_prefix(cands)
+    if lcp.len() > word.len() {
+        let next = ed.buf.text[0..ws].clone()
+        next.push(lcp)
+        let new_cur = next.len()
+        next.push(ed.buf.text[ed.buf.cursor..ed.buf.text.len()])
+        ed.buf.text = move next
+        ed.buf.cursor = new_cur
+        ed.last_was_tab = true
+        return false
+    }
+    // Print candidates list below the current line
+    let cols = bsh.sys.Native.tty_cols().to_u64()
+    let max_w: u64 = 1
+    for c in cands {
+        let cw = display_width(c)
+        if cw > max_w { max_w = cw }
+    }
+    let col_w = max_w + 2
+    let per_row = if cols > col_w { cols / col_w } else { 1u64 }
+    bsh.sys.write_stdout("\n")
+    let ci: u64 = 0
+    for c in cands {
+        bsh.sys.write_stdout(c)
+        ci = ci + 1
+        if ci % per_row == 0 || ci == cands.len() {
+            bsh.sys.write_stdout("\n")
+        } else {
+            let cw = display_width(c)
+            let pad = if col_w > cw { col_w - cw } else { 1u64 }
+            let k: u64 = 0
+            while k < pad {
+                bsh.sys.write_stdout(" ")
+                k = k + 1
+            }
+        }
+    }
+    ed.last_was_tab = true
+    true
+}
+
+// ---- Terminal Raw Key Decoding & Rendering ----
+
+fn read_byte_fd0() -> Option<u8> needs { bsh.sys.Native } {
+    let b = std.bytes.Bytes.zeroed(1)
+    let n = bsh.sys.Native.read_fd(0, mut b.slice_mut(0, 1))
+    if n <= 0 { return .None }
+    .Some(b.view_of()[0])
+}
+
+fn read_escape_key() -> Key needs { bsh.sys.Native } {
+    let .Some(b1) = read_byte_fd0() else { return .Esc }
+    if b1 == '[' {
+        let .Some(b2) = read_byte_fd0() else { return .Esc }
+        if b2 == 'A' { return .Up }
+        if b2 == 'B' { return .Down }
+        if b2 == 'C' { return .Right }
+        if b2 == 'D' { return .Left }
+        if b2 == 'H' { return .Home }
+        if b2 == 'F' { return .End }
+        if b2 >= '0' && b2 <= '9' {
+            // Read rest of CSI numeric sequence until final byte (0x40..0x7E)
+            let seq = std.bytes.Bytes.new()
+            seq.push_byte(b2)
+            loop {
+                let .Some(bn) = read_byte_fd0() else { break }
+                seq.push_byte(bn)
+                if bn >= 0x40u8 && bn <= 0x7Eu8 { break }
+                if seq.len() > 16 { break }
+            }
+            let s = std.text.from_utf8_lossy(seq.view_of())
+            if s == "3~" { return .Delete }
+            if s == "1~" || s == "7~" { return .Home }
+            if s == "4~" || s == "8~" { return .End }
+            if s == "1;5C" || s == "1;3C" { return .WordRight }
+            if s == "1;5D" || s == "1;3D" { return .WordLeft }
+            return .Unknown
+        }
+        return .Unknown
+    }
+    if b1 == 'O' {
+        let .Some(b2) = read_byte_fd0() else { return .Esc }
+        if b2 == 'A' { return .Up }
+        if b2 == 'B' { return .Down }
+        if b2 == 'C' { return .Right }
+        if b2 == 'D' { return .Left }
+        if b2 == 'H' { return .Home }
+        if b2 == 'F' { return .End }
+        return .Unknown
+    }
+    // Alt/Meta keys
+    if b1 == 'b' || b1 == 'B' { return .WordLeft }
+    if b1 == 'f' || b1 == 'F' { return .WordRight }
+    if b1 == 127u8 || b1 == 8u8 { return .CtrlW }
+    .Esc
+}
+
+fn read_tty_key() -> Key needs { bsh.sys.Native } {
+    let .Some(b) = read_byte_fd0() else { return .Eof }
+    if b == 13u8 || b == 10u8 { return .Enter }
+    if b == 127u8 || b == 8u8 { return .Backspace }
+    if b == 9u8 { return .Tab }
+    if b == 1u8 { return .CtrlA }
+    if b == 2u8 { return .CtrlB }
+    if b == 3u8 { return .CtrlC }
+    if b == 4u8 { return .CtrlD }
+    if b == 5u8 { return .CtrlE }
+    if b == 6u8 { return .CtrlF }
+    if b == 7u8 { return .CtrlG }
+    if b == 11u8 { return .CtrlK }
+    if b == 12u8 { return .CtrlL }
+    if b == 14u8 { return .CtrlN }
+    if b == 16u8 { return .CtrlP }
+    if b == 18u8 { return .CtrlR }
+    if b == 20u8 { return .CtrlT }
+    if b == 21u8 { return .CtrlU }
+    if b == 23u8 { return .CtrlW }
+    if b == 25u8 { return .CtrlY }
+    if b == 27u8 { return read_escape_key() }
+    if b < 32u8 { return .Unknown }
+
+    let seq_len = utf8_seq_len(b)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(b)
+    let i: u64 = 1
+    while i < seq_len {
+        let .Some(next_b) = read_byte_fd0() else { break }
+        bytes.push_byte(next_b)
+        i = i + 1
+    }
+    .Char(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+fn render_line(prompt: str, ed: Editor) needs { bsh.sys.Native } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('\r')
+    if ed.search_mode {
+        let prefix = if ed.search_match.is_some() || ed.search_query.len() == 0 {
+            "(reverse-i-search)'"
+        } else {
+            "(failed reverse-i-search)'"
+        }
+        out.push_str(prefix)
+        out.push_str(ed.search_query)
+        out.push_str("': ")
+        out.push_str(ed.buf.text)
+        out.push_str("\x1b[K")
+        let _ = bsh.sys.Native.write_fd(1, out.view_of())
+        return
+    }
+    out.push_str(prompt)
+    out.push_str(ed.buf.text)
+    out.push_str("\x1b[K")
+    // Position cursor at prompt_width + display_width(text[0..cursor])
+    let col = display_width(prompt) + display_width(ed.buf.text[0..ed.buf.cursor])
+    out.push_byte('\r')
+    if col > 0 {
+        out.push_str("\x1b[")
+        out.push_u64(col)
+        out.push_byte('C')
+    }
+    let _ = bsh.sys.Native.write_fd(1, out.view_of())
+}
+
+fn read_line_cooked(prompt: str) -> ReadOutcome needs { bsh.sys.Native } {
+    bsh.sys.write_stdout(prompt)
+    let line = std.bytes.Bytes.new()
+    let got_any = false
+    loop {
+        let .Some(b) = read_byte_fd0() else {
+            if !got_any { return .Eof }
+            break
+        }
+        got_any = true
+        if b == '\n' { break }
+        if b != '\r' { line.push_byte(b) }
+    }
+    .Line(std.text.from_utf8_lossy(line.view_of()))
+}
+
+/// Reads one line interactively using Blood's pure-Blood Readline editor.
+pub fn Editor.readline(mut ed: Editor, prompt: str, st: bsh.state.ShellState) -> ReadOutcome needs { bsh.sys.Native } {
+    if bsh.sys.Native.tty_raw_enter() != 0 {
+        return read_line_cooked(prompt)
+    }
+    defer bsh.sys.Native.tty_raw_leave()
+
+    ed.buf.clear()
+    ed.hist_idx = ed.history.len()
+    ed.draft = ""
+    ed.search_mode = false
+    ed.search_query = ""
+    ed.search_match = .None
+    ed.last_was_tab = false
+
+    render_line(prompt, ed)
+    loop {
+        let key = read_tty_key()
+        match ed.handle_key(key) {
+            .Continue => render_line(prompt, ed),
+            .ClearScreen => {
+                bsh.sys.write_stdout("\x1b[2J\x1b[H")
+                render_line(prompt, ed)
+            },
+            .Complete => {
+                let _ = ed.apply_completion(st)
+                render_line(prompt, ed)
+            },
+            .Accept(line) => {
+                // Move cursor to end before newline so multi-cursor lines stay clean
+                ed.buf.move_end()
+                render_line(prompt, ed)
+                bsh.sys.write_stdout("\n")
+                return .Line(move line)
+            },
+            .Interrupt => {
+                bsh.sys.write_stdout("^C\n")
+                return .Interrupted
+            },
+            .Eof => {
+                bsh.sys.write_stdout("\n")
+                return .Eof
+            },
+        }
+    }
+}
+
+// ---- Unit Tests (pure Blood, no TTY needed) ----
+
+test "readline UTF-8 editing, kill/yank, and word movement" {
+    let ed = Editor.new()
+    let _ = ed.handle_key(.Char("こ"))
+    let _ = ed.handle_key(.Char("ん"))
+    let _ = ed.handle_key(.Char("に"))
+    let _ = ed.handle_key(.Char("ち"))
+    let _ = ed.handle_key(.Char("は"))
+    assert ed.buf.text == "こんにちは"
+    assert display_width(ed.buf.text) == 10
+
+    let _ = ed.handle_key(.Left)
+    let _ = ed.handle_key(.Left)
+    let _ = ed.handle_key(.Backspace)
+    assert ed.buf.text == "こんちは"
+
+    let _ = ed.handle_key(.Home)
+    let _ = ed.handle_key(.Char("!"))
+    assert ed.buf.text == "!こんちは"
+
+    // Kill to end & yank back
+    let _ = ed.handle_key(.CtrlK)
+    assert ed.buf.text == "!"
+    let _ = ed.handle_key(.CtrlY)
+    assert ed.buf.text == "!こんちは"
+}
+
+test "readline history navigation and Ctrl-R reverse search" {
+    let ed = Editor.new()
+    ed.add_history("echo first")
+    ed.add_history("git status")
+    ed.add_history("echo second")
+    ed.hist_idx = ed.history.len()
+
+    let _ = ed.handle_key(.Char("d"))
+    let _ = ed.handle_key(.Char("r"))
+    let _ = ed.handle_key(.Up)
+    assert ed.buf.text == "echo second"
+    let _ = ed.handle_key(.Up)
+    assert ed.buf.text == "git status"
+    let _ = ed.handle_key(.Down)
+    assert ed.buf.text == "echo second"
+    let _ = ed.handle_key(.Down)
+    assert ed.buf.text == "dr"
+
+    // Ctrl-R reverse search
+    let _ = ed.handle_key(.CtrlR)
+    let _ = ed.handle_key(.Char("f"))
+    let _ = ed.handle_key(.Char("i"))
+    let _ = ed.handle_key(.Char("r"))
+    assert ed.buf.text == "echo first"
+    let act = ed.handle_key(.Enter)
+    assert act is .Accept(_)
+}
+
+test "readline Ctrl-W, Ctrl-U, and Ctrl-T" {
+    let ed = Editor.new()
+    ed.buf.set("echo hello world")
+    let _ = ed.handle_key(.CtrlW)
+    assert ed.buf.text == "echo hello "
+    let _ = ed.handle_key(.CtrlY)
+    assert ed.buf.text == "echo hello world"
+    let _ = ed.handle_key(.CtrlU)
+    assert ed.buf.text == ""
+    let _ = ed.handle_key(.CtrlY)
+    assert ed.buf.text == "echo hello world"
+
+    ed.buf.set("ab")
+    let _ = ed.handle_key(.CtrlT)
+    assert ed.buf.text == "ba"
+}

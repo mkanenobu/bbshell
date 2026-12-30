@@ -1,10 +1,11 @@
 namespace bsh.sys
 
 pub extern service Native {
-    fn rl_init() = "bsh_rl_init"
-    fn rl_read_begin(prompt: [u8], mut out_len: u64) -> i32 = "bsh_rl_read_begin"
-    fn rl_read_take(mut dst: [u8]) = "bsh_rl_read_take"
-    fn rl_add_history(line: [u8]) = "bsh_rl_add_history"
+    fn tty_raw_enter() -> i32 = "bsh_tty_raw_enter"
+    fn tty_raw_leave() = "bsh_tty_raw_leave"
+    fn tty_cols() -> i32 = "bsh_tty_cols"
+    fn list_dir_begin(dir: [u8], mut out_bytes: u64) -> i32 = "bsh_list_dir_begin"
+    fn list_dir_take(mut dst: [u8]) = "bsh_list_dir_take"
 
     fn setup_interactive_signals() = "bsh_setup_interactive_signals"
     fn reset_child_signals() = "bsh_reset_child_signals"
@@ -46,20 +47,27 @@ pub extern service Native {
     fn regex_match_take(mut dst: [u8]) = "bsh_regex_match_take"
 }
 
-pub fn readline(prompt: str) -> Option<str> needs { Native } {
-    let n: u64 = 0
-    let rc = Native.rl_read_begin(prompt, mut n)
-    if rc <= 0 {
-        return .None
+pub fn list_dir_entries(dir: str) -> Vec<str> needs { Native } {
+    let total: u64 = 0
+    let count = Native.list_dir_begin(dir, mut total)
+    let results = Vec.new<str>()
+    if count <= 0 || total == 0 {
+        return results
     }
-    if n == 0 {
-        let empty = std.bytes.Bytes.new()
-        Native.rl_read_take(mut empty.slice_mut(0, 0))
-        return .Some("")
+    let buf = std.bytes.Bytes.zeroed(total)
+    Native.list_dir_take(mut buf.slice_mut(0, total))
+    let data = buf.view_of()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < total {
+        if data[i] == 0u8 {
+            results.push(std.text.from_utf8_lossy(data[start..i]))
+            start = i + 1
+        }
+        i = i + 1
     }
-    let buf = std.bytes.Bytes.zeroed(n)
-    Native.rl_read_take(mut buf.slice_mut(0, n))
-    .Some(std.text.from_utf8_lossy(buf.view_of()))
+    results.sort()
+    results
 }
 
 pub fn getcwd_str() -> str needs { Native } {

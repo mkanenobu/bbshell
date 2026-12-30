@@ -7,11 +7,5 @@ Package {
         common: Link {
             c_sources: ["csrc/bsh_shim.c"]
         }
-        macos: Link {
-            libs: ["edit"]
-        }
-        linux: Link {
-            libs: ["readline"]
-        }
     }
 }

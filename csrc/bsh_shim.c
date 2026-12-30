@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -9,13 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
-
-#include <readline/history.h>
-#include <readline/readline.h>
 
 static char *dup_cstr(const uint8_t *ptr, size_t len) {
     char *s = (char *)malloc(len + 1);
@@ -27,55 +27,117 @@ static char *dup_cstr(const uint8_t *ptr, size_t len) {
     return s;
 }
 
-/* ---- GNU Readline ---- */
+/* ---- Minimal POSIX TTY raw mode (for Blood readline) ---- */
 
-static char *g_rl_pending = NULL;
-static size_t g_rl_pending_len = 0;
+static struct termios g_orig_termios;
+static int g_raw_active = 0;
 
-void bsh_rl_init(void) {
-    using_history();
+int32_t bsh_tty_raw_enter(void) {
+    if (!isatty(STDIN_FILENO)) return -1;
+    if (tcgetattr(STDIN_FILENO, &g_orig_termios) != 0) return -1;
+    struct termios raw = g_orig_termios;
+    raw.c_iflag &= ~(unsigned long)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_oflag |= (unsigned long)(OPOST);
+    raw.c_cflag |= (unsigned long)(CS8);
+    raw.c_lflag &= ~(unsigned long)(ECHO | ICANON | IEXTEN | ISIG);
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) return -1;
+    g_raw_active = 1;
+    return 0;
 }
 
-/* Returns: 1 = got line (length written to *out_len), 0 = EOF, -1 = error */
-int32_t bsh_rl_read_begin(const uint8_t *prompt_ptr, size_t prompt_len,
-                          uint64_t *out_len) {
-    if (g_rl_pending) {
-        free(g_rl_pending);
-        g_rl_pending = NULL;
-        g_rl_pending_len = 0;
+void bsh_tty_raw_leave(void) {
+    if (g_raw_active) {
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_termios);
+        g_raw_active = 0;
     }
-    char *prompt = dup_cstr(prompt_ptr, prompt_len);
-    if (!prompt) return -1;
-    char *line = readline(prompt);
-    free(prompt);
-    if (!line) {
-        if (out_len) *out_len = 0;
+}
+
+int32_t bsh_tty_cols(void) {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+        return (int32_t)ws.ws_col;
+    }
+    return 80;
+}
+
+/* Directory listing helper for Tab completion (NUL-separated names; dirs suffixed with '/'). */
+static char *g_dir_buf = NULL;
+static size_t g_dir_len = 0;
+
+int32_t bsh_list_dir_begin(const uint8_t *dir_ptr, size_t dir_len, uint64_t *out_bytes) {
+    if (g_dir_buf) {
+        free(g_dir_buf);
+        g_dir_buf = NULL;
+        g_dir_len = 0;
+    }
+    if (out_bytes) *out_bytes = 0;
+    char *dir_path = dup_cstr(dir_ptr, dir_len);
+    if (!dir_path) return 0;
+    DIR *d = opendir(dir_path);
+    if (!d) {
+        free(dir_path);
         return 0;
     }
-    g_rl_pending = line;
-    g_rl_pending_len = strlen(line);
-    if (out_len) *out_len = (uint64_t)g_rl_pending_len;
-    return 1;
-}
-
-void bsh_rl_read_take(uint8_t *dst_ptr, size_t dst_len) {
-    if (g_rl_pending) {
-        size_t n = g_rl_pending_len < dst_len ? g_rl_pending_len : dst_len;
-        if (n > 0 && dst_ptr) {
-            memcpy(dst_ptr, g_rl_pending, n);
-        }
-        free(g_rl_pending);
-        g_rl_pending = NULL;
-        g_rl_pending_len = 0;
+    size_t cap = 4096;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        closedir(d);
+        free(dir_path);
+        return 0;
     }
+    int32_t count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        size_t nlen = strlen(name);
+        /* Check if entry is a directory */
+        int is_dir = 0;
+        size_t full_len = dir_len + 1 + nlen + 1;
+        char *full = (char *)malloc(full_len);
+        if (full) {
+            memcpy(full, dir_path, dir_len);
+            size_t p = dir_len;
+            if (p > 0 && full[p - 1] != '/') full[p++] = '/';
+            memcpy(full + p, name, nlen + 1);
+            struct stat st;
+            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                is_dir = 1;
+            }
+            free(full);
+        }
+        size_t need = len + nlen + (is_dir ? 2 : 1);
+        if (need > cap) {
+            while (cap < need) cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        memcpy(buf + len, name, nlen);
+        len += nlen;
+        if (is_dir) buf[len++] = '/';
+        buf[len++] = '\0';
+        count++;
+    }
+    closedir(d);
+    free(dir_path);
+    g_dir_buf = buf;
+    g_dir_len = len;
+    if (out_bytes) *out_bytes = (uint64_t)len;
+    return count;
 }
 
-void bsh_rl_add_history(const uint8_t *line_ptr, size_t line_len) {
-    if (line_len == 0) return;
-    char *s = dup_cstr(line_ptr, line_len);
-    if (!s) return;
-    add_history(s);
-    free(s);
+void bsh_list_dir_take(uint8_t *dst_ptr, size_t dst_len) {
+    if (g_dir_buf) {
+        size_t n = g_dir_len < dst_len ? g_dir_len : dst_len;
+        if (n > 0 && dst_ptr) memcpy(dst_ptr, g_dir_buf, n);
+        free(g_dir_buf);
+        g_dir_buf = NULL;
+        g_dir_len = 0;
+    }
 }
 
 /* ---- Signals ---- */

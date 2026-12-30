@@ -16,7 +16,6 @@ fn ends_with_unescaped_backslash(s: str) -> bool {
 
 fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     st.interactive = true
-    bsh.sys.Native.rl_init()
     bsh.sys.Native.setup_interactive_signals()
     let mypid = bsh.sys.Native.getpid()
     let _ = bsh.sys.Native.setpgid(mypid, mypid)
@@ -25,6 +24,7 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
         let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
     }
 
+    let ed = bsh.readline.Editor.new()
     let buf = ""
     loop {
         if buf.len() == 0 {
@@ -35,16 +35,22 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
         } else {
             st.get_var("PS2") ?? "> "
         }
-        let line_opt = bsh.sys.readline(prompt)
-        let .Some(line) = line_opt else {
-            if buf.len() > 0 {
-                bsh.sys.write_stderr("\nbsh: syntax error: unexpected end of file\n")
+        let line = match ed.readline(prompt, st) {
+            .Line(s) => s,
+            .Interrupted => {
                 buf = ""
-                st.last_status = 2
+                st.last_status = 130
                 continue
-            }
-            bsh.sys.write_stdout("\n")
-            break
+            },
+            .Eof => {
+                if buf.len() > 0 {
+                    bsh.sys.write_stderr("bsh: syntax error: unexpected end of file\n")
+                    buf = ""
+                    st.last_status = 2
+                    continue
+                }
+                break
+            },
         }
 
         if buf.len() == 0 && line.trim().len() == 0 {
@@ -84,7 +90,8 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
         }
 
         if parsed is .Some(cmd) {
-            bsh.sys.Native.rl_add_history(buf)
+            ed.add_history(buf)
+            st.history = ed.history_entries()
             buf = ""
             let _ = bsh.exec.exec_cmd(mut st, cmd)
             if st.should_exit {

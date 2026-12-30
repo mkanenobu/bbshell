@@ -33,6 +33,7 @@ pub struct ShellState {
     funcs: Map<str, bsh.ast.Cmd>
     traps: Map<str, str>
     aliases: Map<str, str>
+    history: Vec<str>
     jobs: Vec<Job>
     next_job_id: u64
     last_bg_pid: i32
@@ -64,6 +65,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         funcs: Map.new<str, bsh.ast.Cmd>(),
         traps: Map.new<str, str>(),
         aliases: Map.new<str, str>(),
+        history: Vec.new<str>(),
         jobs: Vec.new<Job>(),
         next_job_id: 1,
         last_bg_pid: 0,

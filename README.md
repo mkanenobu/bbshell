@@ -1,12 +1,13 @@
 # bsh — Blood で育てる sh → bash 互換シェル
 
-既存の Readline（macOS `libedit` / Linux `libreadline`）を Blood の C FFI (`csrc/bsh_shim.c`) 経由で使い、POSIX `sh` から段階的に `bash` 完全互換へ育てる学習用シェルです。
+純 Blood 製の Readline 行エディタ（`readline.blood`）と最小限の POSIX C シム (`csrc/bsh_shim.c`) で構築し、POSIX `sh` から段階的に `bash` 完全互換へ育てる学習用シェルです（外部 C ライブラリ依存なし）。
 
 ## 構成
 
-- `package.blood` — Blood パッケージ & C FFI リンク設定
-- `csrc/bsh_shim.c` — Readline + POSIX (`fork`/`execvp`/`waitpid`/`pipe`/`dup2`/`open`/`glob` 等) の薄い C シム
+- `package.blood` — Blood パッケージ & C FFI 設定（外部ライブラリ依存なし）
+- `csrc/bsh_shim.c` — POSIX (`termios` rawモード / `fork` / `execvp` / `waitpid` / `pipe` / `dup2` / `open` / `glob` / `regex` 等) の薄い C シム
 - `sys.blood` — Blood `extern service Native` バインディング
+- `readline.blood` — 純 Blood 製 Readline（UTF-8/全角幅対応・Emacs キーバインド・kill/yank・履歴・`Ctrl-R` 逆検索・Tab 補完）
 - `pattern.blood` — POSIX シェルパターンマッチ (`*`, `?`, `[...]`) と前方/後方マッチ削除
 - `brace.blood` — bash ブレース展開 (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, ネスト対応)
 - `alias.blood` — コマンド位置・再帰防止・末尾スペース連鎖対応のエイリアス展開器
