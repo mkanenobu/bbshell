@@ -21,6 +21,7 @@ pub enum WordPart {
     Param { name: str, op: ParamOp },
     CmdSubst(str),
     ArithSubst(str),
+    ProcSubst { is_out: bool, body: str },
 }
 
 pub struct Word {
@@ -109,6 +110,15 @@ pub struct CaseArm {
     body: Box<Cmd>
 }
 
+pub enum CondExpr {
+    Not(Box<CondExpr>),
+    And(Box<CondExpr>, Box<CondExpr>),
+    Or(Box<CondExpr>, Box<CondExpr>),
+    Unary { op: str, arg: Word },
+    Binary { lhs: Word, op: str, rhs: Word },
+    NonEmpty(Word),
+}
+
 pub enum Cmd {
     Empty,
     Simple {
@@ -150,6 +160,21 @@ pub enum Cmd {
         var_name: str,
         words: Option<Vec<Word>>,
         body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    ForArith {
+        init: str,
+        cond: str,
+        step: str,
+        body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    ArithCmd {
+        expr: str,
+        redirs: Vec<Redir>,
+    },
+    CondCmd {
+        expr: Box<CondExpr>,
         redirs: Vec<Redir>,
     },
     Case {

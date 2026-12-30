@@ -41,6 +41,9 @@ pub extern service Native {
 
     fn glob_begin(pat: [u8], mut out_bytes: u64) -> i32 = "bsh_glob_begin"
     fn glob_take(mut dst: [u8]) = "bsh_glob_take"
+    fn stat_test(path: [u8], kind: i32) -> i32 = "bsh_stat_test"
+    fn regex_match_begin(text: [u8], pat: [u8], mut out_bytes: u64) -> i32 = "bsh_regex_match_begin"
+    fn regex_match_take(mut dst: [u8]) = "bsh_regex_match_take"
 }
 
 pub fn readline(prompt: str) -> Option<str> needs { Native } {
@@ -134,6 +137,29 @@ pub fn exec_argv(argv: Vec<str>) -> i32 needs { Native } {
         packed.push_byte(0u8)
     }
     Native.execvp_packed(packed.view_of())
+}
+
+/// Runs POSIX ERE match. Returns `(status, groups)` where status is 1=match, 0=no match, 2=bad regex.
+pub fn regex_match(text: str, pat: str) -> (i32, Vec<str>) needs { Native } {
+    let total: u64 = 0
+    let rc = Native.regex_match_begin(text, pat, mut total)
+    let groups = Vec.new<str>()
+    if rc != 1 || total == 0 {
+        return (rc, move groups)
+    }
+    let buf = std.bytes.Bytes.zeroed(total)
+    Native.regex_match_take(mut buf.slice_mut(0, total))
+    let data = buf.view_of()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < total {
+        if data[i] == 0u8 {
+            groups.push(std.text.from_utf8_lossy(data[start..i]))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    (1, move groups)
 }
 
 test "native getcwd and env" {

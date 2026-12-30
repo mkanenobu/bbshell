@@ -290,6 +290,15 @@ fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     if p.tokens[p.pos] is .LParen {
         return p.parse_subshell()?
     }
+    if p.tokens[p.pos] is .ArithCmd(expr) {
+        let e = expr.clone()
+        p.pos = p.pos + 1
+        let redirs = p.parse_trailing_redirs()?
+        return .ArithCmd { expr: e, redirs }
+    }
+    if p.peek_is_kw("[[") {
+        return p.parse_cond_cmd()?
+    }
     if p.peek_is_kw("{") {
         return p.parse_group()?
     }
@@ -382,8 +391,49 @@ fn Parser.parse_while(mut p: Parser, until: bool) -> bsh.ast.Cmd fails { ParseEr
     .While { until, cond: Box.new(move cond), body: Box.new(move body), redirs }
 }
 
+fn split_for_arith_header(expr: str) -> Option<(str, str, str)> {
+    let parts = Vec.new<str>()
+    let depth: u64 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < expr.len() {
+        let c = expr.byte(i)
+        if c == '(' { depth = depth + 1 }
+        else if c == ')' && depth > 0 { depth = depth - 1 }
+        else if c == ';' && depth == 0 {
+            parts.push(expr[start..i].clone())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    parts.push(expr[start..expr.len()].clone())
+    if parts.len() != 3 {
+        return .None
+    }
+    .Some((parts[0].clone(), parts[1].clone(), parts[2].clone()))
+}
+
 fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     p.expect_kw("for")?
+    // Bash C-style: `for (( init; cond; step )); do ... done`
+    if p.pos < p.tokens.len() {
+        if p.tokens[p.pos] is .ArithCmd(header) {
+            let hdr = header.clone()
+            p.pos = p.pos + 1
+            let .Some(parts) = split_for_arith_header(hdr) else {
+                fail ParseError { msg: "for ((...)) requires exactly two ';' separators" }
+            }
+            if p.pos < p.tokens.len() && (p.tokens[p.pos] is .Semi | .Newline) {
+                p.pos = p.pos + 1
+            }
+            p.skip_newlines()
+            p.expect_kw("do")?
+            let body = p.parse_compound_list()?
+            p.expect_kw("done")?
+            let redirs = p.parse_trailing_redirs()?
+            return .ForArith { init: parts.0, cond: parts.1, step: parts.2, body: Box.new(move body), redirs }
+        }
+    }
     let .Some(var_name) = p.peek_word_text() else {
         fail ParseError { msg: "expected variable name after 'for'" }
     }
@@ -483,6 +533,143 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     }
     let redirs = p.parse_trailing_redirs()?
     .Case { word, arms, redirs }
+}
+
+fn is_cond_unary_op(s: str) -> bool {
+    s == "-z" || s == "-n" || s == "-e" || s == "-f" || s == "-d"
+        || s == "-r" || s == "-w" || s == "-x" || s == "-s" || s == "-L" || s == "-h"
+}
+
+fn Parser.peek_cond_binary_op(p: Parser) -> Option<str> {
+    if p.pos >= p.tokens.len() { return .None }
+    match p.tokens[p.pos] {
+        .Less => .Some("<"),
+        .Great => .Some(">"),
+        .Word(w) => {
+            if w.as_plain_literal() is .Some(s) {
+                if s == "==" || s == "=" || s == "!=" || s == "=~"
+                    || s == "-eq" || s == "-ne" || s == "-lt" || s == "-le" || s == "-gt" || s == "-ge" {
+                    return .Some(s)
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+fn Parser.parse_cond_cmd(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.expect_kw("[[")?
+    p.skip_newlines()
+    let expr = p.parse_cond_or()?
+    p.skip_newlines()
+    p.expect_kw("]]")?
+    let redirs = p.parse_trailing_redirs()?
+    .CondCmd { expr: Box.new(move expr), redirs }
+}
+
+fn Parser.parse_cond_or(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+    let lhs = p.parse_cond_and()?
+    loop {
+        p.skip_newlines()
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .OrIf) {
+            p.pos = p.pos + 1
+            p.skip_newlines()
+            let rhs = p.parse_cond_and()?
+            lhs = .Or(Box.new(move lhs), Box.new(move rhs))
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+fn Parser.parse_cond_and(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+    let lhs = p.parse_cond_not()?
+    loop {
+        p.skip_newlines()
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .AndIf) {
+            p.pos = p.pos + 1
+            p.skip_newlines()
+            let rhs = p.parse_cond_not()?
+            lhs = .And(Box.new(move lhs), Box.new(move rhs))
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+fn Parser.parse_cond_not(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+    p.skip_newlines()
+    if p.peek_is_kw("!") {
+        p.pos = p.pos + 1
+        let inner = p.parse_cond_not()?
+        return .Not(Box.new(move inner))
+    }
+    p.parse_cond_primary()?
+}
+
+fn Parser.parse_cond_primary(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+    p.skip_newlines()
+    if p.pos >= p.tokens.len() || p.peek_is_eof() {
+        fail ParseError { msg: "expected expression inside [[ ... ]]", incomplete: true }
+    }
+    if p.tokens[p.pos] is .LParen {
+        p.pos = p.pos + 1
+        let inner = p.parse_cond_or()?
+        p.skip_newlines()
+        if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is .RParen) {
+            fail ParseError { msg: "expected ')' inside [[ ... ]]", incomplete: p.peek_is_eof() }
+        }
+        p.pos = p.pos + 1
+        return inner
+    }
+    // Check unary operator: -z / -n / -f / -d / ... followed by Word (not binary op or ]])
+    if p.peek_word_text() is .Some(uop) {
+        if is_cond_unary_op(uop) && p.pos + 1 < p.tokens.len() {
+            if p.tokens[p.pos + 1] is .Word(arg_w) {
+                let is_close = match arg_w.as_plain_literal() {
+                    .Some(s) => s == "]]",
+                    .None => false,
+                }
+                if !is_close {
+                    let arg = arg_w.clone()
+                    p.pos = p.pos + 2
+                    return .Unary { op: uop, arg }
+                }
+            }
+        }
+    }
+    let lhs = match p.tokens[p.pos] {
+        .Word(w) => {
+            if w.as_plain_literal() is .Some(s) {
+                if s == "]]" {
+                    fail ParseError { msg: "unexpected ']]' in conditional expression" }
+                }
+            }
+            let c = w.clone()
+            p.pos = p.pos + 1
+            c
+        },
+        _ => fail ParseError { msg: "unexpected token in [[ ... ]]" },
+    }
+    if p.peek_cond_binary_op() is .Some(bop) {
+        p.pos = p.pos + 1
+        if p.pos >= p.tokens.len() {
+            fail ParseError { msg: "expected right-hand operand in [[ ... ]]", incomplete: true }
+        }
+        let rhs = match p.tokens[p.pos] {
+            .Word(w) => {
+                let c = w.clone()
+                p.pos = p.pos + 1
+                c
+            },
+            _ => fail ParseError { msg: "expected word after '$bop' in [[ ... ]]" },
+        }
+        return .Binary { lhs, op: bop, rhs }
+    }
+    .NonEmpty(lhs)
 }
 
 fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {

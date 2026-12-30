@@ -322,6 +322,67 @@ fn expand_word_pattern(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str nee
     out
 }
 
+fn spawn_proc_subst(is_out: bool, body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    let fds: [i32; 2] = [0, 0]
+    if bsh.sys.Native.pipe(mut fds) != 0 {
+        return ""
+    }
+    let pid = bsh.sys.Native.fork()
+    if pid < 0 {
+        let _ = bsh.sys.Native.close(fds[0])
+        let _ = bsh.sys.Native.close(fds[1])
+        return ""
+    }
+    if pid == 0 {
+        bsh.sys.Native.reset_child_signals()
+        st.interactive = false
+        st.traps.clear()
+        if !is_out {
+            // <(cmd): child writes stdout to fds[1]
+            let _ = bsh.sys.Native.close(fds[0])
+            let _ = bsh.sys.Native.dup2(fds[1], 1)
+            let _ = bsh.sys.Native.close(fds[1])
+        } else {
+            // >(cmd): child reads stdin from fds[0]
+            let _ = bsh.sys.Native.close(fds[1])
+            let _ = bsh.sys.Native.dup2(fds[0], 0)
+            let _ = bsh.sys.Native.close(fds[0])
+        }
+        let c = eval_str(mut st, body)
+        let fc = if st.should_exit { st.exit_code } else { c }
+        run_exit_trap(mut st)
+        bsh.sys.Native.exit_now(fc)
+        return ""
+    }
+    let parent_fd = if !is_out {
+        let _ = bsh.sys.Native.close(fds[1])
+        fds[0]
+    } else {
+        let _ = bsh.sys.Native.close(fds[0])
+        fds[1]
+    }
+    st.proc_subst_fds.push(parent_fd)
+    st.proc_subst_pids.push(pid)
+    let path = "/dev/fd/"
+    std.text.push_i64(mut path, parent_fd.to_i64())
+    path
+}
+
+fn cleanup_proc_subst(mut st: bsh.state.ShellState, fd_mark: u64, pid_mark: u64) needs { bsh.sys.Native } {
+    while st.proc_subst_fds.len() > fd_mark {
+        let fd = st.proc_subst_fds.pop() ?? -1
+        if fd >= 0 {
+            let _ = bsh.sys.Native.close(fd)
+        }
+    }
+    while st.proc_subst_pids.len() > pid_mark {
+        let pid = st.proc_subst_pids.pop() ?? -1
+        if pid > 0 {
+            let _ = bsh.sys.Native.waitpid(pid)
+        }
+    }
+}
+
 fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     match part {
         .Literal(s) => s.clone(),
@@ -346,6 +407,7 @@ fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str need
             std.text.push_i64(mut s, n)
             s
         },
+        .ProcSubst { is_out, body } => spawn_proc_subst(is_out, body, mut st),
     }
 }
 
@@ -441,7 +503,15 @@ fn is_quoted_at_only(w: bsh.ast.Word) -> bool {
 pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
     let out = Vec.new<str>()
     let ifs = st.ifs()
-    for w in words {
+    // Stage 1: Bash brace expansion (runs before parameter/command/IFS/glob expansion)
+    let braced = Vec.new<bsh.ast.Word>()
+    for orig_w in words {
+        let bws = bsh.brace.expand_word(orig_w)
+        for bw in move bws {
+            braced.push(move bw)
+        }
+    }
+    for w in braced {
         if is_quoted_at_only(w) {
             for p in st.positional {
                 out.push(p.clone())
@@ -603,6 +673,20 @@ fn builtin_shift(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
     0
 }
 
+fn eval_file_unary(op: str, path: str) -> bool needs { bsh.sys.Native } {
+    let kind: i32 = if op == "-e" { 0 }
+        else if op == "-f" { 1 }
+        else if op == "-d" { 2 }
+        else if op == "-r" { 3 }
+        else if op == "-w" { 4 }
+        else if op == "-x" { 5 }
+        else if op == "-s" { 6 }
+        else if op == "-L" || op == "-h" { 7 }
+        else { -1 }
+    if kind < 0 { return false }
+    bsh.sys.Native.stat_test(path, kind) != 0
+}
+
 fn builtin_test(args: Vec<str>, bracket: bool) -> i32 needs { bsh.sys.Native } {
     let end = args.len()
     if bracket {
@@ -630,16 +714,8 @@ fn builtin_test(args: Vec<str>, bracket: bool) -> i32 needs { bsh.sys.Native } {
             v.len() == 0
         } else if op == "-n" {
             v.len() > 0
-        } else if op == "-e" || op == "-f" || op == "-r" {
-            let fd = bsh.sys.Native.open_redir(v, 0)
-            if fd >= 0 {
-                let _ = bsh.sys.Native.close(fd)
-                true
-            } else {
-                false
-            }
         } else {
-            false
+            eval_file_unary(op, v)
         }
     } else if n == 3 {
         let lhs = args[start]
@@ -1325,6 +1401,19 @@ fn exec_simple(
     redirs: Vec<bsh.ast.Redir>,
     mut st: bsh.state.ShellState,
 ) -> i32 needs { bsh.sys.Native } {
+    let ps_fd_mark = st.proc_subst_fds.len()
+    let ps_pid_mark = st.proc_subst_pids.len()
+    let code = exec_simple_inner(assigns, words, redirs, mut st)
+    cleanup_proc_subst(mut st, ps_fd_mark, ps_pid_mark)
+    code
+}
+
+fn exec_simple_inner(
+    assigns: Vec<bsh.ast.Assign>,
+    words: Vec<bsh.ast.Word>,
+    redirs: Vec<bsh.ast.Redir>,
+    mut st: bsh.state.ShellState,
+) -> i32 needs { bsh.sys.Native } {
     let args = expand_words(words, mut st)
     if st.should_exit {
         return st.exit_code
@@ -1537,6 +1626,118 @@ fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, mut st: bsh.state.ShellS
         if last_code == 0 { 1 } else { 0 }
     } else {
         last_code
+    }
+}
+
+fn escape_ere_chars(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '.' || c == '^' || c == '$' || c == '*' || c == '+' || c == '?'
+            || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}'
+            || c == '|' || c == '\\' {
+            out.push_byte('\\')
+        }
+        out.push_byte(c)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Expands RHS of `[[ s =~ re ]]`: quoted parts are escaped as literal regex text, unquoted parts remain ERE.
+fn expand_word_regex(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    let out = ""
+    for p in w.parts {
+        match p {
+            .SingleQuoted(s) => out.push(escape_ere_chars(s)),
+            .DoubleQuoted(inner) => {
+                let s = ""
+                for ip in inner {
+                    s.push(expand_part(ip, mut st))
+                }
+                out.push(escape_ere_chars(s))
+            },
+            _ => out.push(expand_part(p, mut st)),
+        }
+    }
+    out
+}
+
+/// Evaluates a bash `[[ ... ]]` conditional expression. Returns 0 (true), 1 (false), or 2 (error).
+fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    match expr {
+        .Not(inner) => {
+            let c = eval_cond_expr(inner.view(), mut st)
+            if c == 2 { 2 } else if c == 0 { 1 } else { 0 }
+        },
+        .And(lhs, rhs) => {
+            let lc = eval_cond_expr(lhs.view(), mut st)
+            if lc != 0 { lc } else { eval_cond_expr(rhs.view(), mut st) }
+        },
+        .Or(lhs, rhs) => {
+            let lc = eval_cond_expr(lhs.view(), mut st)
+            if lc == 0 { 0 } else if lc == 2 { 2 } else { eval_cond_expr(rhs.view(), mut st) }
+        },
+        .NonEmpty(w) => {
+            let s = expand_word_single(w, mut st)
+            if s.len() > 0 { 0 } else { 1 }
+        },
+        .Unary { op, arg } => {
+            let v = expand_word_single(arg, mut st)
+            let ok = if op == "-z" {
+                v.len() == 0
+            } else if op == "-n" {
+                v.len() > 0
+            } else {
+                eval_file_unary(op, v)
+            }
+            if ok { 0 } else { 1 }
+        },
+        .Binary { lhs, op, rhs } => {
+            let lv = expand_word_single(lhs, mut st)
+            if op == "==" || op == "=" {
+                let pat = expand_word_pattern(rhs, mut st)
+                return if bsh.pattern.match_pattern(pat, lv) { 0 } else { 1 }
+            }
+            if op == "!=" {
+                let pat = expand_word_pattern(rhs, mut st)
+                return if bsh.pattern.match_pattern(pat, lv) { 1 } else { 0 }
+            }
+            if op == "=~" {
+                let pat = expand_word_regex(rhs, mut st)
+                let m = bsh.sys.regex_match(lv, pat)
+                if m.0 == 1 {
+                    if m.1.len() > 0 {
+                        st.set_var("BASH_REMATCH", m.1[0])
+                    }
+                    return 0
+                }
+                if m.0 == 2 {
+                    return 2
+                }
+                return 1
+            }
+            let rv = expand_word_single(rhs, mut st)
+            if op == "<" {
+                return if std.bytes.cmp(lv, rv) == .Less { 0 } else { 1 }
+            }
+            if op == ">" {
+                return if std.bytes.cmp(lv, rv) == .Greater { 0 } else { 1 }
+            }
+            if op == "-eq" || op == "-ne" || op == "-lt" || op == "-le" || op == "-gt" || op == "-ge" {
+                let a = bsh.arith.eval(lv, mut st) ?? 0i64
+                let b = bsh.arith.eval(rv, mut st) ?? 0i64
+                let ok = if op == "-eq" { a == b }
+                    else if op == "-ne" { a != b }
+                    else if op == "-lt" { a < b }
+                    else if op == "-le" { a <= b }
+                    else if op == "-gt" { a > b }
+                    else { a >= b }
+                return if ok { 0 } else { 1 }
+            }
+            1
+        },
     }
 }
 
@@ -1763,6 +1964,83 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 st.loop_depth = st.loop_depth - 1
                 guard.restore()
                 res
+            }
+        },
+        .ForArith { init, cond, step, body, redirs } => {
+            let guard = RedirGuard.new()
+            if !apply_redirs(redirs, mut st, mut guard, true) {
+                guard.restore()
+                1
+            } else {
+                if init.trim().len() > 0 {
+                    let _ = try { bsh.arith.eval(init, mut st)? } catch {
+                        e => { bsh.sys.write_stderr("bsh: arithmetic error: $e\n"); 0i64 }
+                    }
+                }
+                st.loop_depth = st.loop_depth + 1
+                let res: i32 = 0
+                loop {
+                    let keep = if cond.trim().len() == 0 {
+                        true
+                    } else {
+                        let cv = try { bsh.arith.eval(cond, mut st)? } catch {
+                            e => { bsh.sys.write_stderr("bsh: arithmetic error: $e\n"); 0i64 }
+                        }
+                        cv != 0
+                    }
+                    if !keep { break }
+                    res = exec_cmd(mut st, body.view())
+                    st.last_status = res
+                    if st.should_exit || st.should_return { break }
+                    if st.break_count > 0 {
+                        st.break_count = st.break_count - 1
+                        break
+                    }
+                    if st.continue_count > 0 {
+                        st.continue_count = st.continue_count - 1
+                        if st.continue_count > 0 { break }
+                    }
+                    if step.trim().len() > 0 {
+                        let _ = try { bsh.arith.eval(step, mut st)? } catch {
+                            e => { bsh.sys.write_stderr("bsh: arithmetic error: $e\n"); 0i64 }
+                        }
+                    }
+                }
+                st.loop_depth = st.loop_depth - 1
+                guard.restore()
+                res
+            }
+        },
+        .ArithCmd { expr, redirs } => {
+            check_errexit = true
+            let guard = RedirGuard.new()
+            if !apply_redirs(redirs, mut st, mut guard, true) {
+                guard.restore()
+                1
+            } else {
+                let c = try {
+                    let v = bsh.arith.eval(expr, mut st)?
+                    if v != 0 { 0 } else { 1 }
+                } catch {
+                    e => {
+                        bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                        1
+                    }
+                }
+                guard.restore()
+                c
+            }
+        },
+        .CondCmd { expr, redirs } => {
+            check_errexit = true
+            let guard = RedirGuard.new()
+            if !apply_redirs(redirs, mut st, mut guard, true) {
+                guard.restore()
+                1
+            } else {
+                let c = eval_cond_expr(expr.view(), mut st)
+                guard.restore()
+                c
             }
         },
         .Case { word, arms, redirs } => {

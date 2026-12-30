@@ -81,6 +81,43 @@ run_case "background & and wait exit status" "(exit 7) & p=\$!; wait \$p; echo \
 run_case "multiple background jobs and wait all" "f=/tmp/bsh_bg_$$; (echo a >> \$f) & (echo b >> \$f) & wait; sort \$f; rm -f \$f"
 run_case "alias and unalias via eval" "alias hi='echo hello_alias'; eval 'hi'; unalias hi; alias hi 2>/dev/null; echo \$?"
 
+run_bash_case() {
+    local name="$1"
+    local code="$2"
+
+    local bash_out bsh_out bash_rc bsh_rc
+    bash_out=$(bash -c "$code" 2>&1)
+    bash_rc=$?
+    bsh_out=$("$BSH" -c "$code" 2>&1)
+    bsh_rc=$?
+
+    if [ "$bash_out" = "$bsh_out" ] && [ "$bash_rc" -eq "$bsh_rc" ]; then
+        printf "  PASS  [bash] %s\n" "$name"
+        pass=$((pass + 1))
+    else
+        printf "  FAIL  [bash] %s\n" "$name"
+        printf "    code:     %s\n" "$code"
+        printf "    bash(%d): %q\n" "$bash_rc" "$bash_out"
+        printf "    bsh (%d): %q\n" "$bsh_rc" "$bsh_out"
+        fail=$((fail + 1))
+    fi
+}
+
+echo ""
+echo "Running bash-extension differential tests (bsh vs bash)..."
+
+run_bash_case "(( )) arithmetic command and exit codes" 'x=0; (( x++ )); echo $?; (( x == 1 )); echo $?; (( x == 2 )); echo $?'
+run_bash_case "C-style for (( init; cond; step ))" 'sum=0; for ((i=1; i<=5; i++)); do if ((i == 3)); then continue; fi; ((sum += i)); done; echo $sum'
+run_bash_case "[[ ]] glob and literal equality" 's="hello.blood"; [[ $s == *.blood ]] && echo glob_ok; [[ $s == "*.blood" ]] || echo lit_ok'
+run_bash_case "[[ ]] logical && || ! () and < >" '[[ ( "abc" < "abd" && 10 -gt 2 ) || ! -d /tmp ]] && echo ok'
+run_bash_case "[[ ]] file test -d and -e" '[[ -d /tmp && ! -e /nonexistent_bsh_xyz ]] && echo file_ok'
+run_bash_case "[[ ]] regex =~ and BASH_REMATCH" 's="item-123"; [[ $s =~ ^(item|box)-([0-9]+)$ ]] && echo "matched:$BASH_REMATCH"'
+run_bash_case "ANSI-C quoting \$'...'" "printf '%s' \$'a\\tb\\nc\\x21'"
+run_bash_case "brace expansion comma and nested" 'echo pre{a,b{1,2}}post'
+run_bash_case "brace expansion numeric and char ranges" 'echo {1..7..2} {01..03} {a..d}'
+run_bash_case "here-string <<<" 'x=world; cat <<< "hello $x"'
+run_bash_case "process substitution <()" 'paste -d: <(printf "a\nb\n") <(printf "1\n2\n")'
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <regex.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -446,5 +447,104 @@ void bsh_glob_take(uint8_t *dst_ptr, size_t dst_len) {
         free(g_glob_buf);
         g_glob_buf = NULL;
         g_glob_len = 0;
+    }
+}
+
+/* ---- File tests (for test/[ and [[ ]]) ---- */
+/* kind: 0=-e, 1=-f, 2=-d, 3=-r, 4=-w, 5=-x, 6=-s, 7=-L */
+int32_t bsh_stat_test(const uint8_t *path_ptr, size_t path_len, int32_t kind) {
+    char *path = dup_cstr(path_ptr, path_len);
+    if (!path) return 0;
+    struct stat st;
+    int res = 0;
+    if (kind == 7) {
+        res = (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) ? 1 : 0;
+    } else if (kind == 3) {
+        res = (access(path, R_OK) == 0) ? 1 : 0;
+    } else if (kind == 4) {
+        res = (access(path, W_OK) == 0) ? 1 : 0;
+    } else if (kind == 5) {
+        res = (access(path, X_OK) == 0) ? 1 : 0;
+    } else if (stat(path, &st) == 0) {
+        if (kind == 0) res = 1;
+        else if (kind == 1) res = S_ISREG(st.st_mode) ? 1 : 0;
+        else if (kind == 2) res = S_ISDIR(st.st_mode) ? 1 : 0;
+        else if (kind == 6) res = (st.st_size > 0) ? 1 : 0;
+    }
+    free(path);
+    return res;
+}
+
+/* ---- POSIX ERE Regex matching (for [[ s =~ re ]]) ---- */
+
+static char *g_re_buf = NULL;
+static size_t g_re_len = 0;
+
+/* Returns: 1=match (groups packed NUL-separated in g_re_buf, total bytes in *out_bytes), 0=no match, 2=invalid regex */
+int32_t bsh_regex_match_begin(const uint8_t *text_ptr, size_t text_len,
+                              const uint8_t *pat_ptr, size_t pat_len,
+                              uint64_t *out_bytes) {
+    if (g_re_buf) {
+        free(g_re_buf);
+        g_re_buf = NULL;
+        g_re_len = 0;
+    }
+    if (out_bytes) *out_bytes = 0;
+    char *text = dup_cstr(text_ptr, text_len);
+    char *pat = dup_cstr(pat_ptr, pat_len);
+    if (!text || !pat) {
+        free(text);
+        free(pat);
+        return 2;
+    }
+    regex_t re;
+    int rc = regcomp(&re, pat, REG_EXTENDED);
+    free(pat);
+    if (rc != 0) {
+        free(text);
+        return 2;
+    }
+    size_t nmatch = re.re_nsub + 1;
+    if (nmatch > 32) nmatch = 32;
+    regmatch_t matches[32];
+    int mrc = regexec(&re, text, nmatch, matches, 0);
+    regfree(&re);
+    if (mrc != 0) {
+        free(text);
+        return 0;
+    }
+    size_t total = 0;
+    for (size_t i = 0; i < nmatch; i++) {
+        if (matches[i].rm_so >= 0 && matches[i].rm_eo >= matches[i].rm_so) {
+            total += (size_t)(matches[i].rm_eo - matches[i].rm_so) + 1;
+        } else {
+            total += 1;
+        }
+    }
+    g_re_buf = (char *)malloc(total);
+    if (g_re_buf) {
+        size_t pos = 0;
+        for (size_t i = 0; i < nmatch; i++) {
+            if (matches[i].rm_so >= 0 && matches[i].rm_eo >= matches[i].rm_so) {
+                size_t l = (size_t)(matches[i].rm_eo - matches[i].rm_so);
+                if (l > 0) memcpy(g_re_buf + pos, text + matches[i].rm_so, l);
+                pos += l;
+            }
+            g_re_buf[pos++] = '\0';
+        }
+        g_re_len = total;
+        if (out_bytes) *out_bytes = (uint64_t)total;
+    }
+    free(text);
+    return 1;
+}
+
+void bsh_regex_match_take(uint8_t *dst_ptr, size_t dst_len) {
+    if (g_re_buf) {
+        size_t n = g_re_len < dst_len ? g_re_len : dst_len;
+        if (n > 0 && dst_ptr) memcpy(dst_ptr, g_re_buf, n);
+        free(g_re_buf);
+        g_re_buf = NULL;
+        g_re_len = 0;
     }
 }

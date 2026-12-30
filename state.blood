@@ -23,6 +23,8 @@ pub struct ShellState {
     jobs: Vec<Job>
     next_job_id: u64
     last_bg_pid: i32
+    proc_subst_fds: Vec<i32>
+    proc_subst_pids: Vec<i32>
     interactive: bool
     shell_pgid: i32
     positional: Vec<str>
@@ -51,6 +53,8 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         jobs: Vec.new<Job>(),
         next_job_id: 1,
         last_bg_pid: 0,
+        proc_subst_fds: Vec.new<i32>(),
+        proc_subst_pids: Vec.new<i32>(),
         interactive: false,
         shell_pgid: 0,
         positional: Vec.new<str>(),
