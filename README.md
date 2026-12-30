@@ -1,75 +1,76 @@
 # bbshell
 
-POSIX `sh` / GNU Bash 5.x 互換シェルです。Readline 行エディタ、POSIX ERE 正規表現エンジン、浮動小数点フォーマッタ、グロブ展開器をすべて内蔵し、外部 C ライブラリに依存しない構成になっています。
+A POSIX `sh` / GNU Bash 5.x-compatible shell with a built-in Readline line editor, POSIX ERE regex engine, decimal floating-point formatter, and glob expander, with zero external C library dependencies.
 
-## 構成
+## Architecture
 
-### シェル本体
-- `package.blood` — パッケージ & FFI 設定（外部 C ライブラリ依存なし）
-- `main.blood` — CLI (`-c`/`-s`/`-l`/`-i`/`-n`/`-euo pipefail`/`--norc`/`--noprofile`/`--rcfile`/`--version`)、スタートアップ／ログアウトファイル自動読込（`/etc/profile`, `~/.bash_profile`, `~/.bashrc`, `~/.bbbshellellrc`, `~/.bash_logout`, `$BASH_ENV`, `~/.inputrc`）、`PS1`/`PS2`（`\u`, `\h`, `\w`, `\W`, `\D{...}`, `\[...\]`, `promptvars`）・`PROMPT_COMMAND` 対応 REPL
-- `lexer.blood` — クォート・ANSI-C `$'...'`・`$(...)` 内ヒアドキュメント／`case`／コメント・`${ ...; }`・`((...))` vs `( (` 曖昧性解消・IO 番号・`{fd}>`・`&>`/`&>>`/`|&`・ヒアドキュメント・`<(...)`・`=~` 正規表現・行番号・未完了入力検出対応の字句解析器
-- `parser.blood` — 再帰下降パーサ（パイプ/`|&`/複数 `!`/`time`・リダイレクト・`&`・`if`/`while`/`until`/`for`/`for ((...))`/`select`/`case` (`;&`, `;;&`)・`[[ ... ]]`/`(( ... ))`・`coproc`・関数定義）
-- `ast.blood` — `Word = Vec<WordPart>` を採用した AST
-- `state.blood` — スカラー・疎配列・連想配列・nameref (`declare -n`)・変数属性 (`-i`/`-l`/`-u`/`-r`/`-x`)・動的スコープ (`local`, `local -`)・`shopt`・特殊変数 (`LINENO`, `FUNCNAME`, `BASH_SOURCE`, `BASH_LINENO`, `PIPESTATUS`, `BASHPID`, `BASH_SUBSHELL`, `EPOCHSECONDS`, `OSTYPE`, `HOSTNAME`, `$-`)・補完仕様・キーバインド・ジョブテーブル管理
-- `arith.blood` — `$((...))` / `((...))` / `let` 算術式評価器（動的再帰評価、連想配列・配列要素、`++`/`--`、`**` 右結合べき乗、`base#num`、短絡評価 `&&`/`||`/`?:`、`nounset` 対応）
-- `pattern.blood` — POSIX シェルパターンマッチ (`*`, `?`, `[...]`, `[[:class:]]`)、前方／後方削除、置換、bash `extglob` (`?`/`*`/`+`/`@`/`!`)
-- `regex.blood` — PikeVM NFA ベースの POSIX ERE 正規表現エンジン（`[[ =~ ]]` & `BASH_REMATCH`、線形時間保証、UTF-8・`[[:class:]]`・`{m,n}`・`nocasematch` 対応）
-- `floatfmt.blood` — 10 進浮動小数点フォーマッタ（`printf %f/%F/%e/%E/%g/%G`、幅・精度・フラグ・偶数丸め）
-- `brace.blood` — bash ブレース展開 (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, ネスト対応)
-- `alias.blood` — コマンド位置・再帰防止・連鎖展開対応のエイリアス展開器
-- `exec.blood` — 逐次スクリプト実行器（`eval_script_streaming`）、Part 単位の UTF-8 対応 IFS 単語分割、グロブ／`globstar` (`**`)／`failglob`／`nullglob`、展開エンジン、`[[ ... ]]`、各種ビルトイン（`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `coproc`, `ulimit`, `caller`, `complete`/`compgen`/`compopt` 等）
-- `readline.blood` — 内蔵 Readline（複数行折り返し描画・`SIGWINCH`・UTF-8/全角幅・Emacs キー・Undo `Ctrl-_`・Kill Ring `Alt-Y`・`Alt-.`・`Ctrl-R`/`Ctrl-S` 最大 23 行候補プレビュー UI・`bind -x` 実行＋`READLINE_LINE`/`READLINE_POINT`（`fzf` 連携対応）・`~/.inputrc` `completion-ignore-case` / `completion-map-case`・プログラム可能 Tab 補完）
-- `comp_plugins.blood` — メインモジュールから分離されたプラガブル補完ローダ（初回 Tab 時の遅延ロード、`.sh` 補完プラグインおよび実行可能プラグイン両対応）
-- `sys.blood` — ネイティブ OS API バインディング
+### Core Shell
+- `package.blood` — Package and FFI manifest (no external C library dependencies)
+- `main.blood` — CLI (`-c`/`-s`/`-l`/`-i`/`-n`/`-euo pipefail`/`--posix`/`--norc`/`--noprofile`/`--rcfile`/`--version`), startup/logout file loading (`/etc/profile`, `~/.bash_profile`, `~/.bashrc`, `~/.bbshellrc`, `~/.bash_logout`, `$BASH_ENV`, `~/.inputrc`), and interactive REPL supporting `PS1`/`PS2` (`\u`, `\h`, `\w`, `\W`, `\D{...}`, `\[...\]`, `promptvars`) and `PROMPT_COMMAND`
+- `lexer.blood` — Lexer supporting quoting, ANSI-C `$'...'`, heredocs/`case`/comments inside `$(...)`, `${ ...; }`, `((...))` vs `( (` disambiguation, IO numbers, `{fd}>`, `&>`/`&>>`/`|&`, heredocs, `<(...)`, `=~` regexes, line numbers, and incomplete-input detection
+- `parser.blood` — Recursive-descent parser (pipelines/`|&`/multiple `!`/`time`, redirections, `&`, `if`/`while`/`until`/`for`/`for ((...))`/`select`/`case` (`;&`, `;;&`), `[[ ... ]]`/`(( ... ))`, `coproc`, and function definitions)
+- `ast.blood` — Structured AST built around `Word = Vec<WordPart>`
+- `state.blood` — Scalars, sparse indexed arrays, associative arrays, namerefs (`declare -n`), variable attributes (`-i`/`-l`/`-u`/`-r`/`-x`), dynamic scoping (`local`, `local -`), `shopt`/`set -o`, special variables (`LINENO`, `FUNCNAME`, `BASH_SOURCE`, `BASH_LINENO`, `PIPESTATUS`, `BASHPID`, `BASH_SUBSHELL`, `EPOCHSECONDS`, `OSTYPE`, `HOSTNAME`, `$-`), completion specs, key bindings, command hash table, and job table
+- `arith.blood` — `$((...))` / `((...))` / `let` arithmetic evaluator (64-bit two's-complement wrapping arithmetic, dynamic recursion, associative/indexed array elements, `++`/`--`, right-associative `**`, `base#num`, short-circuit `&&`/`||`/`?:`, and `nounset` support)
+- `pattern.blood` — POSIX shell pattern matching (`*`, `?`, `[...]`, `[[:class:]]`), prefix/suffix stripping, pattern replacement (with $O(N)$ literal and fixed-length fast paths), and Bash `extglob` (`?`/`*`/`+`/`@`/`!`)
+- `regex.blood` — PikeVM NFA-based POSIX ERE regex engine (`[[ =~ ]]` & `BASH_REMATCH`, linear-time guarantee, UTF-8, `[[:class:]]`, `{m,n}`, and `nocasematch`)
+- `floatfmt.blood` — Decimal floating-point formatter (`printf %f/%F/%e/%E/%g/%G`, width, precision, flags, and round-half-to-even)
+- `brace.blood` — Bash brace expansion (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, nested expressions)
+- `alias.blood` — Alias expander with command-position checks, recursion prevention, and chained expansion
+- `exec.blood` — Streaming script evaluator (`eval_script_streaming`), per-part UTF-8 IFS word splitting, globbing/`globstar` (`**`)/`failglob`/`nullglob`, expansion engine, `[[ ... ]]`, foreground pipeline job control, and builtins (`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `coproc`, `ulimit`, `caller`, `hash`, `type`, `command`, `complete`/`compgen`/`compopt`, etc.)
+- `readline.blood` — Built-in Readline (multiline wrapping, `SIGWINCH`, UTF-8/wide-character display width, Emacs keybindings, Undo `Ctrl-_`, Kill Ring `Alt-Y`, `Alt-.`, `Ctrl-R`/`Ctrl-S` 23-line candidate preview UI, `bind -x` with `READLINE_LINE`/`READLINE_POINT` including `fzf` integration, `~/.inputrc` `completion-ignore-case`/`completion-map-case`, and programmable Tab completion)
+- `comp_plugins.blood` — Standalone pluggable completion loader decoupled from the main shell module (lazy loading on first Tab press, supporting both `.sh` scripts and executable plugins)
+- `sys.blood` — Native OS syscall bindings
 
-### プラガブル補完プラグイン (`completions/`)
-Tab 補完時に対象コマンドの補完仕様が未登録の場合、以下の優先順でプラグインディレクトリを検索し遅延ロードします。
-1. `$BBSHELL_COMPLETION_DIRS`（コロン区切り）
-2. `$XDG_CONFIG_HOME/bbshell/completions`（未設定時は `~/.config/bbshell/completions`）
-3. `<bbshell バイナリディレクトリ>/completions`（同梱プラグイン）
+### Pluggable Completion Plugins (`completions/`)
+When Tab completion is triggered for a command without an existing `complete` registration, `bbshell` searches plugin directories in priority order and loads matching plugins lazily:
 
-各コマンド `<cmd>` に対して 2 種類のプラグイン形式をサポートします。
-- `<cmd>.sh` — 標準 Bash 補完スクリプト（初回 Tab 時に一度だけ `source` され、`complete -F ... <cmd>` を登録）
-- `<cmd>`（実行権限 `+x`） — 任意言語の実行可能プラグイン（環境変数 `COMP_LINE`/`COMP_POINT`/`COMP_CWORD`/`COMP_CMD` と引数を受け取り、候補を 1 行ずつ標準出力へ返す）
+1. `$BBSHELL_COMPLETION_DIRS` (colon-separated)
+2. `$XDG_CONFIG_HOME/bbshell/completions` (defaults to `~/.config/bbshell/completions`)
+3. `<bbshell-binary-dir>/completions` (bundled plugins)
 
-同梱プラグイン: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `just`, `cargo`（`Makefile` ターゲット、`package.json` の `scripts` 親ディレクトリ探索、`justfile` レシピ、`Cargo.toml` ターゲット等）
+Two plugin formats are supported per command `<cmd>` (no rebuild required):
+- `<cmd>.sh` — Standard Bash completion script sourced once on first Tab to register `complete -F ... <cmd>`
+- `<cmd>` (`chmod +x`) — Executable plugin in any language; receives `COMP_LINE`, `COMP_POINT`, `COMP_CWORD`, and `COMP_CMD` in its environment plus command words as arguments, and prints one candidate per line to stdout
 
-### POSIX システムコールシム
-- `csrc/bbshell_shim.c` — OS システムコール層のみの薄いラッパー（`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir`/`stat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`）。`glob`・`regex`・`stdio` には非依存。
+Bundled task-runner plugins: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `just`, and `cargo` (`Makefile` targets, nearest `package.json` `"scripts"` across parent directories, `justfile` recipes, and `Cargo.toml` bins/examples).
 
-### テストスイート
-- `Makefile` — ビルド・検査・全テスト実行のタスクランナー
-- `tests/diff_test.sh` — POSIX + Bash 拡張 + CLI の差分テスト（173 ケース、GNU Bash & セルフホスト `./bbshell` 両対応）
-- `tests/pty_test.py` — 対話 PTY 回帰テスト（Readline、`Ctrl-R` 23 行プレビュー、`bind -x` / `fzf`、`~/.inputrc` 大文字小文字無視補完、`complete -F`、`PROMPT_COMMAND`、ジョブ制御）
-- `tests/fuzz_diff.py` — GNU Bash 5.x と出力・終了コードを比較する文法ベース Differential Fuzzer
-- `tests/spec_runner.py` & `tests/spec/*.test.sh` — Oils (OSH) 仕様テスト 17 ファイル（516 ケース）の比較ランナー
-- `tests/bash_tests_runner.py` & `tests/bash_tests/*.tests` — GNU Bash 5.3 公式テスト 67 スイートの比較ランナー
+### POSIX Syscall Shim
+- `csrc/bbshell_shim.c` — Thin OS syscall wrapper (`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `mkstemp`/`unlink` for >4KB heredocs, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir`/`stat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`). Zero dependencies on `glob`, `regex`, or `stdio`.
 
-## コマンド（`make`）
+### Test Suites
+- `Makefile` — Task runner for building, static checks, and test suites
+- `tests/diff_test.sh` — POSIX, Bash-extension, and CLI differential tests (173 cases, run under both GNU Bash and self-hosted `./bbshell`)
+- `tests/pty_test.py` — Interactive PTY regression tests (Readline, `Ctrl-R` 23-line preview, `bind -x`/`fzf`, `~/.inputrc` case-insensitive completion, `complete -F`, pluggable task-runner completions, `PROMPT_COMMAND`, and single-command & pipeline job control)
+- `tests/fuzz_diff.py` — Grammar-based differential fuzzer comparing output and exit codes against GNU Bash 5.x
+- `tests/spec_runner.py` & `tests/spec/*.test.sh` — Oils (OSH) spec test runner (17 files, 516 cases)
+- `tests/bash_tests_runner.py` & `tests/bash_tests/*.tests` — GNU Bash 5.3 official test suite runner (67 suites)
+
+## Commands (`make`)
 
 ```sh
-make help                    # 利用可能なターゲット一覧を表示
-make                         # リリースビルド (./bbshell)
-make dev                     # デバッグビルド
-make run                     # ビルドして対話 REPL を起動
-make check                   # 型・所有権・エフェクト検査
-make lint                    # リンタ実行
-make unit                    # ユニットテスト実行
-make test                    # 回帰テスト一式 (check + lint + unit + build + diff + pty + fuzz)
-make test-diff               # tests/diff_test.sh (GNU Bash & セルフホスト ./bbshell)
-make test-pty                # 対話 PTY 回帰テスト
-make test-fuzz               # Differential Fuzzer (FUZZ_COUNT=400 FUZZ_SEED=42)
-make test-spec               # Oils Spec 全件比較 (単体: make test-spec SPEC=arith)
-make test-bash               # GNU Bash 5.3 公式 67 スイート比較 (単体: make test-bash SUITE=parser)
-make test-all                # 回帰テスト一式 + Oils Spec + GNU Bash 公式レポート
-make clean                   # ビルド成果物 (./bbshell) を削除
+make help                    # Show available targets
+make                         # Build release binary (./bbshell)
+make dev                     # Build debug binary
+make run                     # Build and launch interactive REPL
+make check                   # Type, ownership, and effect check
+make lint                    # Run linter
+make unit                    # Run unit tests
+make test                    # Full regression suite (check + lint + unit + build + diff + pty + fuzz)
+make test-diff               # Run tests/diff_test.sh (GNU Bash & self-hosted ./bbshell)
+make test-pty                # Run interactive PTY regression tests
+make test-fuzz               # Run differential fuzzer (FUZZ_COUNT=400 FUZZ_SEED=42)
+make test-spec               # Run Oils Spec suite (single: make test-spec SPEC=arith)
+make test-bash               # Run GNU Bash 5.3 official suites (single: make test-bash SUITE=parser)
+make test-all                # Regression suite + Oils Spec + GNU Bash official compatibility reports
+make clean                   # Remove built binary (./bbshell)
 ```
 
-## 互換性テスト結果
+## Verification Results
 
 - `make lint`: **0 findings** / `make unit`: **15/15 PASS**
-- `tests/diff_test.sh`: **173/173 PASS**（GNU Bash 5.3・セルフホスト `./bbshell` 双方）
+- `tests/diff_test.sh`: **173/173 PASS** (both GNU Bash 5.3 and self-hosted `./bbshell`)
 - `tests/pty_test.py`: **10/10 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
-- `tests/spec_runner.py`（Oils Spec 17 ファイル）: **472/516 (91.5%)**
-- `tests/bash_tests_runner.py`（GNU Bash 5.3 公式 67 スイート）: 9 スイート完全一致（`shopt`, `ifs`, `parser`, `extglob2`, `extglob3`, `glob-bracket`, `invert`, `precedence`, `strip`）
+- `tests/spec_runner.py` (17 Oils Spec files): **472/516 (91.5%)**
+- `tests/bash_tests_runner.py` (67 GNU Bash 5.3 official suites): 9 exact passes (`shopt`, `ifs`, `parser`, `extglob2`, `extglob3`, `glob-bracket`, `invert`, `precedence`, `strip`), 0 runtime traps

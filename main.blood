@@ -88,7 +88,7 @@ fn load_startup_files(mut st: bbshell.state.ShellState, opts: StartupOpts) needs
                 if st.get_var("HOME") is .Some(home) {
                     let _ = source_if_readable("$home/.bashrc", mut st)
                     if st.should_exit { return }
-                    let _ = source_if_readable("$home/.bbbshellellrc", mut st)
+                    let _ = source_if_readable("$home/.bbshellrc", mut st)
                 }
             }
         }
@@ -116,7 +116,7 @@ fn default_histfile(st: bbshell.state.ShellState) -> str needs { bbshell.sys.Nat
     }
     if st.get_var("HOME") is .Some(home) {
         let p = home.clone()
-        p.push("/.bbbshellell_history")
+        p.push("/.bbshell_history")
         return p
     }
     ""

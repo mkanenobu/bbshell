@@ -6069,7 +6069,7 @@ fn resolve_histfile(st: bbshell.state.ShellState) -> str needs { bbshell.sys.Nat
     }
     if st.get_var("HOME") is .Some(home) {
         let p = home.clone()
-        p.push("/.bbbshellell_history")
+        p.push("/.bbshell_history")
         return p
     }
     ""
