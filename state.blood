@@ -1,0 +1,125 @@
+namespace bsh.state
+
+pub struct ShellState {
+    vars: Map<str, str>
+    exported: Set<str>
+    funcs: Map<str, bsh.ast.Cmd>
+    positional: Vec<str>
+    arg0: str
+    last_status: i32
+    errexit: bool
+    nounset: bool
+    xtrace: bool
+    should_exit: bool
+    exit_code: i32
+    should_return: bool
+    loop_depth: u64
+    break_count: u64
+    continue_count: u64
+}
+
+pub fn ShellState.new(arg0: str) -> ShellState {
+    ShellState {
+        vars: Map.new<str, str>(),
+        exported: Set.new<str>(),
+        funcs: Map.new<str, bsh.ast.Cmd>(),
+        positional: Vec.new<str>(),
+        arg0: arg0.clone(),
+        last_status: 0,
+        errexit: false,
+        nounset: false,
+        xtrace: false,
+        should_exit: false,
+        exit_code: 0,
+        should_return: false,
+        loop_depth: 0,
+        break_count: 0,
+        continue_count: 0,
+    }
+}
+
+pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.sys.Native } {
+    if st.vars.get_view(name) is .Some(v) {
+        return .Some(v.to_owned())
+    }
+    bsh.sys.getenv_opt(name)
+}
+
+pub fn ShellState.set_var(mut st: ShellState, name: str, val: str) needs { bsh.sys.Native } {
+    st.vars.insert(name.clone(), val.clone())
+    if st.exported.contains(name) || bsh.sys.getenv_opt(name).is_some() {
+        st.exported.insert(name.clone())
+        let _ = bsh.sys.Native.setenv(name, val)
+    }
+}
+
+pub fn ShellState.export_var(mut st: ShellState, name: str, val: Option<str>) needs { bsh.sys.Native } {
+    st.exported.insert(name.clone())
+    match val {
+        .Some(v) => {
+            st.vars.insert(name.clone(), v.clone())
+            let _ = bsh.sys.Native.setenv(name, v)
+        },
+        .None => {
+            if st.get_var(name) is .Some(existing) {
+                let _ = bsh.sys.Native.setenv(name, existing)
+            }
+        },
+    }
+}
+
+pub fn ShellState.unset_var(mut st: ShellState, name: str) needs { bsh.sys.Native } {
+    let _ = st.vars.remove(name)
+    let _ = st.exported.remove(name)
+    let _ = bsh.sys.Native.unsetenv(name)
+}
+
+pub fn ShellState.ifs(st: ShellState) -> str needs { bsh.sys.Native } {
+    st.get_var("IFS") ?? " \t\n"
+}
+
+pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bsh.sys.Native } {
+    if name == "?" {
+        let s = ""
+        std.text.push_i64(mut s, st.last_status.to_i64())
+        return .Some(move s)
+    }
+    if name == "$$" {
+        let s = ""
+        std.text.push_i64(mut s, bsh.sys.Native.getpid().to_i64())
+        return .Some(move s)
+    }
+    if name == "#" {
+        let s = ""
+        std.text.push_u64(mut s, st.positional.len())
+        return .Some(move s)
+    }
+    if name == "0" {
+        return .Some(st.arg0.clone())
+    }
+    if name == "*" || name == "@" {
+        let ifs = st.ifs()
+        let sep = if ifs.len() > 0 { ifs[0..1].clone() } else { "" }
+        let out = ""
+        let first = true
+        for p in st.positional {
+            if !first { out.push(sep) }
+            out.push(p)
+            first = false
+        }
+        return .Some(move out)
+    }
+    // Check numeric positional parameter ($1, $2, ...)
+    if name.len() > 0 && name.byte(0) >= '1' && name.byte(0) <= '9' {
+        let idx = std.num.parse_u64(name) ?? 0u64
+        if idx >= 1 && idx <= st.positional.len() {
+            return .Some(st.positional[idx - 1].clone())
+        }
+        return .None
+    }
+    st.get_var(name)
+}
+
+pub fn ShellState.stopping(st: ShellState) -> bool {
+    st.should_exit || st.should_return || st.break_count > 0 || st.continue_count > 0
+}

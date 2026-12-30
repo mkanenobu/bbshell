@@ -1,0 +1,44 @@
+# bsh — Blood で育てる sh → bash 互換シェル
+
+既存の Readline（macOS `libedit` / Linux `libreadline`）を Blood の C FFI (`csrc/bsh_shim.c`) 経由で使い、POSIX `sh` から段階的に `bash` 完全互換へ育てる学習用シェルです。
+
+## 構成
+
+- `package.blood` — Blood パッケージ & C FFI リンク設定
+- `csrc/bsh_shim.c` — Readline + POSIX (`fork`/`execvp`/`waitpid`/`pipe`/`dup2`/`open`/`glob` 等) の薄い C シム
+- `sys.blood` — Blood `extern service Native` バインディング
+- `ast.blood` — `Word = Vec<WordPart>` を採用した拡張しやすい AST
+- `lexer.blood` — クォート・展開・IO番号対応の字句解析器
+- `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・制御構文・関数定義）
+- `state.blood` — シェル変数・export・関数・位置パラメータ・オプション管理
+- `arith.blood` — `$((...))` 算術式評価器
+- `exec.blood` — 展開エンジン・リダイレクト・パイプライン・サブシェル・ビルトイン実行器
+- `main.blood` — REPL / `-c` / スクリプトファイル / stdin 実行エントリ
+- `tests/diff_test.sh` — 本家 `bash --posix` との差分テスト
+
+## コマンド
+
+```sh
+blood check                  # 型・所有権・エフェクト検査
+blood test                   # Blood ユニット/E2E テスト
+blood build bsh.main -o ./bsh # ネイティブバイナリ生成
+./bsh                        # Readline 付き対話 REPL を起動
+bash tests/diff_test.sh      # bash --posix との差分テスト
+```
+
+## 次のステップ（sh → bash への拡張順）
+
+1. **POSIX `sh` の完成度アップ**
+   - `case ... in ... esac` とパターンマッチ (`*`, `?`, `[...]`)
+   - ヒアドキュメント (`<<EOF`, `<<-EOF`, `<<'EOF'`)
+   - パラメータ展開の残り (`${var#pat}`, `${var##pat}`, `${var%pat}`, `${var%%pat}`)
+   - `trap`（`EXIT`, `SIGINT` 等）、`set -e` / `set -u` / `set -x` の実行時挙動、`read`・`printf` ビルトイン
+2. **対話・ジョブ制御**
+   - プロセスグループ (`setpgid`)・端末制御 (`tcsetpgrp`)・`&`・`jobs`/`fg`/`bg`
+   - `alias` / `unalias`
+   - 未完了構文（クォートや `if` の途中）での `PS2` 継続入力
+3. **bash 拡張構文・データ型**
+   - `[[ ... ]]`、`(( ... ))`、C スタイル `for ((i=0; i<n; i++))`
+   - 配列 `arr=(a b)`・連想配列 `declare -A`・`local`（動的スコープ）
+   - ブレース展開 `{a,b}` / `{1..10}`、プロセス置換 `<(cmd)`、ANSI-C クォート `$'...'`
+   - `complete` / `compgen` を Readline の補完コールバックに接続

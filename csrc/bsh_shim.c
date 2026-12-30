@@ -1,0 +1,352 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <readline/history.h>
+#include <readline/readline.h>
+
+static char *dup_cstr(const uint8_t *ptr, size_t len) {
+    char *s = (char *)malloc(len + 1);
+    if (!s) return NULL;
+    if (len > 0 && ptr) {
+        memcpy(s, ptr, len);
+    }
+    s[len] = '\0';
+    return s;
+}
+
+/* ---- GNU Readline ---- */
+
+static char *g_rl_pending = NULL;
+static size_t g_rl_pending_len = 0;
+
+void bsh_rl_init(void) {
+    using_history();
+}
+
+/* Returns: 1 = got line (length written to *out_len), 0 = EOF, -1 = error */
+int32_t bsh_rl_read_begin(const uint8_t *prompt_ptr, size_t prompt_len,
+                          uint64_t *out_len) {
+    if (g_rl_pending) {
+        free(g_rl_pending);
+        g_rl_pending = NULL;
+        g_rl_pending_len = 0;
+    }
+    char *prompt = dup_cstr(prompt_ptr, prompt_len);
+    if (!prompt) return -1;
+    char *line = readline(prompt);
+    free(prompt);
+    if (!line) {
+        if (out_len) *out_len = 0;
+        return 0;
+    }
+    g_rl_pending = line;
+    g_rl_pending_len = strlen(line);
+    if (out_len) *out_len = (uint64_t)g_rl_pending_len;
+    return 1;
+}
+
+void bsh_rl_read_take(uint8_t *dst_ptr, size_t dst_len) {
+    if (g_rl_pending) {
+        size_t n = g_rl_pending_len < dst_len ? g_rl_pending_len : dst_len;
+        if (n > 0 && dst_ptr) {
+            memcpy(dst_ptr, g_rl_pending, n);
+        }
+        free(g_rl_pending);
+        g_rl_pending = NULL;
+        g_rl_pending_len = 0;
+    }
+}
+
+void bsh_rl_add_history(const uint8_t *line_ptr, size_t line_len) {
+    if (line_len == 0) return;
+    char *s = dup_cstr(line_ptr, line_len);
+    if (!s) return;
+    add_history(s);
+    free(s);
+}
+
+/* ---- Signals ---- */
+
+static void sigint_noop(int sig) {
+    (void)sig;
+}
+
+void bsh_setup_interactive_signals(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = sigint_noop;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    signal(SIGQUIT, SIG_IGN);
+    signal(SIGTSTP, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
+}
+
+void bsh_reset_child_signals(void) {
+    signal(SIGINT, SIG_DFL);
+    signal(SIGQUIT, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
+    signal(SIGTTIN, SIG_DFL);
+    signal(SIGTTOU, SIG_DFL);
+    signal(SIGPIPE, SIG_DFL);
+}
+
+/* ---- Process & FD primitives ---- */
+
+int32_t bsh_isatty(int32_t fd) {
+    return isatty(fd) ? 1 : 0;
+}
+
+int32_t bsh_getpid(void) {
+    return (int32_t)getpid();
+}
+
+int32_t bsh_fork(void) {
+    fflush(stdout);
+    fflush(stderr);
+    pid_t p = fork();
+    return (int32_t)p;
+}
+
+void bsh_exit_now(int32_t code) {
+    _exit(code & 0xFF);
+}
+
+/* argv_packed contains NUL-terminated arguments concatenated together. */
+int32_t bsh_execvp_packed(const uint8_t *packed, size_t packed_len) {
+    if (!packed || packed_len == 0) {
+        return 127;
+    }
+    size_t count = 0;
+    for (size_t i = 0; i < packed_len; i++) {
+        if (packed[i] == 0) count++;
+    }
+    if (count == 0) return 127;
+
+    char *buf = (char *)malloc(packed_len + 1);
+    if (!buf) return 126;
+    memcpy(buf, packed, packed_len);
+    buf[packed_len] = '\0';
+
+    char **argv = (char **)calloc(count + 1, sizeof(char *));
+    if (!argv) {
+        free(buf);
+        return 126;
+    }
+
+    size_t idx = 0;
+    size_t pos = 0;
+    while (pos < packed_len && idx < count) {
+        argv[idx++] = buf + pos;
+        while (pos < packed_len && buf[pos] != '\0') pos++;
+        pos++;
+    }
+    argv[idx] = NULL;
+
+    execvp(argv[0], argv);
+    int err = errno;
+    fprintf(stderr, "bsh: %s: %s\n", argv[0], strerror(err));
+    free(argv);
+    free(buf);
+    return (err == ENOENT) ? 127 : 126;
+}
+
+int32_t bsh_waitpid(int32_t pid) {
+    int status = 0;
+    pid_t r;
+    do {
+        r = waitpid((pid_t)pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
+int32_t bsh_pipe(int32_t *fds, size_t len) {
+    if (!fds || len < 2) return -1;
+    int p[2];
+    if (pipe(p) != 0) return -1;
+    fds[0] = (int32_t)p[0];
+    fds[1] = (int32_t)p[1];
+    return 0;
+}
+
+int32_t bsh_dup(int32_t oldfd) {
+    return (int32_t)dup(oldfd);
+}
+
+int32_t bsh_dup2(int32_t oldfd, int32_t newfd) {
+    return (int32_t)dup2(oldfd, newfd);
+}
+
+int32_t bsh_close(int32_t fd) {
+    return (int32_t)close(fd);
+}
+
+/* mode: 0=read, 1=write-trunc, 2=write-append, 3=rw */
+int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
+    char *path = dup_cstr(path_ptr, path_len);
+    if (!path) return -1;
+    int flags = O_RDONLY;
+    if (mode == 1) flags = O_WRONLY | O_CREAT | O_TRUNC;
+    else if (mode == 2) flags = O_WRONLY | O_CREAT | O_APPEND;
+    else if (mode == 3) flags = O_RDWR | O_CREAT;
+    int fd = open(path, flags, 0666);
+    if (fd < 0) {
+        fprintf(stderr, "bsh: %s: %s\n", path, strerror(errno));
+    }
+    free(path);
+    return (int32_t)fd;
+}
+
+int64_t bsh_read_fd(int32_t fd, uint8_t *buf, size_t len) {
+    ssize_t n;
+    do {
+        n = read(fd, buf, len);
+    } while (n < 0 && errno == EINTR);
+    return (int64_t)n;
+}
+
+int64_t bsh_write_fd(int32_t fd, const uint8_t *buf, size_t len) {
+    size_t written = 0;
+    while (written < len) {
+        ssize_t n = write(fd, buf + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        written += (size_t)n;
+    }
+    return (int64_t)written;
+}
+
+/* ---- Directory & Environment ---- */
+
+int32_t bsh_chdir(const uint8_t *path_ptr, size_t path_len) {
+    char *path = dup_cstr(path_ptr, path_len);
+    if (!path) return -1;
+    int r = chdir(path);
+    free(path);
+    return (int32_t)r;
+}
+
+int64_t bsh_getcwd(uint8_t *buf, size_t cap) {
+    if (!buf || cap == 0) return -1;
+    char *r = getcwd((char *)buf, cap);
+    if (!r) return -1;
+    return (int64_t)strlen(r);
+}
+
+/* Returns byte length (>= 0) if found (capped to out_cap), or -1 if unset. */
+int64_t bsh_getenv(const uint8_t *name_ptr, size_t name_len,
+                   uint8_t *out_ptr, size_t out_cap) {
+    char *name = dup_cstr(name_ptr, name_len);
+    if (!name) return -1;
+    const char *v = getenv(name);
+    free(name);
+    if (!v) return -1;
+    size_t vlen = strlen(v);
+    if (out_ptr && out_cap > 0) {
+        size_t n = vlen < out_cap ? vlen : out_cap;
+        memcpy(out_ptr, v, n);
+    }
+    return (int64_t)vlen;
+}
+
+int32_t bsh_setenv(const uint8_t *name_ptr, size_t name_len,
+                   const uint8_t *val_ptr, size_t val_len) {
+    char *name = dup_cstr(name_ptr, name_len);
+    char *val = dup_cstr(val_ptr, val_len);
+    if (!name || !val) {
+        free(name);
+        free(val);
+        return -1;
+    }
+    int r = setenv(name, val, 1);
+    free(name);
+    free(val);
+    return (int32_t)r;
+}
+
+int32_t bsh_unsetenv(const uint8_t *name_ptr, size_t name_len) {
+    char *name = dup_cstr(name_ptr, name_len);
+    if (!name) return -1;
+    int r = unsetenv(name);
+    free(name);
+    return (int32_t)r;
+}
+
+/* ---- Globbing ---- */
+
+static char *g_glob_buf = NULL;
+static size_t g_glob_len = 0;
+
+/* Returns number of matches (>= 0); total packed bytes (NUL-separated) in *out_bytes. */
+int32_t bsh_glob_begin(const uint8_t *pat_ptr, size_t pat_len, uint64_t *out_bytes) {
+    if (g_glob_buf) {
+        free(g_glob_buf);
+        g_glob_buf = NULL;
+        g_glob_len = 0;
+    }
+    char *pat = dup_cstr(pat_ptr, pat_len);
+    if (!pat) return 0;
+
+    glob_t g;
+    memset(&g, 0, sizeof(g));
+    int rc = glob(pat, 0, NULL, &g);
+    free(pat);
+    if (rc != 0 || g.gl_pathc == 0) {
+        globfree(&g);
+        if (out_bytes) *out_bytes = 0;
+        return 0;
+    }
+
+    size_t total = 0;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        total += strlen(g.gl_pathv[i]) + 1;
+    }
+    g_glob_buf = (char *)malloc(total);
+    if (!g_glob_buf) {
+        globfree(&g);
+        if (out_bytes) *out_bytes = 0;
+        return 0;
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        size_t l = strlen(g.gl_pathv[i]);
+        memcpy(g_glob_buf + pos, g.gl_pathv[i], l);
+        pos += l;
+        g_glob_buf[pos++] = '\0';
+    }
+    int32_t count = (int32_t)g.gl_pathc;
+    g_glob_len = total;
+    globfree(&g);
+    if (out_bytes) *out_bytes = (uint64_t)total;
+    return count;
+}
+
+void bsh_glob_take(uint8_t *dst_ptr, size_t dst_len) {
+    if (g_glob_buf) {
+        size_t n = g_glob_len < dst_len ? g_glob_len : dst_len;
+        if (n > 0 && dst_ptr) {
+            memcpy(dst_ptr, g_glob_buf, n);
+        }
+        free(g_glob_buf);
+        g_glob_buf = NULL;
+        g_glob_len = 0;
+    }
+}

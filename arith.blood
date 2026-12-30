@@ -1,0 +1,334 @@
+namespace bsh.arith
+
+@derive(Show)
+pub struct ArithError {
+    msg: str
+}
+
+struct ArithParser {
+    src: str
+    pos: u64
+}
+
+fn ArithParser.new(src: str) -> ArithParser {
+    ArithParser { src: src.clone(), pos: 0 }
+}
+
+fn ArithParser.skip_ws(mut p: ArithParser) {
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            p.pos = p.pos + 1
+        } else {
+            break
+        }
+    }
+}
+
+fn ArithParser.peek(p: ArithParser) -> u8 {
+    if p.pos < p.src.len() { p.src.byte(p.pos) } else { 0u8 }
+}
+
+fn ArithParser.peek2(p: ArithParser) -> u8 {
+    if p.pos + 1 < p.src.len() { p.src.byte(p.pos + 1) } else { 0u8 }
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+fn ArithParser.eval_expr(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    p.eval_assign(mut st)?
+}
+
+fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    p.skip_ws()
+    let saved = p.pos
+    if is_ident_start(p.peek()) {
+        let start = p.pos
+        while p.pos < p.src.len() && is_ident_cont(p.peek()) {
+            p.pos = p.pos + 1
+        }
+        let name = p.src[start..p.pos].clone()
+        p.skip_ws()
+        let c = p.peek()
+        let c2 = p.peek2()
+        if c == '=' && c2 != '=' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_assign(mut st)?
+            let s = ""
+            std.text.push_i64(mut s, rhs)
+            st.set_var(name, s)
+            return rhs
+        }
+        if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%') && c2 == '=' {
+            p.pos = p.pos + 2
+            let cur_s = st.get_var(name) ?? "0"
+            let cur = std.num.parse_i64(cur_s.trim()) ?? 0i64
+            let rhs = p.eval_assign(mut st)?
+            let res: i64 = if c == '+' { cur + rhs }
+                else if c == '-' { cur - rhs }
+                else if c == '*' { cur * rhs }
+                else if c == '/' {
+                    if rhs == 0 { fail ArithError { msg: "division by 0" } }
+                    cur / rhs
+                } else {
+                    if rhs == 0 { fail ArithError { msg: "division by 0" } }
+                    cur % rhs
+                }
+            let s = ""
+            std.text.push_i64(mut s, res)
+            st.set_var(name, s)
+            return res
+        }
+        p.pos = saved
+    }
+    p.eval_ternary(mut st)?
+}
+
+fn ArithParser.eval_ternary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let cond = p.eval_or(mut st)?
+    p.skip_ws()
+    if p.peek() == '?' {
+        p.pos = p.pos + 1
+        let tval = p.eval_expr(mut st)?
+        p.skip_ws()
+        if p.peek() != ':' {
+            fail ArithError { msg: "expected ':' in ternary expression" }
+        }
+        p.pos = p.pos + 1
+        let fval = p.eval_ternary(mut st)?
+        return if cond != 0 { tval } else { fval }
+    }
+    cond
+}
+
+fn ArithParser.eval_or(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let v = p.eval_and(mut st)?
+    loop {
+        p.skip_ws()
+        if p.peek() == '|' && p.peek2() == '|' {
+            p.pos = p.pos + 2
+            let rhs = p.eval_and(mut st)?
+            v = if v != 0 || rhs != 0 { 1 } else { 0 }
+        } else {
+            break
+        }
+    }
+    v
+}
+
+fn ArithParser.eval_and(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let v = p.eval_eq(mut st)?
+    loop {
+        p.skip_ws()
+        if p.peek() == '&' && p.peek2() == '&' {
+            p.pos = p.pos + 2
+            let rhs = p.eval_eq(mut st)?
+            v = if v != 0 && rhs != 0 { 1 } else { 0 }
+        } else {
+            break
+        }
+    }
+    v
+}
+
+fn ArithParser.eval_eq(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let v = p.eval_rel(mut st)?
+    loop {
+        p.skip_ws()
+        if p.peek() == '=' && p.peek2() == '=' {
+            p.pos = p.pos + 2
+            let rhs = p.eval_rel(mut st)?
+            v = if v == rhs { 1 } else { 0 }
+        } else if p.peek() == '!' && p.peek2() == '=' {
+            p.pos = p.pos + 2
+            let rhs = p.eval_rel(mut st)?
+            v = if v != rhs { 1 } else { 0 }
+        } else {
+            break
+        }
+    }
+    v
+}
+
+fn ArithParser.eval_rel(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let v = p.eval_add(mut st)?
+    loop {
+        p.skip_ws()
+        let c = p.peek()
+        let c2 = p.peek2()
+        if c == '<' && c2 == '=' {
+            p.pos = p.pos + 2
+            let rhs = p.eval_add(mut st)?
+            v = if v <= rhs { 1 } else { 0 }
+        } else if c == '>' && c2 == '=' {
+            p.pos = p.pos + 2
+            let rhs = p.eval_add(mut st)?
+            v = if v >= rhs { 1 } else { 0 }
+        } else if c == '<' && c2 != '<' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_add(mut st)?
+            v = if v < rhs { 1 } else { 0 }
+        } else if c == '>' && c2 != '>' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_add(mut st)?
+            v = if v > rhs { 1 } else { 0 }
+        } else {
+            break
+        }
+    }
+    v
+}
+
+fn ArithParser.eval_add(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let v = p.eval_mul(mut st)?
+    loop {
+        p.skip_ws()
+        let c = p.peek()
+        if c == '+' && p.peek2() != '+' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_mul(mut st)?
+            v = v + rhs
+        } else if c == '-' && p.peek2() != '-' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_mul(mut st)?
+            v = v - rhs
+        } else {
+            break
+        }
+    }
+    v
+}
+
+fn ArithParser.eval_mul(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let v = p.eval_unary(mut st)?
+    loop {
+        p.skip_ws()
+        let c = p.peek()
+        if c == '*' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_unary(mut st)?
+            v = v * rhs
+        } else if c == '/' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_unary(mut st)?
+            if rhs == 0 { fail ArithError { msg: "division by 0" } }
+            v = v / rhs
+        } else if c == '%' {
+            p.pos = p.pos + 1
+            let rhs = p.eval_unary(mut st)?
+            if rhs == 0 { fail ArithError { msg: "division by 0" } }
+            v = v % rhs
+        } else {
+            break
+        }
+    }
+    v
+}
+
+fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    p.skip_ws()
+    let c = p.peek()
+    if c == '+' {
+        p.pos = p.pos + 1
+        return p.eval_unary(mut st)?
+    }
+    if c == '-' {
+        p.pos = p.pos + 1
+        return 0 - p.eval_unary(mut st)?
+    }
+    if c == '!' {
+        p.pos = p.pos + 1
+        let v = p.eval_unary(mut st)?
+        return if v == 0 { 1 } else { 0 }
+    }
+    p.eval_primary(mut st)?
+}
+
+fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    p.skip_ws()
+    let c = p.peek()
+    if c == '(' {
+        p.pos = p.pos + 1
+        let v = p.eval_expr(mut st)?
+        p.skip_ws()
+        if p.peek() != ')' {
+            fail ArithError { msg: "expected ')'" }
+        }
+        p.pos = p.pos + 1
+        return v
+    }
+    if c >= '0' && c <= '9' {
+        let start = p.pos
+        while p.pos < p.src.len() && p.peek() >= '0' && p.peek() <= '9' {
+            p.pos = p.pos + 1
+        }
+        let s = p.src[start..p.pos]
+        return try { std.num.parse_i64(s)? } catch { _ => fail ArithError { msg: "invalid number" } }
+    }
+    if c == '$' {
+        p.pos = p.pos + 1
+        let start = p.pos
+        let next = p.peek()
+        if next >= '0' && next <= '9' {
+            while p.pos < p.src.len() && p.peek() >= '0' && p.peek() <= '9' {
+                p.pos = p.pos + 1
+            }
+        } else if next == '?' || next == '#' || next == '$' {
+            p.pos = p.pos + 1
+        } else if is_ident_start(next) {
+            while p.pos < p.src.len() && is_ident_cont(p.peek()) {
+                p.pos = p.pos + 1
+            }
+        } else {
+            fail ArithError { msg: "invalid parameter in arithmetic expression" }
+        }
+        let name = p.src[start..p.pos].clone()
+        let val_s = st.get_param(name) ?? "0"
+        let trimmed = val_s.trim()
+        if trimmed.len() == 0 { return 0 }
+        return std.num.parse_i64(trimmed) ?? 0i64
+    }
+    if is_ident_start(p.peek()) {
+        let start = p.pos
+        while p.pos < p.src.len() && is_ident_cont(p.peek()) {
+            p.pos = p.pos + 1
+        }
+        let name = p.src[start..p.pos].clone()
+        let val_s = st.get_var(name) ?? "0"
+        let trimmed = val_s.trim()
+        if trimmed.len() == 0 { return 0 }
+        return std.num.parse_i64(trimmed) ?? 0i64
+    }
+    fail ArithError { msg: "unexpected token in arithmetic expression" }
+}
+
+pub fn eval(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    let trimmed = expr.trim()
+    if trimmed.len() == 0 {
+        return 0
+    }
+    let p = ArithParser.new(trimmed)
+    let v = p.eval_expr(mut st)?
+    p.skip_ws()
+    if p.pos < p.src.len() {
+        fail ArithError { msg: "trailing tokens in arithmetic expression" }
+    }
+    v
+}
+
+test "arithmetic evaluation" {
+    provide { bsh.sys.Native } {
+        let st = bsh.state.ShellState.new("bsh")
+        st.set_var("x", "10")
+        assert eval("1 + 2 * 3", mut st)? == 7
+        assert eval("(x + 5) / 3", mut st)? == 5
+        assert eval("y = x * 2", mut st)? == 20
+        assert (st.get_var("y") ?? "") == "20"
+    }
+}

@@ -1,0 +1,140 @@
+namespace bsh.sys
+
+pub extern service Native {
+    fn rl_init() = "bsh_rl_init"
+    fn rl_read_begin(prompt: [u8], mut out_len: u64) -> i32 = "bsh_rl_read_begin"
+    fn rl_read_take(mut dst: [u8]) = "bsh_rl_read_take"
+    fn rl_add_history(line: [u8]) = "bsh_rl_add_history"
+
+    fn setup_interactive_signals() = "bsh_setup_interactive_signals"
+    fn reset_child_signals() = "bsh_reset_child_signals"
+
+    fn isatty(fd: i32) -> i32 = "bsh_isatty"
+    fn getpid() -> i32 = "bsh_getpid"
+    fn fork() -> i32 = "bsh_fork"
+    fn exit_now(code: i32) = "bsh_exit_now"
+    fn execvp_packed(packed: [u8]) -> i32 = "bsh_execvp_packed"
+    fn waitpid(pid: i32) -> i32 = "bsh_waitpid"
+
+    fn pipe(mut fds: [i32]) -> i32 = "bsh_pipe"
+    fn dup(oldfd: i32) -> i32 = "bsh_dup"
+    fn dup2(oldfd: i32, newfd: i32) -> i32 = "bsh_dup2"
+    fn close(fd: i32) -> i32 = "bsh_close"
+    fn open_redir(path: [u8], mode: i32) -> i32 = "bsh_open_redir"
+    fn read_fd(fd: i32, mut buf: [u8]) -> i64 = "bsh_read_fd"
+    fn write_fd(fd: i32, buf: [u8]) -> i64 = "bsh_write_fd"
+
+    fn chdir(path: [u8]) -> i32 = "bsh_chdir"
+    fn getcwd(mut buf: [u8]) -> i64 = "bsh_getcwd"
+    fn getenv(name: [u8], mut out: [u8]) -> i64 = "bsh_getenv"
+    fn setenv(name: [u8], val: [u8]) -> i32 = "bsh_setenv"
+    fn unsetenv(name: [u8]) -> i32 = "bsh_unsetenv"
+
+    fn glob_begin(pat: [u8], mut out_bytes: u64) -> i32 = "bsh_glob_begin"
+    fn glob_take(mut dst: [u8]) = "bsh_glob_take"
+}
+
+pub fn readline(prompt: str) -> Option<str> needs { Native } {
+    let n: u64 = 0
+    let rc = Native.rl_read_begin(prompt, mut n)
+    if rc <= 0 {
+        return .None
+    }
+    if n == 0 {
+        let empty = std.bytes.Bytes.new()
+        Native.rl_read_take(mut empty.slice_mut(0, 0))
+        return .Some("")
+    }
+    let buf = std.bytes.Bytes.zeroed(n)
+    Native.rl_read_take(mut buf.slice_mut(0, n))
+    .Some(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+pub fn getcwd_str() -> str needs { Native } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let n = Native.getcwd(mut buf.slice_mut(0, 4096))
+    if n <= 0 {
+        return ""
+    }
+    let un = n.to_u64()
+    std.text.from_utf8_lossy(buf.view_range(0, un))
+}
+
+pub fn getenv_opt(name: str) -> Option<str> needs { Native } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let n = Native.getenv(name, mut buf.slice_mut(0, 4096))
+    if n < 0 {
+        return .None
+    }
+    let un = n.to_u64()
+    if un <= 4096 {
+        return .Some(std.text.from_utf8_lossy(buf.view_range(0, un)))
+    }
+    let big = std.bytes.Bytes.zeroed(un)
+    let _ = Native.getenv(name, mut big.slice_mut(0, un))
+    .Some(std.text.from_utf8_lossy(big.view_range(0, un)))
+}
+
+pub fn write_stdout(s: str) needs { Native } {
+    let _ = Native.write_fd(1, s)
+}
+
+pub fn write_stderr(s: str) needs { Native } {
+    let _ = Native.write_fd(2, s)
+}
+
+pub fn read_all_fd(fd: i32) -> str needs { Native } {
+    let out = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.zeroed(4096)
+    loop {
+        let n = Native.read_fd(fd, mut chunk.slice_mut(0, 4096))
+        if n <= 0 {
+            break
+        }
+        out.push_bytes(chunk.view_range(0, n.to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn glob_expand(pattern: str) -> Vec<str> needs { Native } {
+    let total: u64 = 0
+    let count = Native.glob_begin(pattern, mut total)
+    let results = Vec.new<str>()
+    if count <= 0 || total == 0 {
+        return results
+    }
+    let buf = std.bytes.Bytes.zeroed(total)
+    Native.glob_take(mut buf.slice_mut(0, total))
+    let data = buf.view_of()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < total {
+        if data[i] == 0u8 {
+            results.push(std.text.from_utf8_lossy(data[start..i]))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    results
+}
+
+pub fn exec_argv(argv: Vec<str>) -> i32 needs { Native } {
+    let packed = std.bytes.Bytes.new()
+    for a in argv {
+        packed.push_str(a)
+        packed.push_byte(0u8)
+    }
+    Native.execvp_packed(packed.view_of())
+}
+
+test "native getcwd and env" {
+    provide { Native } {
+        let cwd = getcwd_str()
+        assert cwd.len() > 0
+        assert Native.setenv("BSH_TEST_VAR", "hello_blood") == 0
+        let v = getenv_opt("BSH_TEST_VAR") ?? ""
+        assert v == "hello_blood"
+        assert Native.unsetenv("BSH_TEST_VAR") == 0
+        assert getenv_opt("BSH_TEST_VAR").is_none()
+    }
+}

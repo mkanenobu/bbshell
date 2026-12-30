@@ -1,0 +1,145 @@
+namespace bsh.ast
+
+pub enum ParamOp {
+    Plain,
+    Length,
+    Default(Word),
+    DefaultUnset(Word),
+    Assign(Word),
+    Alt(Word),
+    Error(Word),
+}
+
+pub enum WordPart {
+    Literal(str),
+    SingleQuoted(str),
+    DoubleQuoted(Vec<WordPart>),
+    Param { name: str, op: ParamOp },
+    CmdSubst(str),
+    ArithSubst(str),
+}
+
+pub struct Word {
+    parts: Vec<WordPart>
+}
+
+pub fn Word.new(move parts: Vec<WordPart>) -> Word {
+    Word { parts }
+}
+
+pub fn Word.literal(s: str) -> Word {
+    let parts = Vec.new<WordPart>()
+    parts.push(.Literal(s.clone()))
+    Word { parts }
+}
+
+/// Returns the plain literal text if this word has only unquoted Literal parts.
+pub fn Word.as_plain_literal(w: Word) -> Option<str> {
+    if w.parts.len() == 0 {
+        return .None
+    }
+    let out = ""
+    for p in w.parts {
+        match p {
+            .Literal(s) => out.push(s),
+            _ => return .None,
+        }
+    }
+    .Some(out)
+}
+
+pub fn Word.is_quoted(w: Word) -> bool {
+    for p in w.parts {
+        match p {
+            .SingleQuoted(_) | .DoubleQuoted(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub enum RedirKind {
+    Read,
+    Write,
+    Append,
+    ReadWrite,
+    DupOut,
+    DupIn,
+    HereString,
+}
+
+pub struct Redir {
+    fd: Option<i32>
+    kind: RedirKind
+    target: Word
+}
+
+pub struct Assign {
+    name: str
+    value: Word
+}
+
+@derive(Copy, Eq)
+pub enum ListOp {
+    Seq,
+    And,
+    Or,
+    Bg,
+}
+
+pub struct ListItem {
+    op: ListOp
+    cmd: Cmd
+}
+
+pub struct IfBranch {
+    cond: Box<Cmd>
+    body: Box<Cmd>
+}
+
+pub enum Cmd {
+    Empty,
+    Simple {
+        assigns: Vec<Assign>,
+        words: Vec<Word>,
+        redirs: Vec<Redir>,
+    },
+    Pipeline {
+        negated: bool,
+        cmds: Vec<Cmd>,
+    },
+    List {
+        first: Box<Cmd>,
+        rest: Vec<ListItem>,
+    },
+    Subshell {
+        body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    Group {
+        body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    If {
+        branches: Vec<IfBranch>,
+        else_body: Option<Box<Cmd>>,
+        redirs: Vec<Redir>,
+    },
+    While {
+        until: bool,
+        cond: Box<Cmd>,
+        body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    For {
+        var_name: str,
+        words: Option<Vec<Word>>,
+        body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    FuncDef {
+        name: str,
+        body: Box<Cmd>,
+    },
+}

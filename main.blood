@@ -1,0 +1,84 @@
+namespace bsh
+
+fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    bsh.sys.Native.rl_init()
+    bsh.sys.Native.setup_interactive_signals()
+    loop {
+        let prompt = st.get_var("PS1") ?? "bsh$$ "
+        let line_opt = bsh.sys.readline(prompt)
+        let .Some(line) = line_opt else {
+            bsh.sys.write_stdout("\n")
+            break
+        }
+        let trimmed = line.trim()
+        if trimmed.len() == 0 {
+            continue
+        }
+        bsh.sys.Native.rl_add_history(line)
+        let _ = bsh.exec.eval_str(mut st, line)
+        if st.should_exit {
+            return st.exit_code
+        }
+    }
+    st.last_status
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    provide { bsh.sys.Native } {
+        let args = std.os.args()
+        let st = bsh.state.ShellState.new("bsh")
+
+        // Case 1: bsh -c <command> [arg0 args...]
+        if args.len() >= 2 && args[0] == "-c" {
+            if args.len() >= 3 {
+                st.arg0 = args[2].clone()
+                let i: u64 = 3
+                while i < args.len() {
+                    st.positional.push(args[i].clone())
+                    i = i + 1
+                }
+            }
+            let code = bsh.exec.eval_str(mut st, args[1])
+            let final_code = if st.should_exit { st.exit_code } else { code }
+            return (final_code & 255).to_u8()
+        }
+
+        // Case 2: bsh <script_file> [args...]
+        if args.len() >= 1 && args[0] != "-" {
+            let path = args[0]
+            st.arg0 = path.clone()
+            let i: u64 = 1
+            while i < args.len() {
+                st.positional.push(args[i].clone())
+                i = i + 1
+            }
+            let content = try {
+                std.sys.Fs.read_text(path)?
+            } catch {
+                std.sys.IoError { .. } => {
+                    bsh.sys.write_stderr("bsh: $path: cannot read file\n")
+                    return 127u8
+                },
+                std.Malformed { .. } => {
+                    bsh.sys.write_stderr("bsh: $path: invalid UTF-8\n")
+                    return 1u8
+                },
+            }
+            let code = bsh.exec.eval_str(mut st, content)
+            let final_code = if st.should_exit { st.exit_code } else { code }
+            return (final_code & 255).to_u8()
+        }
+
+        // Case 3: Interactive TTY -> Readline REPL
+        if bsh.sys.Native.isatty(0) != 0 {
+            let code = run_repl(mut st)
+            return (code & 255).to_u8()
+        }
+
+        // Case 4: Non-interactive stdin
+        let script = bsh.sys.read_all_fd(0)
+        let code = bsh.exec.eval_str(mut st, script)
+        let final_code = if st.should_exit { st.exit_code } else { code }
+        (final_code & 255).to_u8()
+    }
+}

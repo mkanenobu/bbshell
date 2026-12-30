@@ -1,0 +1,437 @@
+namespace bsh.parser
+
+@derive(Show)
+pub struct ParseError {
+    msg: str
+}
+
+struct Parser {
+    tokens: Vec<bsh.lexer.Token>
+    pos: u64
+}
+
+fn Parser.new(move tokens: Vec<bsh.lexer.Token>) -> Parser {
+    Parser { tokens, pos: 0 }
+}
+
+fn Parser.peek_is_eof(p: Parser) -> bool {
+    if p.pos >= p.tokens.len() { return true }
+    p.tokens[p.pos] is .Eof
+}
+
+fn Parser.peek_word_text(p: Parser) -> Option<str> {
+    if p.pos >= p.tokens.len() { return .None }
+    match p.tokens[p.pos] {
+        .Word(w) => w.as_plain_literal(),
+        _ => .None,
+    }
+}
+
+fn Parser.peek_is_kw(p: Parser, kw: str) -> bool {
+    match p.peek_word_text() {
+        .Some(s) => s == kw,
+        .None => false,
+    }
+}
+
+fn Parser.skip_newlines(mut p: Parser) {
+    while p.pos < p.tokens.len() && (p.tokens[p.pos] is .Newline) {
+        p.pos = p.pos + 1
+    }
+}
+
+fn Parser.expect_kw(mut p: Parser, kw: str) fails { ParseError } {
+    if !p.peek_is_kw(kw) {
+        fail ParseError { msg: "expected '$kw'" }
+    }
+    p.pos = p.pos + 1
+}
+
+fn is_valid_var_name(s: str) -> bool {
+    if s.len() == 0 { return false }
+    let b0 = s.byte(0)
+    let ok0 = (b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || b0 == '_'
+    if !ok0 { return false }
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
+/// Checks if a Word starts with `NAME=` in its first Literal part and splits it into Assign.
+fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
+    if w.parts.len() == 0 {
+        return .None
+    }
+    let first_lit = match w.parts[0] {
+        .Literal(s) => s,
+        _ => return .None,
+    }
+    let eq_idx = try { first_lit.find("=")? } catch { std.NotFound { .. } => return .None }
+    if eq_idx == 0 {
+        return .None
+    }
+    let name = first_lit[0..eq_idx].clone()
+    if !is_valid_var_name(name) {
+        return .None
+    }
+    let val_parts = Vec.new<bsh.ast.WordPart>()
+    if eq_idx + 1 < first_lit.len() {
+        val_parts.push(.Literal(first_lit[eq_idx + 1..first_lit.len()].clone()))
+    }
+    let i: u64 = 1
+    while i < w.parts.len() {
+        val_parts.push(w.parts[i].clone())
+        i = i + 1
+    }
+    .Some(bsh.ast.Assign { name, value: bsh.ast.Word.new(move val_parts) })
+}
+
+fn is_redir_op(t: bsh.lexer.Token) -> bool {
+    t is .Less | .Great | .DGreat | .LessGreat | .GreatAnd | .LessAnd | .TLess
+}
+
+fn token_to_redir_kind(t: bsh.lexer.Token) -> Option<bsh.ast.RedirKind> {
+    match t {
+        .Less => .Some(.Read),
+        .Great => .Some(.Write),
+        .DGreat => .Some(.Append),
+        .LessGreat => .Some(.ReadWrite),
+        .GreatAnd => .Some(.DupOut),
+        .LessAnd => .Some(.DupIn),
+        .TLess => .Some(.HereString),
+        _ => .None,
+    }
+}
+
+fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseError } {
+    if p.pos >= p.tokens.len() {
+        return .None
+    }
+    let fd: Option<i32> = match p.tokens[p.pos] {
+        .IoNumber(n) => {
+            if p.pos + 1 < p.tokens.len() && is_redir_op(p.tokens[p.pos + 1]) {
+                p.pos = p.pos + 1
+                .Some(n)
+            } else {
+                return .None
+            }
+        },
+        _ => {
+            if !is_redir_op(p.tokens[p.pos]) {
+                return .None
+            }
+            .None
+        },
+    }
+    let kind = match token_to_redir_kind(p.tokens[p.pos]) {
+        .Some(k) => k,
+        .None => return .None,
+    }
+    p.pos = p.pos + 1
+    if p.pos >= p.tokens.len() {
+        fail ParseError { msg: "missing redirection target" }
+    }
+    let target = match p.tokens[p.pos] {
+        .Word(w) => {
+            p.pos = p.pos + 1
+            w.clone()
+        },
+        _ => fail ParseError { msg: "expected word after redirection operator" },
+    }
+    .Some(bsh.ast.Redir { fd, kind, target })
+}
+
+fn Parser.parse_trailing_redirs(mut p: Parser) -> Vec<bsh.ast.Redir> fails { ParseError } {
+    let redirs = Vec.new<bsh.ast.Redir>()
+    loop {
+        match p.try_parse_redir()? {
+            .Some(r) => redirs.push(move r),
+            .None => break,
+        }
+    }
+    redirs
+}
+
+fn Parser.is_compound_stop(p: Parser) -> bool {
+    if p.pos >= p.tokens.len() { return true }
+    if p.tokens[p.pos] is .Eof | .RParen { return true }
+    match p.peek_word_text() {
+        .Some(w) => w == "then" || w == "elif" || w == "else" || w == "fi"
+            || w == "do" || w == "done" || w == "}",
+        .None => false,
+    }
+}
+
+/// Parses a sequence of commands separated by `;`, `&`, or newlines until EOF or a stop keyword.
+fn Parser.parse_compound_list(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.skip_newlines()
+    if p.is_compound_stop() {
+        return .Empty
+    }
+    let first = p.parse_and_or()?
+    let rest = Vec.new<bsh.ast.ListItem>()
+    loop {
+        if p.pos >= p.tokens.len() { break }
+        let sep_op: Option<bsh.ast.ListOp> = match p.tokens[p.pos] {
+            .Semi | .Newline => { p.pos = p.pos + 1; .Some(.Seq) },
+            .Amp => { p.pos = p.pos + 1; .Some(.Bg) },
+            _ => .None,
+        }
+        let .Some(op) = sep_op else { break }
+        p.skip_newlines()
+        if p.is_compound_stop() {
+            // If trailing `&` on a single command, preserve Bg
+            if op == .Bg {
+                rest.push(bsh.ast.ListItem { op: .Bg, cmd: .Empty })
+            }
+            break
+        }
+        let next = p.parse_and_or()?
+        rest.push(bsh.ast.ListItem { op, cmd: move next })
+    }
+    if rest.len() == 0 {
+        return first
+    }
+    .List { first: Box.new(move first), rest }
+}
+
+fn Parser.parse_and_or(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    let first = p.parse_pipeline()?
+    let rest = Vec.new<bsh.ast.ListItem>()
+    loop {
+        if p.pos >= p.tokens.len() { break }
+        let op: Option<bsh.ast.ListOp> = match p.tokens[p.pos] {
+            .AndIf => { p.pos = p.pos + 1; .Some(.And) },
+            .OrIf => { p.pos = p.pos + 1; .Some(.Or) },
+            _ => .None,
+        }
+        let .Some(lop) = op else { break }
+        p.skip_newlines()
+        let next = p.parse_pipeline()?
+        rest.push(bsh.ast.ListItem { op: lop, cmd: move next })
+    }
+    if rest.len() == 0 {
+        return first
+    }
+    .List { first: Box.new(move first), rest }
+}
+
+fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    let negated = false
+    if p.peek_is_kw("!") {
+        negated = true
+        p.pos = p.pos + 1
+    }
+    let first = p.parse_command()?
+    let cmds = Vec.new<bsh.ast.Cmd>()
+    cmds.push(move first)
+    while p.pos < p.tokens.len() && (p.tokens[p.pos] is .Pipe) {
+        p.pos = p.pos + 1
+        p.skip_newlines()
+        cmds.push(p.parse_command()?)
+    }
+    if cmds.len() == 1 && !negated {
+        return cmds.pop() ?? .Empty
+    }
+    .Pipeline { negated, cmds }
+}
+
+fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    if p.pos >= p.tokens.len() {
+        fail ParseError { msg: "unexpected end of input" }
+    }
+    if p.tokens[p.pos] is .LParen {
+        return p.parse_subshell()?
+    }
+    if p.peek_is_kw("{") {
+        return p.parse_group()?
+    }
+    if p.peek_is_kw("if") {
+        return p.parse_if()?
+    }
+    if p.peek_is_kw("while") {
+        return p.parse_while(false)?
+    }
+    if p.peek_is_kw("until") {
+        return p.parse_while(true)?
+    }
+    if p.peek_is_kw("for") {
+        return p.parse_for()?
+    }
+    // Check function definition: `name ( ) compound_command`
+    if p.pos + 2 < p.tokens.len() {
+        if p.tokens[p.pos + 1] is .LParen && p.tokens[p.pos + 2] is .RParen {
+            if p.peek_word_text() is .Some(name) {
+                if is_valid_var_name(name) {
+                    p.pos = p.pos + 3
+                    p.skip_newlines()
+                    let body = p.parse_command()?
+                    return .FuncDef { name, body: Box.new(move body) }
+                }
+            }
+        }
+    }
+    p.parse_simple()?
+}
+
+fn Parser.parse_subshell(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.pos = p.pos + 1 // '('
+    let body = p.parse_compound_list()?
+    p.skip_newlines()
+    if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is .RParen) {
+        fail ParseError { msg: "expected ')' to close subshell" }
+    }
+    p.pos = p.pos + 1
+    let redirs = p.parse_trailing_redirs()?
+    .Subshell { body: Box.new(move body), redirs }
+}
+
+fn Parser.parse_group(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.pos = p.pos + 1 // '{'
+    let body = p.parse_compound_list()?
+    p.skip_newlines()
+    p.expect_kw("}")?
+    let redirs = p.parse_trailing_redirs()?
+    .Group { body: Box.new(move body), redirs }
+}
+
+fn Parser.parse_if(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.expect_kw("if")?
+    let branches = Vec.new<bsh.ast.IfBranch>()
+    let cond = p.parse_compound_list()?
+    p.expect_kw("then")?
+    let body = p.parse_compound_list()?
+    branches.push(bsh.ast.IfBranch { cond: Box.new(move cond), body: Box.new(move body) })
+
+    while p.peek_is_kw("elif") {
+        p.pos = p.pos + 1
+        let econd = p.parse_compound_list()?
+        p.expect_kw("then")?
+        let ebody = p.parse_compound_list()?
+        branches.push(bsh.ast.IfBranch { cond: Box.new(move econd), body: Box.new(move ebody) })
+    }
+
+    let else_body: Option<Box<bsh.ast.Cmd>> = if p.peek_is_kw("else") {
+        p.pos = p.pos + 1
+        .Some(Box.new(p.parse_compound_list()?))
+    } else {
+        .None
+    }
+    p.expect_kw("fi")?
+    let redirs = p.parse_trailing_redirs()?
+    .If { branches, else_body, redirs }
+}
+
+fn Parser.parse_while(mut p: Parser, until: bool) -> bsh.ast.Cmd fails { ParseError } {
+    p.pos = p.pos + 1 // 'while' or 'until'
+    let cond = p.parse_compound_list()?
+    p.expect_kw("do")?
+    let body = p.parse_compound_list()?
+    p.expect_kw("done")?
+    let redirs = p.parse_trailing_redirs()?
+    .While { until, cond: Box.new(move cond), body: Box.new(move body), redirs }
+}
+
+fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.expect_kw("for")?
+    let .Some(var_name) = p.peek_word_text() else {
+        fail ParseError { msg: "expected variable name after 'for'" }
+    }
+    if !is_valid_var_name(var_name) {
+        fail ParseError { msg: "invalid variable name '$var_name' in for loop" }
+    }
+    p.pos = p.pos + 1
+    p.skip_newlines()
+
+    let words: Option<Vec<bsh.ast.Word>> = if p.peek_is_kw("in") {
+        p.pos = p.pos + 1
+        let ws = Vec.new<bsh.ast.Word>()
+        while p.pos < p.tokens.len() {
+            match p.tokens[p.pos] {
+                .Word(w) => {
+                    ws.push(w.clone())
+                    p.pos = p.pos + 1
+                },
+                _ => break,
+            }
+        }
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .Semi | .Newline) {
+            p.pos = p.pos + 1
+        }
+        .Some(move ws)
+    } else {
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .Semi | .Newline) {
+            p.pos = p.pos + 1
+        }
+        .None
+    }
+
+    p.skip_newlines()
+    p.expect_kw("do")?
+    let body = p.parse_compound_list()?
+    p.expect_kw("done")?
+    let redirs = p.parse_trailing_redirs()?
+    .For { var_name, words, body: Box.new(move body), redirs }
+}
+
+fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    let assigns = Vec.new<bsh.ast.Assign>()
+    let words = Vec.new<bsh.ast.Word>()
+    let redirs = Vec.new<bsh.ast.Redir>()
+
+    loop {
+        if p.pos >= p.tokens.len() { break }
+        if p.try_parse_redir()? is .Some(r) {
+            redirs.push(move r)
+            continue
+        }
+        match p.tokens[p.pos] {
+            .Word(w) => {
+                p.pos = p.pos + 1
+                if words.len() == 0 {
+                    if split_assignment(w) is .Some(a) {
+                        assigns.push(move a)
+                        continue
+                    }
+                }
+                words.push(w.clone())
+            },
+            _ => break,
+        }
+    }
+
+    if assigns.len() == 0 && words.len() == 0 && redirs.len() == 0 {
+        fail ParseError { msg: "unexpected token" }
+    }
+    .Simple { assigns, words, redirs }
+}
+
+pub fn parse(src: str) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+    let toks = bsh.lexer.tokenize(src)?
+    let p = Parser.new(move toks)
+    let cmd = p.parse_compound_list()?
+    p.skip_newlines()
+    if !p.peek_is_eof() {
+        fail ParseError { msg: "unexpected trailing token" }
+    }
+    cmd
+}
+
+test "parser handles pipelines, if, for, and assignments" {
+    let c1 = parse("FOO=bar echo hello | wc -l")?
+    assert c1 is .Pipeline { .. }
+
+    let c2 = parse("if true; then echo yes; else echo no; fi")?
+    assert c2 is .If { .. }
+
+    let c3 = parse("for x in a b c; do echo $$x; done")?
+    assert c3 is .For { .. }
+
+    let c4 = parse("greet() { echo hi $$1; }")?
+    assert c4 is .FuncDef { .. }
+}
