@@ -4,6 +4,7 @@ pub extern service Native {
     fn tty_raw_enter() -> i32 = "bsh_tty_raw_enter"
     fn tty_raw_leave() = "bsh_tty_raw_leave"
     fn tty_cols() -> i32 = "bsh_tty_cols"
+    fn tty_rows() -> i32 = "bsh_tty_rows"
     fn tty_read_byte() -> i32 = "bsh_tty_read_byte"
     fn list_dir_begin(dir: [u8], mut out_bytes: u64) -> i32 = "bsh_list_dir_begin"
     fn list_dir_take(mut dst: [u8]) = "bsh_list_dir_take"

@@ -1631,10 +1631,14 @@ fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
         out.push_str(" \r")
     }
 
-    // In Ctrl-R search mode, render up to 6 matching history candidates below the prompt
+    // In Ctrl-R search mode, render up to 23 matching history candidates below the prompt
+    // (capped to terminal height so the prompt row never scrolls off-screen)
     let extra_rows: u64 = 0
     if ed.search_mode {
-        let preview = collect_search_preview(ed, 6u64)
+        let rows = bsh.sys.Native.tty_rows().to_u64()
+        let avail_rows = if rows > lay.end_row + 1u64 { rows - lay.end_row - 1u64 } else { 0u64 }
+        let max_preview = if avail_rows < 23u64 { avail_rows } else { 23u64 }
+        let preview = collect_search_preview(ed, max_preview)
         let max_item_cols = if cols > 4u64 { cols - 4u64 } else { 2u64 }
         let pi: u64 = 0
         while pi < preview.len() {

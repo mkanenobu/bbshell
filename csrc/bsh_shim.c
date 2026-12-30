@@ -86,6 +86,14 @@ int32_t bsh_tty_cols(void) {
     return 80;
 }
 
+int32_t bsh_tty_rows(void) {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) {
+        return (int32_t)ws.ws_row;
+    }
+    return 24;
+}
+
 /* Reads 1 byte from stdin: >=0 byte value, -1 EOF/error, -2 SIGWINCH resize occurred. */
 int32_t bsh_tty_read_byte(void) {
     if (g_winch_seen) {
