@@ -56,10 +56,25 @@ pub struct CompSpec {
     default_fallback: bool = false
 }
 
+@derive(Copy)
+pub struct SavedOpts {
+    errexit: bool
+    nounset: bool
+    xtrace: bool
+    pipefail: bool
+    errtrace: bool
+    functrace: bool
+    noexec: bool
+    noclobber: bool
+    noglob: bool
+    allexport: bool
+}
+
 pub struct ShellState {
     vars: Map<str, VarCell>
     exported: Set<str>
     scope_stack: Vec<Map<str, Option<VarCell>>>
+    saved_opts_stack: Vec<Option<SavedOpts>>
     funcs: Map<str, bsh.ast.Cmd>
     func_stack: Vec<str>
     call_lines: Vec<u64>
@@ -92,6 +107,7 @@ pub struct ShellState {
     noexec: bool
     noclobber: bool
     noglob: bool
+    allexport: bool
     opt_nullglob: bool
     opt_dotglob: bool
     opt_nocaseglob: bool
@@ -170,6 +186,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         vars: Map.new<str, VarCell>(),
         exported: Set.new<str>(),
         scope_stack: Vec.new<Map<str, Option<VarCell>>>(),
+        saved_opts_stack: Vec.new<Option<SavedOpts>>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
         func_stack: Vec.new<str>(),
         call_lines: Vec.new<u64>(),
@@ -202,6 +219,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         noexec: false,
         noclobber: false,
         noglob: false,
+        allexport: false,
         opt_nullglob: false,
         opt_dotglob: false,
         opt_nocaseglob: false,
@@ -358,9 +376,50 @@ pub fn ShellState.add_job(mut st: ShellState, pgid: i32, cmd_text: str, status: 
 
 pub fn ShellState.push_scope(mut st: ShellState) {
     st.scope_stack.push(Map.new<str, Option<VarCell>>())
+    st.saved_opts_stack.push(.None)
+}
+
+pub fn ShellState.save_local_opts(mut st: ShellState) {
+    if st.saved_opts_stack.len() == 0 {
+        return
+    }
+    let top = st.saved_opts_stack.len() - 1
+    if st.saved_opts_stack[top].is_none() {
+        st.saved_opts_stack[top] = .Some(SavedOpts {
+            errexit: st.errexit,
+            nounset: st.nounset,
+            xtrace: st.xtrace,
+            pipefail: st.pipefail,
+            errtrace: st.errtrace,
+            functrace: st.functrace,
+            noexec: st.noexec,
+            noclobber: st.noclobber,
+            noglob: st.noglob,
+            allexport: st.allexport,
+        })
+    }
 }
 
 pub fn ShellState.pop_scope(mut st: ShellState) needs { bsh.sys.Native } {
+    let opts_opt: Option<Option<SavedOpts>> = try {
+        .Some(st.saved_opts_stack.pop()?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if opts_opt is .Some(inner_opt) {
+        if inner_opt is .Some(o) {
+            st.errexit = o.errexit
+            st.nounset = o.nounset
+            st.xtrace = o.xtrace
+            st.pipefail = o.pipefail
+            st.errtrace = o.errtrace
+            st.functrace = o.functrace
+            st.noexec = o.noexec
+            st.noclobber = o.noclobber
+            st.noglob = o.noglob
+            st.allexport = o.allexport
+        }
+    }
     let frame_opt: Option<Map<str, Option<VarCell>>> = try {
         .Some(st.scope_stack.pop()?)
     } catch {
@@ -525,6 +584,30 @@ priv fn transform_case(s: str, lower: bool, upper: bool) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+pub fn ShellState.clear_var_attrs(mut st: ShellState, name: str, flags: VarAttrFlags) {
+    let resolved = st.resolve_nameref(name)
+    if st.vars.remove(resolved) is .Some(cell) {
+        let c = cell
+        if flags.integer { c.integer = false }
+        if flags.lower { c.lower = false }
+        if flags.upper { c.upper = false }
+        st.vars.insert(resolved.clone(), move c)
+    }
+}
+
+pub fn ShellState.unexport_var(mut st: ShellState, name: str) needs { bsh.sys.Native } {
+    let resolved = st.resolve_nameref(name)
+    if st.vars.remove(resolved) is .Some(cell) {
+        let c = cell
+        c.exported = false
+        st.vars.insert(resolved.clone(), move c)
+    } else if bsh.sys.getenv_opt(resolved) is .Some(ev) {
+        st.vars.insert(resolved.clone(), VarCell { val: .Scalar(move ev), readonly: false, exported: false })
+    }
+    let _ = st.exported.remove(resolved)
+    let _ = bsh.sys.Native.unsetenv(resolved)
+}
+
 pub fn ShellState.is_readonly(st: ShellState, name: str) -> bool {
     match st.vars.get_view(name) {
         .Some(c) => c.readonly,
@@ -677,6 +760,9 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
         is_upp = existing.upper
     } else {
         exp = st.exported.contains(resolved) || bsh.sys.getenv_opt(resolved).is_some()
+    }
+    if st.allexport {
+        exp = true
     }
     let stored = transform_case(val, is_low, is_upp)
     st.vars.insert(resolved.clone(), VarCell {
@@ -1125,6 +1211,7 @@ pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bs
         if st.noexec { fl.push_byte('n') }
         if st.noclobber { fl.push_byte('C') }
         if st.noglob { fl.push_byte('f') }
+        if st.allexport { fl.push_byte('a') }
         fl.push_byte('B')
         return .Some(std.text.from_utf8_lossy(fl.view_of()))
     }

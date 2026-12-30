@@ -894,17 +894,7 @@ fn has_glob_meta(s: str) -> bool {
     false
 }
 
-/// Handles `"$@"`, `"${arr[@]}"`, `"${!arr[@]}"`, `"${arr[@]:off[:len]}"` which produce separate words.
-fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
-    if w.parts.len() != 1 { return .None }
-    let param_part: Option<bsh.ast.WordPart> = match w.parts[0] {
-        .DoubleQuoted(inner) => {
-            if inner.len() == 1 { .Some(inner[0].clone()) } else { .None }
-        },
-        .Param { .. } => .Some(w.parts[0].clone()),
-        _ => .None,
-    }
-    let .Some(pp) = param_part else { return .None }
+fn try_expand_array_part(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
     match pp {
         .Param { name, subscript, op } => {
             if name == "@" && subscript.is_none() && (op is .Plain) {
@@ -946,6 +936,93 @@ fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Optio
             .None
         },
         _ => .None,
+    }
+}
+
+/// Handles `"$@"`, `"${arr[@]}"`, `"pre_${arr[@]}_suf"`, `"${!arr[@]}"`, `"${arr[@]:off[:len]}"` which produce separate words.
+fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+    if w.parts.len() == 1 {
+        if w.parts[0] is .Param { .. } {
+            return try_expand_array_part(w.parts[0], mut st)
+        }
+        if w.parts[0] is .DoubleQuoted(inner) {
+            let found_idx: Option<u64> = .None
+            let arr_elems = Vec.new<str>()
+            let k: u64 = 0
+            while k < inner.len() {
+                if try_expand_array_part(inner[k], mut st) is .Some(elems) {
+                    found_idx = .Some(k)
+                    arr_elems = move elems
+                    break
+                }
+                k = k + 1
+            }
+            let .Some(ai) = found_idx else { return .None }
+            let pre = ""
+            let pi: u64 = 0
+            while pi < ai {
+                pre.push(expand_part(inner[pi], mut st))
+                pi = pi + 1
+            }
+            let suf = ""
+            let si = ai + 1
+            while si < inner.len() {
+                suf.push(expand_part(inner[si], mut st))
+                si = si + 1
+            }
+            let out = Vec.new<str>()
+            if arr_elems.len() == 0 {
+                if pre.len() > 0 || suf.len() > 0 {
+                    let combined = pre.clone()
+                    combined.push(suf)
+                    out.push(move combined)
+                }
+                return .Some(move out)
+            }
+            if arr_elems.len() == 1 {
+                let combined = pre.clone()
+                combined.push(arr_elems[0])
+                combined.push(suf)
+                out.push(move combined)
+                return .Some(move out)
+            }
+            let first = pre.clone()
+            first.push(arr_elems[0])
+            out.push(move first)
+            let mi: u64 = 1
+            while mi + 1 < arr_elems.len() {
+                out.push(arr_elems[mi].clone())
+                mi = mi + 1
+            }
+            let last = arr_elems[arr_elems.len() - 1].clone()
+            last.push(suf)
+            out.push(move last)
+            return .Some(move out)
+        }
+    }
+    .None
+}
+
+fn word_param_branch_is_quoted(w: bsh.ast.Word, st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+    if w.parts.len() != 1 { return false }
+    match w.parts[0] {
+        .Param { name, subscript, op } if subscript.is_none() => {
+            let val_opt = st.get_param(name)
+            match op {
+                .Default(fb) | .Assign(fb) => {
+                    let use_fb = match val_opt { .Some(v) => v.len() == 0, .None => true }
+                    use_fb && fb.is_quoted()
+                },
+                .DefaultUnset(fb) | .AssignUnset(fb) => val_opt.is_none() && fb.is_quoted(),
+                .Alt(alt) => {
+                    let use_alt = match val_opt { .Some(v) => v.len() > 0, .None => false }
+                    use_alt && alt.is_quoted()
+                },
+                .AltUnset(alt) => val_opt.is_some() && alt.is_quoted(),
+                _ => false,
+            }
+        },
+        _ => false,
     }
 }
 
@@ -1109,7 +1186,7 @@ pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> V
             }
             continue
         }
-        let quoted = w.is_quoted()
+        let quoted = w.is_quoted() || word_param_branch_is_quoted(w, st)
         let unquoted_glob = word_has_unquoted_glob(w)
         let expanded = expand_word_single(w, mut st)
         if quoted {
@@ -1324,11 +1401,44 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
 }
 
 fn builtin_export(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let unexport = false
+    let print_mode = false
     let i: u64 = 1
+    while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
+        let fl = args[i]
+        if fl == "--" { i = i + 1; break }
+        let k: u64 = 1
+        while k < fl.len() {
+            let c = fl.byte(k)
+            if c == 'n' { unexport = true }
+            else if c == 'p' { print_mode = true }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if print_mode || (i >= args.len() && !unexport) {
+        let names = Vec.new<str>()
+        st.exported.for_each { k => names.push(k.clone()) }
+        names.sort()
+        for n in names {
+            if st.get_var(n) is .Some(v) {
+                let q = format_declare_quote(v)
+                bsh.sys.write_stdout("declare -x $n=$q\n")
+            }
+        }
+        return 0
+    }
     while i < args.len() {
         let a = args[i]
         let eq = a.find("=") ?? a.len()
-        if eq < a.len() {
+        if unexport {
+            let name = if eq < a.len() { a[0..eq].clone() } else { a.clone() }
+            if eq < a.len() {
+                let val = a[eq + 1..a.len()].clone()
+                st.set_var(name, val)
+            }
+            st.unexport_var(name)
+        } else if eq < a.len() {
             let name = a[0..eq].clone()
             let val = a[eq + 1..a.len()].clone()
             st.export_var(name, .Some(move val))
@@ -1637,29 +1747,41 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
     let flag_int = false
     let flag_lower = false
     let flag_upper = false
+    let clear_int = false
+    let clear_lower = false
+    let clear_upper = false
+    let clear_export = false
     let flag_print = false
     let flag_func_names = false
     let flag_func_defs = false
 
     let i: u64 = 1
-    while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
+    while i < args.len() && (args[i].starts_with("-") || args[i].starts_with("+")) && args[i].len() > 1 {
         let fl = args[i]
         if fl == "--" { i = i + 1; break }
+        let enable = fl.starts_with("-")
         let k: u64 = 1
         while k < fl.len() {
             let c = fl.byte(k)
-            if c == 'a' { flag_indexed = true }
-            else if c == 'A' { flag_assoc = true }
-            else if c == 'n' { flag_nameref = true }
-            else if c == 'r' { flag_readonly = true }
-            else if c == 'x' { flag_export = true }
-            else if c == 'g' { flag_global = true }
-            else if c == 'i' { flag_int = true }
-            else if c == 'l' { flag_lower = true; flag_upper = false }
-            else if c == 'u' { flag_upper = true; flag_lower = false }
-            else if c == 'p' { flag_print = true }
-            else if c == 'F' { flag_func_names = true }
-            else if c == 'f' { flag_func_defs = true }
+            if enable {
+                if c == 'a' { flag_indexed = true }
+                else if c == 'A' { flag_assoc = true }
+                else if c == 'n' { flag_nameref = true }
+                else if c == 'r' { flag_readonly = true }
+                else if c == 'x' { flag_export = true }
+                else if c == 'g' { flag_global = true }
+                else if c == 'i' { flag_int = true }
+                else if c == 'l' { flag_lower = true; flag_upper = false }
+                else if c == 'u' { flag_upper = true; flag_lower = false }
+                else if c == 'p' { flag_print = true }
+                else if c == 'F' { flag_func_names = true }
+                else if c == 'f' { flag_func_defs = true }
+            } else {
+                if c == 'i' { clear_int = true }
+                else if c == 'l' { clear_lower = true }
+                else if c == 'u' { clear_upper = true }
+                else if c == 'x' { clear_export = true }
+            }
             k = k + 1
         }
         i = i + 1
@@ -1720,6 +1842,11 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
     // Process normal scalar / `name=val` / `name` arguments
     while i < args.len() {
         let arg = args[i]
+        if is_local && arg == "-" {
+            st.save_local_opts()
+            i = i + 1
+            continue
+        }
         let eq = arg.find("=") ?? arg.len()
         if eq < arg.len() {
             let append = eq >= 2 && arg.byte(eq - 1) == '+'
@@ -1736,13 +1863,16 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             } else if flag_assoc {
                 let _ = st.declare_assoc(name)
             }
+            if clear_int || clear_lower || clear_upper {
+                st.clear_var_attrs(name, bsh.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
+            }
             if flag_int || flag_lower || flag_upper {
                 st.set_var_attrs(name, bsh.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
             }
             let ok = if flag_int || st.is_integer_var(name) {
-                let rhs_n = bsh.arith.eval(val, mut st) ?? 0i64
+                let rhs_n = eval_arith_expanded(val, mut st) ?? 0i64
                 let final_n = if append {
-                    (bsh.arith.eval(st.get_var(name) ?? "0", mut st) ?? 0i64) + rhs_n
+                    (eval_arith_expanded(st.get_var(name) ?? "0", mut st) ?? 0i64) + rhs_n
                 } else {
                     rhs_n
                 }
@@ -1757,13 +1887,14 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
                 st.set_var_checked(name, val)
             }
             if !ok { rc = 1 }
+            if clear_export { st.unexport_var(name) }
             if flag_export { st.export_var(name, .None) }
             if flag_readonly { st.set_readonly(name) }
         } else {
             let name = arg.clone()
             if make_local {
                 st.mark_local(name)
-                if !flag_indexed && !flag_assoc {
+                if !flag_indexed && !flag_assoc && !clear_int && !clear_lower && !clear_upper && !clear_export {
                     let _ = st.unset_var_checked(name)
                 }
             }
@@ -1772,9 +1903,13 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             } else if flag_assoc {
                 if !st.declare_assoc(name) { rc = 1 }
             }
+            if clear_int || clear_lower || clear_upper {
+                st.clear_var_attrs(name, bsh.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
+            }
             if flag_int || flag_lower || flag_upper {
                 st.set_var_attrs(name, bsh.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
             }
+            if clear_export { st.unexport_var(name) }
             if flag_export { st.export_var(name, .None) }
             if flag_readonly { st.set_readonly(name) }
         }
@@ -1796,7 +1931,30 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
     rc
 }
 
-fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
+fn print_set_options(st: bsh.state.ShellState, reusable: bool) needs { bsh.sys.Native } {
+    let opts = Vec.new<(str, bool)>()
+    opts.push(("allexport", st.allexport))
+    opts.push(("errexit", st.errexit))
+    opts.push(("errtrace", st.errtrace))
+    opts.push(("functrace", st.functrace))
+    opts.push(("noclobber", st.noclobber))
+    opts.push(("noexec", st.noexec))
+    opts.push(("noglob", st.noglob))
+    opts.push(("nounset", st.nounset))
+    opts.push(("pipefail", st.pipefail))
+    opts.push(("xtrace", st.xtrace))
+    for entry in opts {
+        if reusable {
+            let fl = if entry.1 { "-o" } else { "+o" }
+            bsh.sys.write_stdout("set $fl ${entry.0}\n")
+        } else {
+            let st_s = if entry.1 { "on" } else { "off" }
+            bsh.sys.write_stdout("${entry.0}\t$st_s\n")
+        }
+    }
+}
+
+fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
@@ -1823,18 +1981,15 @@ fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
                 else if c == 'n' { st.noexec = enable }
                 else if c == 'C' { st.noclobber = enable }
                 else if c == 'f' { st.noglob = enable }
-                else if c == 'o' && i + 1 < args.len() {
-                    i = i + 1
-                    let opt = args[i]
-                    if opt == "pipefail" { st.pipefail = enable }
-                    else if opt == "errexit" { st.errexit = enable }
-                    else if opt == "nounset" { st.nounset = enable }
-                    else if opt == "xtrace" { st.xtrace = enable }
-                    else if opt == "errtrace" { st.errtrace = enable }
-                    else if opt == "functrace" { st.functrace = enable }
-                    else if opt == "noexec" { st.noexec = enable }
-                    else if opt == "noclobber" { st.noclobber = enable }
-                    else if opt == "noglob" { st.noglob = enable }
+                else if c == 'a' { st.allexport = enable }
+                else if c == 'o' {
+                    if i + 1 < args.len() {
+                        i = i + 1
+                        let opt = args[i]
+                        let _ = set_set_opt_val(mut st, opt, enable)
+                    } else {
+                        print_set_options(st, !enable)
+                    }
                 }
                 k = k + 1
             }
@@ -1938,10 +2093,11 @@ fn get_set_opt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
     if name == "noexec" { return .Some(st.noexec) }
     if name == "noclobber" { return .Some(st.noclobber) }
     if name == "noglob" { return .Some(st.noglob) }
+    if name == "allexport" { return .Some(st.allexport) }
     if name == "braceexpand" || name == "hashall" || name == "interactive-comments" || name == "emacs" {
         return .Some(true)
     }
-    if name == "posix" || name == "vi" || name == "allexport" || name == "ignoreeof"
+    if name == "posix" || name == "vi" || name == "ignoreeof"
         || name == "monitor" || name == "histexpand" || name == "keyword"
         || name == "notify" || name == "onecmd" || name == "physical"
         || name == "privileged" || name == "verbose" {
@@ -1960,8 +2116,9 @@ fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool {
     if name == "noexec" { st.noexec = val; return true }
     if name == "noclobber" { st.noclobber = val; return true }
     if name == "noglob" { st.noglob = val; return true }
+    if name == "allexport" { st.allexport = val; return true }
     if name == "posix" || name == "emacs" || name == "vi" || name == "braceexpand"
-        || name == "hashall" || name == "interactive-comments" || name == "allexport"
+        || name == "hashall" || name == "interactive-comments"
         || name == "ignoreeof" || name == "monitor" || name == "histexpand"
         || name == "keyword" || name == "notify" || name == "onecmd"
         || name == "physical" || name == "privileged" || name == "verbose" {
@@ -2319,15 +2476,32 @@ fn builtin_mapfile(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
 
 fn builtin_type(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     let brief = false
+    let path_only = false
     let i: u64 = 1
     while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
-        if args[i] == "-t" { brief = true }
-        else if args[i] == "--" { i = i + 1; break }
+        let fl = args[i]
+        if fl == "--" { i = i + 1; break }
+        let k: u64 = 1
+        while k < fl.len() {
+            let c = fl.byte(k)
+            if c == 't' { brief = true }
+            else if c == 'P' { path_only = true }
+            k = k + 1
+        }
         i = i + 1
     }
     let rc: i32 = 0
     while i < args.len() {
         let name = args[i]
+        if path_only {
+            if find_in_path(name, st) is .Some(p) {
+                bsh.sys.write_stdout("$p\n")
+            } else {
+                rc = 1
+            }
+            i = i + 1
+            continue
+        }
         if st.aliases.get_view(name) is .Some(aval) {
             if brief { bsh.sys.write_stdout("alias\n") }
             else { bsh.sys.write_stdout("$name is aliased to `$aval'\n") }
@@ -3173,14 +3347,39 @@ fn check_pending_traps(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
 fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     if args.len() <= 1 {
         st.traps.for_each { k, v =>
-            bsh.sys.write_stdout("trap -- '$v' $k\n")
+            let q = shell_quote_value(v)
+            bsh.sys.write_stdout("trap -- $q $k\n")
         }
         return 0
     }
-    if args.len() == 2 {
+    if args[1] == "-p" {
+        if args.len() == 2 {
+            st.traps.for_each { k, v =>
+                let q = shell_quote_value(v)
+                bsh.sys.write_stdout("trap -- $q $k\n")
+            }
+            return 0
+        }
+        let pi: u64 = 2
+        while pi < args.len() {
+            if normalize_sig_name(args[pi]) is .Some(info) {
+                if st.traps.get_view(info.0) is .Some(tv) {
+                    let q = shell_quote_value(tv.to_owned())
+                    bsh.sys.write_stdout("trap -- $q ${info.0}\n")
+                }
+            }
+            pi = pi + 1
+        }
+        return 0
+    }
+    let arg_start: u64 = if args[1] == "--" { 2u64 } else { 1u64 }
+    if arg_start >= args.len() {
+        return 0
+    }
+    if arg_start + 1 == args.len() {
         // `trap SIG` resets SIG to default
-        let .Some(info) = normalize_sig_name(args[1]) else {
-            bsh.sys.write_stderr("bsh: trap: ${args[1]}: invalid signal specification\n")
+        let .Some(info) = normalize_sig_name(args[arg_start]) else {
+            bsh.sys.write_stderr("bsh: trap: ${args[arg_start]}: invalid signal specification\n")
             return 1
         }
         let _ = st.traps.remove(info.0)
@@ -3189,8 +3388,8 @@ fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         }
         return 0
     }
-    let action = args[1]
-    let i: u64 = 2
+    let action = args[arg_start]
+    let i: u64 = arg_start + 1
     while i < args.len() {
         let .Some(info) = normalize_sig_name(args[i]) else {
             bsh.sys.write_stderr("bsh: trap: ${args[i]}: invalid signal specification\n")

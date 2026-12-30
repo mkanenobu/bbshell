@@ -346,6 +346,7 @@ fn apply_shell_opt(mut st: bsh.state.ShellState, opt: str, enable: bool) {
     else if opt == "noexec" { st.noexec = enable }
     else if opt == "noclobber" { st.noclobber = enable }
     else if opt == "noglob" { st.noglob = enable }
+    else if opt == "allexport" { st.allexport = enable }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
@@ -414,6 +415,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                     else if c == 'n' { st.noexec = enable }
                     else if c == 'C' { st.noclobber = enable }
                     else if c == 'f' { st.noglob = enable }
+                    else if c == 'a' { st.allexport = enable }
                     else if c == 'l' && enable { opts.is_login = true }
                     else if c == 'i' && enable { opts.force_interactive = true }
                     else if c == 's' && enable { read_stdin = true }

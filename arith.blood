@@ -489,6 +489,18 @@ fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i
             p.pos = p.pos + 1
         }
         let name = p.src[start..p.pos].clone()
+        if p.peek() == '[' {
+            p.pos = p.pos + 1
+            let idx = p.eval_expr(mut st)?
+            p.skip_ws()
+            if p.peek() != ']' {
+                fail ArithError { msg: "expected ']' in array subscript" }
+            }
+            p.pos = p.pos + 1
+            let next = read_array_int(st, name, idx) + delta
+            write_array_int(mut st, name, idx, next)
+            return next
+        }
         let next = read_var_int(st, name) + delta
         write_var_int(mut st, name, next)
         return next

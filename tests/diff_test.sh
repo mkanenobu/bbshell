@@ -216,6 +216,16 @@ run_bash_case "printf precision, float, charcode, *, and %o" 'printf "%.3s|%.2f|
 run_bash_case "test -nt, -ot, -ef file comparisons" 'f1=/tmp/bsh_nt1_$$; f2=/tmp/bsh_nt2_$$; touch -t 202001010000 "$f1"; touch -t 202101010000 "$f2"; [ "$f2" -nt "$f1" ] && [ "$f1" -ot "$f2" ] && [[ "$f1" -ef "$f1" ]] && echo filecmp_ok; rm -f "$f1" "$f2"'
 run_bash_case "special vars OSTYPE, HOSTNAME, EPOCHSECONDS, EPOCHREALTIME" '[ -n "$OSTYPE" ] && [ -n "$HOSTNAME" ] && [ "$EPOCHSECONDS" -gt 1700000000 ] && [[ "$EPOCHREALTIME" == *.* ]] && echo spec_ok'
 run_bash_case "temporary prefix assignment on shell function" 'X=orig; f() { echo "in:$X"; }; X=tmp f; echo "out:$X"'
+run_bash_case "quoted pre_\${a[@]}_suf and empty array preservation" 'a=(x y z); printf "<%s>" "pre_${a[@]}_suf"; echo; b=(); printf "<%s>" "${b[@]}" "p_${b[@]}_s"; echo'
+run_bash_case "local - saves and restores shell options" 'f() { local -; set -f; [[ $- == *f* ]] && echo in_f; }; f; [[ $- != *f* ]] && echo out_ok'
+run_bash_case "set +o saves and restores shell options via eval" 'saved=$(set +o); set -f; eval "$saved"; [[ $- != *f* ]] && echo restored_ok'
+run_bash_case "trap -p prints registered trap" 'trap "echo bye" EXIT; trap -p EXIT; trap - EXIT'
+run_bash_case "export -n unexports variable while keeping value" 'export EV=hello; export -n EV; echo "shell:$EV env:$(printenv EV || echo unset)"'
+run_bash_case "set -a allexport automatically exports assigned vars" 'set -a; ALLEXP=yes; set +a; NOEXP=no; echo "$(printenv ALLEXP):$(printenv NOEXP || echo unset)"'
+run_bash_case "declare +u removes variable attributes" 'declare -u V=abc; echo "$V"; declare +u V; V=def; echo "$V"'
+run_bash_case "arith prefix ++arr[i] and postfix arr[i]++" 'a=(10 20); echo $((a[0]++)) $((++a[1])) "${a[0]}:${a[1]}"'
+run_bash_case "type -P resolves external PATH executable" 'type -P echo | grep -q "/echo$" && echo type_p_ok'
+run_bash_case "unquoted \${var:-\"a b\"} preserves inner double quotes" 'printf "<%s>" ${UNSET_X:-"a b"}; echo'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?
