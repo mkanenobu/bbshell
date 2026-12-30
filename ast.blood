@@ -8,8 +8,12 @@ pub enum ParamOp {
     Default(Word),
     DefaultUnset(Word),
     Assign(Word),
+    AssignUnset(Word),
     Alt(Word),
+    AltUnset(Word),
     Error(Word),
+    ErrorUnset(Word),
+    PrefixNames,
     TrimPrefixShort(Word),
     TrimPrefixLong(Word),
     TrimSuffixShort(Word),
@@ -18,6 +22,7 @@ pub enum ParamOp {
     Replace { pat: Word, rep: Word, all: bool },
     CaseMod { upper: bool, all: bool },
     Transform(u8), // ${var@Q}, ${var@U}, ${var@L}, ${var@u}
+    BadSubst(str),
 }
 
 pub enum WordPart {
@@ -73,6 +78,7 @@ pub fn Word.is_quoted(w: Word) -> bool {
 pub enum RedirKind {
     Read,
     Write,
+    Clobber,
     Append,
     ReadWrite,
     DupOut,

@@ -432,7 +432,7 @@ int32_t bsh_close(int32_t fd) {
     return (int32_t)close(fd);
 }
 
-/* mode: 0=read, 1=write-trunc, 2=write-append, 3=rw */
+/* mode: 0=read, 1=write-trunc, 2=write-append, 3=rw, 4=write-noclobber */
 int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
     char *path = dup_cstr(path_ptr, path_len);
     if (!path) return -1;
@@ -440,12 +440,36 @@ int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
     if (mode == 1) flags = O_WRONLY | O_CREAT | O_TRUNC;
     else if (mode == 2) flags = O_WRONLY | O_CREAT | O_APPEND;
     else if (mode == 3) flags = O_RDWR | O_CREAT;
+    else if (mode == 4) {
+        struct stat st;
+        if (stat(path, &st) == 0) {
+            if (S_ISREG(st.st_mode)) {
+                fprintf(stderr, "bsh: %s: cannot overwrite existing file\n", path);
+                free(path);
+                return -1;
+            }
+            flags = O_WRONLY;
+        } else {
+            flags = O_WRONLY | O_CREAT | O_EXCL;
+        }
+    }
     int fd = open(path, flags, 0666);
     if (fd < 0) {
         fprintf(stderr, "bsh: %s: %s\n", path, strerror(errno));
     }
     free(path);
     return (int32_t)fd;
+}
+
+int64_t bsh_gethostname(uint8_t *buf, size_t len) {
+    if (!buf || len == 0) return -1;
+    char tmp[256];
+    if (gethostname(tmp, sizeof(tmp)) != 0) return -1;
+    tmp[sizeof(tmp) - 1] = '\0';
+    size_t n = strlen(tmp);
+    if (n > len) n = len;
+    memcpy(buf, tmp, n);
+    return (int64_t)n;
 }
 
 int64_t bsh_read_fd(int32_t fd, uint8_t *buf, size_t len) {

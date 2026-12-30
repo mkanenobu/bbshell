@@ -83,6 +83,9 @@ pub struct ShellState {
     pipefail: bool
     errtrace: bool
     functrace: bool
+    noexec: bool
+    noclobber: bool
+    noglob: bool
     opt_nullglob: bool
     opt_dotglob: bool
     opt_nocaseglob: bool
@@ -90,6 +93,8 @@ pub struct ShellState {
     opt_lastpipe: bool
     opt_expand_aliases: bool
     opt_extglob: bool
+    opt_failglob: bool
+    shopt_extra: Map<str, bool>
     lineno: u64
     opt_char_pos: u64
     rng_state: u64
@@ -105,6 +110,51 @@ pub struct ShellState {
     loop_depth: u64
     break_count: u64
     continue_count: u64
+}
+
+fn default_shopt_extra() -> Map<str, bool> {
+    let m = Map.new<str, bool>()
+    m.insert("autocd", false)
+    m.insert("assoc_expand_once", false)
+    m.insert("cdspell", false)
+    m.insert("checkhash", false)
+    m.insert("checkjobs", false)
+    m.insert("checkwinsize", true)
+    m.insert("cmdhist", true)
+    m.insert("compat31", false)
+    m.insert("compat32", false)
+    m.insert("compat40", false)
+    m.insert("compat41", false)
+    m.insert("compat42", false)
+    m.insert("compat43", false)
+    m.insert("compat44", false)
+    m.insert("direxpand", false)
+    m.insert("dirspell", false)
+    m.insert("execfail", false)
+    m.insert("extquote", true)
+    m.insert("force_fignore", true)
+    m.insert("globasciiranges", true)
+    m.insert("globstar", false)
+    m.insert("gnu_errfmt", false)
+    m.insert("histappend", false)
+    m.insert("histreedit", false)
+    m.insert("histverify", false)
+    m.insert("hostcomplete", true)
+    m.insert("huponexit", false)
+    m.insert("interactive_comments", true)
+    m.insert("lithist", false)
+    m.insert("localvar_inherit", false)
+    m.insert("localvar_unset", false)
+    m.insert("login_shell", false)
+    m.insert("mailwarn", false)
+    m.insert("no_empty_cmd_completion", false)
+    m.insert("progcomp", true)
+    m.insert("progcomp_alias", false)
+    m.insert("promptvars", true)
+    m.insert("shift_verbose", false)
+    m.insert("sourcepath", true)
+    m.insert("xpg_echo", false)
+    m
 }
 
 pub fn ShellState.new(arg0: str) -> ShellState {
@@ -137,6 +187,9 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         pipefail: false,
         errtrace: false,
         functrace: false,
+        noexec: false,
+        noclobber: false,
+        noglob: false,
         opt_nullglob: false,
         opt_dotglob: false,
         opt_nocaseglob: false,
@@ -144,6 +197,8 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         opt_lastpipe: false,
         opt_expand_aliases: true,
         opt_extglob: false,
+        opt_failglob: false,
+        shopt_extra: default_shopt_extra(),
         lineno: 1,
         opt_char_pos: 0,
         rng_state: 0x5DEECE66Du64,
@@ -312,13 +367,33 @@ pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bsh.sys.Nati
 pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
     st.start_sec = bsh.sys.Native.time_sec()
     let cwd = bsh.sys.getcwd_str()
-    if cwd.len() > 0 && st.get_var("PWD").is_none() {
+    if cwd.len() > 0 {
         st.export_var("PWD", .Some(move cwd))
     }
     let shlvl = (std.num.parse_i64((st.get_var("SHLVL") ?? "0").trim()) ?? 0i64) + 1
     let shlvl_s = ""
     std.text.push_i64(mut shlvl_s, shlvl)
     st.export_var("SHLVL", .Some(move shlvl_s))
+    let bvi = IndexedArray.new()
+    bvi.elems.insert(0i64, "5")
+    bvi.elems.insert(1i64, "2")
+    bvi.elems.insert(2i64, "0")
+    bvi.elems.insert(3i64, "1")
+    bvi.elems.insert(4i64, "release")
+    bvi.elems.insert(5i64, "bsh")
+    bvi.max_key = 5
+    st.vars.insert("BASH_VERSINFO", VarCell { val: .Indexed(move bvi), readonly: false, exported: false })
+}
+
+pub fn ShellState.var_names_with_prefix(st: ShellState, prefix: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    st.vars.for_each { k, _ =>
+        if k.starts_with(prefix) {
+            out.push(k.clone())
+        }
+    }
+    out.sort()
+    out
 }
 
 pub fn ShellState.var_is_set(st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
@@ -922,6 +997,21 @@ pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bs
     }
     if name == "0" {
         return .Some(st.arg0.clone())
+    }
+    if name == "-" {
+        let fl = std.bytes.Bytes.new()
+        fl.push_byte('h')
+        if st.interactive { fl.push_byte('i') }
+        if st.errexit { fl.push_byte('e') }
+        if st.nounset { fl.push_byte('u') }
+        if st.xtrace { fl.push_byte('x') }
+        if st.errtrace { fl.push_byte('E') }
+        if st.functrace { fl.push_byte('T') }
+        if st.noexec { fl.push_byte('n') }
+        if st.noclobber { fl.push_byte('C') }
+        if st.noglob { fl.push_byte('f') }
+        fl.push_byte('B')
+        return .Some(std.text.from_utf8_lossy(fl.view_of()))
     }
     if name == "*" || name == "@" {
         let ifs = st.ifs()

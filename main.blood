@@ -35,6 +35,119 @@ fn default_rcfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     ""
 }
 
+fn parse_octal_escape(s: str, start: u64) -> (u8, u64) {
+    let val: u32 = 0
+    let count: u64 = 0
+    while count < 3 && start + count < s.len() {
+        let c = s.byte(start + count)
+        if c >= '0' && c <= '7' {
+            val = val * 8u32 + (c - '0').to_u32()
+            count = count + 1
+        } else {
+            break
+        }
+    }
+    ((val & 255u32).to_u8(), count)
+}
+
+fn format_prompt_dir(cwd: str, home: str, basename_only: bool) -> str {
+    let display = if home.len() > 0 && (cwd == home || cwd.starts_with("$home/")) {
+        let s = "~"
+        if cwd.len() > home.len() {
+            s.push(cwd[home.len()..cwd.len()])
+        }
+        s
+    } else {
+        cwd.clone()
+    }
+    if !basename_only || display == "~" || display == "/" {
+        return display
+    }
+    let last_slash = display.rfind("/") ?? display.len()
+    if last_slash + 1 < display.len() {
+        return display[last_slash + 1..display.len()].clone()
+    }
+    display
+}
+
+/// Expands bash PS1/PS2 backslash escapes (`\u`, `\h`, `\H`, `\w`, `\W`, `\$`, `\[`, `\]`, `\e`, `\033`, `\n`)
+/// and optional `promptvars` (`$VAR`, `$(...)`).
+fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let c = raw.byte(i)
+        if c == '\\' && i + 1 < n {
+            let next = raw.byte(i + 1)
+            if next == 'u' {
+                out.push_str(st.get_var("USER") ?? "user")
+                i = i + 2
+            } else if next == 'h' {
+                let host = bsh.sys.gethostname_str()
+                let dot = host.find(".") ?? host.len()
+                out.push_str(host[0..dot])
+                i = i + 2
+            } else if next == 'H' {
+                out.push_str(bsh.sys.gethostname_str())
+                i = i + 2
+            } else if next == 'w' || next == 'W' {
+                let cwd = st.get_var("PWD") ?? bsh.sys.getcwd_str()
+                let home = st.get_var("HOME") ?? ""
+                out.push_str(format_prompt_dir(cwd, home, next == 'W'))
+                i = i + 2
+            } else if next == '$' {
+                out.push_byte(if bsh.sys.Native.geteuid() == 0 { '#' } else { '$' })
+                i = i + 2
+            } else if next == '[' {
+                out.push_byte(1u8)
+                i = i + 2
+            } else if next == ']' {
+                out.push_byte(2u8)
+                i = i + 2
+            } else if next == 'e' {
+                out.push_byte(27u8)
+                i = i + 2
+            } else if next == 'n' {
+                out.push_byte('\n')
+                i = i + 2
+            } else if next == 'r' {
+                out.push_byte('\r')
+                i = i + 2
+            } else if next == 'a' {
+                out.push_byte(7u8)
+                i = i + 2
+            } else if next == '\\' {
+                out.push_byte('\\')
+                i = i + 2
+            } else if next == 's' {
+                out.push_str("bsh")
+                i = i + 2
+            } else if next >= '0' && next <= '7' {
+                let oct = parse_octal_escape(raw, i + 1)
+                out.push_byte(oct.0)
+                i = i + 1 + oct.1
+            } else {
+                out.push_byte('\\')
+                out.push_byte(next)
+                i = i + 2
+            }
+        } else {
+            out.push_byte(c)
+            i = i + 1
+        }
+    }
+    let stage1 = std.text.from_utf8_lossy(out.view_of())
+    let pvars = st.shopt_extra.get_cloned("promptvars") ?? true
+    if pvars && stage1.contains("$") {
+        let saved = st.last_status
+        let expanded = bsh.exec.expand_prompt_vars(stage1, mut st)
+        st.last_status = saved
+        return expanded
+    }
+    stage1
+}
+
 fn run_repl(mut st: bsh.state.ShellState, load_rc: bool, custom_rc: Option<str>) -> i32 needs { bsh.sys.Native } {
     st.interactive = true
     bsh.sys.Native.setup_interactive_signals()
@@ -67,12 +180,24 @@ fn run_repl(mut st: bsh.state.ShellState, load_rc: bool, custom_rc: Option<str>)
     loop {
         if buf.len() == 0 {
             bsh.exec.reap_jobs(mut st, true)
+            if st.get_var("PROMPT_COMMAND") is .Some(pc) {
+                if pc.trim().len() > 0 {
+                    let saved_status = st.last_status
+                    let _ = bsh.exec.eval_str(mut st, pc)
+                    st.last_status = saved_status
+                    ed.sync_from(st.history)
+                    if st.should_exit {
+                        return st.exit_code
+                    }
+                }
+            }
         }
-        let prompt = if buf.len() == 0 {
+        let raw_prompt = if buf.len() == 0 {
             st.get_var("PS1") ?? "bsh$$ "
         } else {
             st.get_var("PS2") ?? "> "
         }
+        let prompt = expand_prompt(raw_prompt, mut st)
         let line = match ed.readline(prompt, mut st) {
             .Line(s) => s,
             .Interrupted => {
@@ -156,6 +281,9 @@ fn apply_shell_opt(mut st: bsh.state.ShellState, opt: str, enable: bool) {
     else if opt == "xtrace" { st.xtrace = enable }
     else if opt == "errtrace" { st.errtrace = enable }
     else if opt == "functrace" { st.functrace = enable }
+    else if opt == "noexec" { st.noexec = enable }
+    else if opt == "noclobber" { st.noclobber = enable }
+    else if opt == "noglob" { st.noglob = enable }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
@@ -210,6 +338,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                     else if c == 'x' { st.xtrace = enable }
                     else if c == 'E' { st.errtrace = enable }
                     else if c == 'T' { st.functrace = enable }
+                    else if c == 'n' { st.noexec = enable }
+                    else if c == 'C' { st.noclobber = enable }
+                    else if c == 'f' { st.noglob = enable }
                     else if c == 's' && enable { read_stdin = true }
                     else if c == 'o' && i + 1 < args.len() {
                         i = i + 1

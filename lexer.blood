@@ -26,6 +26,7 @@ pub enum Token {
     ArithCmd(str), // (( ... ))
     Less,       // <
     Great,      // >
+    GreatPipe,  // >|
     DGreat,     // >>
     LessGreat,  // <>
     GreatAnd,   // >&
@@ -267,6 +268,61 @@ fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool) -> (b
     fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
 }
 
+/// Scans from `start` (right after `${`) to the matching `}`, respecting quotes, escapes, and nested `{...}`.
+/// Used for bash-compatible deferred bad-substitution errors (e.g., zsh-only `${(M)...}` inside `if [[ -n $ZSH_VERSION ]]`).
+fn Lexer.skip_balanced_braced_param(mut l: Lexer, start: u64) -> bsh.ast.WordPart fails { LexError } {
+    l.pos = start
+    let depth: u64 = 1
+    let in_sq = false
+    let in_dq = false
+    while !l.at_end() {
+        let ch = l.peek()
+        if in_sq {
+            l.pos = l.pos + 1
+            if ch == '\'' { in_sq = false }
+            continue
+        }
+        if ch == '\\' {
+            l.pos = l.pos + 1
+            if !l.at_end() { l.pos = l.pos + 1 }
+            continue
+        }
+        if in_dq {
+            l.pos = l.pos + 1
+            if ch == '"' { in_dq = false }
+            else if ch == '{' { depth = depth + 1 }
+            else if ch == '}' {
+                depth = depth - 1
+                if depth == 0 {
+                    let raw = l.src[start..l.pos - 1].clone()
+                    return .Param { name: "", subscript: .None, op: .BadSubst(move raw) }
+                }
+            }
+            continue
+        }
+        if ch == '\'' {
+            in_sq = true
+            l.pos = l.pos + 1
+        } else if ch == '"' {
+            in_dq = true
+            l.pos = l.pos + 1
+        } else if ch == '{' {
+            depth = depth + 1
+            l.pos = l.pos + 1
+        } else if ch == '}' {
+            depth = depth - 1
+            l.pos = l.pos + 1
+            if depth == 0 {
+                let raw = l.src[start..l.pos - 1].clone()
+                return .Param { name: "", subscript: .None, op: .BadSubst(move raw) }
+            }
+        } else {
+            l.pos = l.pos + 1
+        }
+    }
+    fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
+}
+
 /// Read `${...}` starting just after `${`.
 fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
     let start = l.pos
@@ -294,9 +350,16 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
             l.pos = l.pos + 1
         }
     } else {
-        fail LexError { msg: "bad parameter substitution", pos: start }
+        return l.skip_balanced_braced_param(start)?
     }
     let name = l.src[name_start..l.pos].clone()
+
+    // ${!prefix*} or ${!prefix@}
+    if is_bang && !l.at_end() && (l.peek() == '*' || l.peek() == '@') && l.peek_at(1) == '}' {
+        let star_or_at = if l.peek() == '@' { "@" } else { "*" }
+        l.pos = l.pos + 2
+        return .Param { name, subscript: .Some(star_or_at), op: .PrefixNames }
+    }
 
     // Optional array subscript: ${arr[idx]}, ${arr[@]}, ${#arr[@]}, ${!arr[@]}
     let subscript: Option<str> = if !l.at_end() && l.peek() == '[' {
@@ -321,10 +384,10 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
     }
 
     if is_len {
-        fail LexError { msg: "unexpected operator in $${#var}", pos: l.pos }
+        return l.skip_balanced_braced_param(start)?
     }
 
-    // Operators: :-, -, :=, :+, :?, :off[:len], #, ##, %, %%, /pat/rep, //pat/rep, ^, ^^, ,, ,,
+    // Operators: :-, -, :=, =, :+, +, :?, ?, :off[:len], #, ##, %, %%, /pat/rep, //pat/rep, ^, ^^, ,, ,,
     let c = l.peek()
     if c == '/' {
         let all = l.peek_at(1) == '/'
@@ -408,6 +471,15 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
     } else if c == '-' {
         op_kind = 2
         l.pos = l.pos + 1
+    } else if c == '=' {
+        op_kind = 10
+        l.pos = l.pos + 1
+    } else if c == '+' {
+        op_kind = 11
+        l.pos = l.pos + 1
+    } else if c == '?' {
+        op_kind = 12
+        l.pos = l.pos + 1
     } else if c == '#' {
         if l.peek_at(1) == '#' { op_kind = 7; l.pos = l.pos + 2 }
         else { op_kind = 6; l.pos = l.pos + 1 }
@@ -415,7 +487,7 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
         if l.peek_at(1) == '%' { op_kind = 9; l.pos = l.pos + 2 }
         else { op_kind = 8; l.pos = l.pos + 1 }
     } else {
-        fail LexError { msg: "unsupported parameter expansion operator", pos: l.pos }
+        return l.skip_balanced_braced_param(start)?
     }
 
     // Parse word inside ${VAR:opWORD} up to matching '}'
@@ -429,6 +501,9 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
         6u8 => bsh.ast.ParamOp.TrimPrefixShort(move word),
         7u8 => bsh.ast.ParamOp.TrimPrefixLong(move word),
         8u8 => bsh.ast.ParamOp.TrimSuffixShort(move word),
+        10u8 => bsh.ast.ParamOp.AssignUnset(move word),
+        11u8 => bsh.ast.ParamOp.AltUnset(move word),
+        12u8 => bsh.ast.ParamOp.ErrorUnset(move word),
         _ => bsh.ast.ParamOp.TrimSuffixLong(move word),
     }
     .Param { name, subscript, op }
@@ -844,6 +919,10 @@ pub fn Lexer.next_token(mut l: Lexer) -> Token fails { LexError } {
         if next == '&' {
             l.pos = l.pos + 2
             return .GreatAnd
+        }
+        if next == '|' {
+            l.pos = l.pos + 2
+            return .GreatPipe
         }
         l.pos = l.pos + 1
         return .Great

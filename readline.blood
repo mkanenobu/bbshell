@@ -91,13 +91,42 @@ fn is_wide_codepoint(cp: u32) -> bool {
         || (cp >= 0x20000u32 && cp <= 0x2FFFFu32)
 }
 
-/// Estimates terminal column width of a UTF-8 string (skipping ANSI CSI sequences, counting CJK/emoji as 2).
+/// Strips `\[`/`\]` readline invisible-width markers (`\x01`/`\x02`) for terminal output.
+fn strip_prompt_markers(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b != 1u8 && b != 2u8 {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Estimates terminal column width of a UTF-8 string (skipping `\x01..\x02` and ANSI CSI sequences, counting CJK/emoji as 2).
 pub fn display_width(s: str) -> u64 {
     let w: u64 = 0
     let i: u64 = 0
     let n = s.len()
+    let in_ignore = false
     while i < n {
         let b = s.byte(i)
+        if b == 1u8 {
+            in_ignore = true
+            i = i + 1
+            continue
+        }
+        if b == 2u8 {
+            in_ignore = false
+            i = i + 1
+            continue
+        }
+        if in_ignore {
+            i = i + 1
+            continue
+        }
         if b == 27u8 && i + 1 < n && s.byte(i + 1) == '[' {
             i = i + 2
             while i < n {
@@ -105,6 +134,11 @@ pub fn display_width(s: str) -> u64 {
                 i = i + 1
                 if c >= 0x40u8 && c <= 0x7Eu8 { break }
             }
+            continue
+        }
+        if b == '\n' {
+            w = 0
+            i = i + 1
             continue
         }
         if b < 128u8 {
@@ -1213,7 +1247,7 @@ fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
         prompt.clone()
     }
 
-    out.push_str(shown_prompt)
+    out.push_str(strip_prompt_markers(shown_prompt))
     out.push_str(ed.buf.text)
 
     let pw = display_width(shown_prompt)
@@ -1248,7 +1282,7 @@ fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
 }
 
 fn read_line_cooked(prompt: str) -> ReadOutcome needs { bsh.sys.Native } {
-    bsh.sys.write_stdout(prompt)
+    bsh.sys.write_stdout(strip_prompt_markers(prompt))
     let line = std.bytes.Bytes.new()
     let got_any = false
     loop {

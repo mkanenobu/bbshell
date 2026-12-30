@@ -177,7 +177,21 @@ run_bash_case "hash command check" 'hash sh && echo found; hash nonexistent_bsh_
 run_bash_case "case ;& fallthrough and ;;& continue-test" 'case "ab" in a*) echo hit1 ;& z*) echo hit2 ;;& *b) echo hit3 ;; esac'
 run_bash_case "UID and EUID match" 'echo "$UID:$EUID"'
 
-# CLI flag checks (-euo pipefail -c, -s with args)
+# Step 7: Real-world bash script compatibility (90% use cases)
+run_bash_case "hyphenated function names" 'my-util.func() { echo "hi:$1"; }; function foo-bar() { echo "fb:$1"; }; my-util.func 1; foo-bar 2'
+run_bash_case "non-colon param ops +, =, ?" 'E=""; echo "e:${E+set}:${U+set}"; echo "eq:${E=def}:${U=def}:$U"; echo "q:${E?err}"'
+run_bash_case "whole-array + operator empty vs non-empty" 'a=(); b=(""); c=(x y); echo "[${a[*]+y}][${b[*]+y}][${c[*]+y}]"'
+run_bash_case "elementwise array trim, replace, case mod" 'arr=(foo_1 bar_2); echo "${arr[@]/_/=}" "${arr[@]#*_}" "${arr[@]^^}"'
+run_bash_case "prefix variable name expansion \${!pre@}" 'BSH_PRE_A=1; BSH_PRE_B=2; echo "${!BSH_PRE_@}"'
+run_bash_case "deferred bad substitution in untaken branch" 'if false; then echo ${(M)${(k)parameters[@]}}; fi; echo ok'
+run_bash_case "set -C noclobber and >| clobber override" 'f=/tmp/bsh_nocl_$$; rm -f "$f"; set -C; echo first > "$f"; { echo second > "$f"; } 2>/dev/null; echo rc1=$?; echo override >| "$f"; cat "$f"; echo ok > /dev/null && echo devnull_ok; rm -f "$f"'
+run_bash_case "set -f noglob disables pathname expansion" 'set -f; echo /tmp/*; set +f'
+run_bash_case "cd -P, cd -L, cd --, pwd -P" 'orig=$(pwd -P); cd -P /tmp && cd -L -- "$orig" && [ "$(pwd -P)" = "$orig" ] && echo cd_ok'
+run_bash_case "shopt standard names and shopt -o" 'shopt -s histappend checkwinsize; shopt -q histappend && echo ha_ok; shopt -oq posix || echo not_posix; shopt -so pipefail; shopt -oq pipefail && echo pf_ok'
+run_bash_case "printf --, -v var, and %q" 'printf -- " (%s)\n" main; printf -v out "%s=%03d" key 7; echo "$out"; printf "%q\n" "a b"'
+run_bash_case "\$- active flags include e, u, C, f" 'set -euCf; [[ $- == *e* && $- == *u* && $- == *C* && $- == *f* ]] && echo flags_ok'
+
+# CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?
 cli_bsh=$("$BSH" -euo pipefail -c 'false | true; echo no' 2>&1); cli_rc=$?
 if [ "$cli_bash" = "$cli_bsh" ] && [ "$cli_brc" -eq "$cli_rc" ]; then
@@ -192,6 +206,13 @@ if [ "$st_bash" = "$st_bsh" ]; then
     printf "  PASS  [cli]  -s with positional args\n"; pass=$((pass + 1))
 else
     printf "  FAIL  [cli]  -s with positional args\n"; fail=$((fail + 1))
+fi
+
+ne_bsh=$("$BSH" -n -c 'echo should_not_run' 2>&1); ne_rc=$?
+if [ -z "$ne_bsh" ] && [ "$ne_rc" -eq 0 ]; then
+    printf "  PASS  [cli]  -n noexec skips execution\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  -n noexec skips execution\n"; fail=$((fail + 1))
 fi
 
 echo ""
