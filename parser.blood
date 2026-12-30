@@ -3,6 +3,7 @@ namespace bsh.parser
 @derive(Show)
 pub struct ParseError {
     msg: str
+    incomplete: bool = false
 }
 
 struct Parser {
@@ -42,7 +43,7 @@ fn Parser.skip_newlines(mut p: Parser) {
 
 fn Parser.expect_kw(mut p: Parser, kw: str) fails { ParseError } {
     if !p.peek_is_kw(kw) {
-        fail ParseError { msg: "expected '$kw'" }
+        fail ParseError { msg: "expected '$kw'", incomplete: p.peek_is_eof() }
     }
     p.pos = p.pos + 1
 }
@@ -187,24 +188,47 @@ fn Parser.parse_compound_list(mut p: Parser) -> bsh.ast.Cmd fails { ParseError }
     }
     let first = p.parse_and_or()?
     let rest = Vec.new<bsh.ast.ListItem>()
-    loop {
-        if p.pos >= p.tokens.len() { break }
-        let sep_op: Option<bsh.ast.ListOp> = match p.tokens[p.pos] {
-            .Semi | .Newline => { p.pos = p.pos + 1; .Some(.Seq) },
-            .Amp => { p.pos = p.pos + 1; .Some(.Bg) },
-            _ => .None,
+    // Handle terminator immediately following `first`
+    let has_sep = false
+    if p.pos < p.tokens.len() {
+        match p.tokens[p.pos] {
+            .Amp => {
+                p.pos = p.pos + 1
+                first = .Background { cmd: Box.new(move first) }
+                has_sep = true
+            },
+            .Semi | .Newline => {
+                p.pos = p.pos + 1
+                has_sep = true
+            },
+            _ => {},
         }
-        let .Some(op) = sep_op else { break }
-        p.skip_newlines()
-        if p.is_compound_stop() {
-            // If trailing `&` on a single command, preserve Bg
-            if op == .Bg {
-                rest.push(bsh.ast.ListItem { op: .Bg, cmd: .Empty })
+    }
+    if has_sep {
+        loop {
+            p.skip_newlines()
+            if p.is_compound_stop() {
+                break
             }
-            break
+            let next = p.parse_and_or()?
+            let more = false
+            if p.pos < p.tokens.len() {
+                match p.tokens[p.pos] {
+                    .Amp => {
+                        p.pos = p.pos + 1
+                        next = .Background { cmd: Box.new(move next) }
+                        more = true
+                    },
+                    .Semi | .Newline => {
+                        p.pos = p.pos + 1
+                        more = true
+                    },
+                    _ => {},
+                }
+            }
+            rest.push(bsh.ast.ListItem { op: .Seq, cmd: move next })
+            if !more { break }
         }
-        let next = p.parse_and_or()?
-        rest.push(bsh.ast.ListItem { op, cmd: move next })
     }
     if rest.len() == 0 {
         return first
@@ -224,6 +248,9 @@ fn Parser.parse_and_or(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         }
         let .Some(lop) = op else { break }
         p.skip_newlines()
+        if p.peek_is_eof() {
+            fail ParseError { msg: "unexpected end of input after logical operator", incomplete: true }
+        }
         let next = p.parse_pipeline()?
         rest.push(bsh.ast.ListItem { op: lop, cmd: move next })
     }
@@ -245,6 +272,9 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     while p.pos < p.tokens.len() && (p.tokens[p.pos] is .Pipe) {
         p.pos = p.pos + 1
         p.skip_newlines()
+        if p.peek_is_eof() {
+            fail ParseError { msg: "unexpected end of input after '|'", incomplete: true }
+        }
         cmds.push(p.parse_command()?)
     }
     if cmds.len() == 1 && !negated {
@@ -254,8 +284,8 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
 }
 
 fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
-    if p.pos >= p.tokens.len() {
-        fail ParseError { msg: "unexpected end of input" }
+    if p.pos >= p.tokens.len() || p.peek_is_eof() {
+        fail ParseError { msg: "unexpected end of input", incomplete: true }
     }
     if p.tokens[p.pos] is .LParen {
         return p.parse_subshell()?
@@ -299,7 +329,7 @@ fn Parser.parse_subshell(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     let body = p.parse_compound_list()?
     p.skip_newlines()
     if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is .RParen) {
-        fail ParseError { msg: "expected ')' to close subshell" }
+        fail ParseError { msg: "expected ')' to close subshell", incomplete: p.peek_is_eof() }
     }
     p.pos = p.pos + 1
     let redirs = p.parse_trailing_redirs()?
@@ -416,7 +446,7 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
             break
         }
         if p.peek_is_eof() {
-            fail ParseError { msg: "unterminated case statement (missing 'esac')" }
+            fail ParseError { msg: "unterminated case statement (missing 'esac')", incomplete: true }
         }
         // Optional leading '('
         if p.tokens[p.pos] is .LParen {
@@ -487,8 +517,12 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Simple { assigns, words, redirs }
 }
 
-pub fn parse(src: str) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
-    let toks = bsh.lexer.tokenize(src)?
+pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+    let toks = if require_heredoc_delim {
+        bsh.lexer.tokenize_with_mode(src, true)?
+    } else {
+        bsh.lexer.tokenize(src)?
+    }
     let p = Parser.new(move toks)
     let cmd = p.parse_compound_list()?
     p.skip_newlines()
@@ -496,6 +530,10 @@ pub fn parse(src: str) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
         fail ParseError { msg: "unexpected trailing token" }
     }
     cmd
+}
+
+pub fn parse(src: str) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+    parse_with_mode(src, false)?
 }
 
 test "parser handles pipelines, if, for, and assignments" {

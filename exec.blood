@@ -1006,6 +1006,240 @@ fn builtin_printf(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
     0
 }
 
+pub fn reap_jobs(mut st: bsh.state.ShellState, notify: bool) needs { bsh.sys.Native } {
+    let kept = Vec.new<bsh.state.Job>()
+    for job in move std.mem.take(mut st.jobs) {
+        let j = job
+        if j.status is .Running | .Stopped {
+            let kind: i32 = 0
+            let code: i32 = 0
+            let r = bsh.sys.Native.waitpid_opts(j.pgid, 1, 1, mut kind, mut code)
+            if r > 0 {
+                if kind == 1 || kind == 2 {
+                    j.status = .Done(code)
+                    if notify {
+                        bsh.sys.write_stderr("[${j.id}]  Done  ${j.cmd_text}\n")
+                    }
+                    continue
+                } else if kind == 3 {
+                    j.status = .Stopped
+                }
+            } else if r < 0 {
+                // Already reaped / no such child
+                continue
+            }
+        }
+        if j.status is .Done(_) {
+            continue
+        }
+        kept.push(move j)
+    }
+    st.jobs = move kept
+}
+
+fn find_job_index(jobs: Vec<bsh.state.Job>, spec_opt: Option<str>) -> Option<u64> {
+    if jobs.len() == 0 {
+        return .None
+    }
+    match spec_opt {
+        .None => .Some(jobs.len() - 1),
+        .Some(spec) => {
+            let s = if spec.starts_with("%") { spec[1..spec.len()].clone() } else { spec.clone() }
+            if s.len() == 0 || s == "+" || s == "%" {
+                return .Some(jobs.len() - 1)
+            }
+            if s == "-" {
+                return if jobs.len() >= 2 { .Some(jobs.len() - 2) } else { .Some(jobs.len() - 1) }
+            }
+            let num = std.num.parse_u64(s) ?? 0u64
+            let i: u64 = 0
+            while i < jobs.len() {
+                if jobs[i].id == num || jobs[i].pgid.to_u64() == num {
+                    return .Some(i)
+                }
+                i = i + 1
+            }
+            .None
+        },
+    }
+}
+
+fn builtin_jobs(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let kept = Vec.new<bsh.state.Job>()
+    for job in move std.mem.take(mut st.jobs) {
+        let j = job
+        if j.status is .Running | .Stopped {
+            let kind: i32 = 0
+            let code: i32 = 0
+            let r = bsh.sys.Native.waitpid_opts(j.pgid, 1, 1, mut kind, mut code)
+            if r > 0 {
+                if kind == 1 || kind == 2 {
+                    j.status = .Done(code)
+                } else if kind == 3 {
+                    j.status = .Stopped
+                }
+            }
+        }
+        let label = match j.status {
+            .Running => "Running",
+            .Stopped => "Stopped",
+            .Done(_) => "Done",
+        }
+        bsh.sys.write_stdout("[${j.id}]  $label  ${j.cmd_text}\n")
+        if !(j.status is .Done(_)) {
+            kept.push(move j)
+        }
+    }
+    st.jobs = move kept
+    0
+}
+
+fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    if args.len() <= 1 {
+        let remaining = Vec.new<bsh.state.Job>()
+        for job in move std.mem.take(mut st.jobs) {
+            if job.status is .Running {
+                let _ = bsh.sys.Native.waitpid(job.pgid)
+            } else if job.status is .Stopped {
+                remaining.push(move job)
+            }
+        }
+        st.jobs = move remaining
+        return 0
+    }
+    let last_rc: i32 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        let spec = args[i]
+        if find_job_index(st.jobs, .Some(spec.clone())) is .Some(jidx) {
+            let pgid = st.jobs[jidx].pgid
+            let status = bsh.sys.Native.waitpid(pgid)
+            last_rc = if status < 0 { 127 } else { status }
+            // Remove completed job
+            let next_jobs = Vec.new<bsh.state.Job>()
+            let k: u64 = 0
+            for j in move std.mem.take(mut st.jobs) {
+                if k != jidx { next_jobs.push(move j) }
+                k = k + 1
+            }
+            st.jobs = move next_jobs
+        } else {
+            let pid_n = std.num.parse_i64(spec) ?? -1i64
+            if pid_n > 0 {
+                let status = bsh.sys.Native.waitpid(pid_n.to_i32())
+                last_rc = if status < 0 { 127 } else { status }
+            } else {
+                bsh.sys.write_stderr("bsh: wait: $spec: no such job\n")
+                last_rc = 127
+            }
+        }
+        i = i + 1
+    }
+    last_rc
+}
+
+fn builtin_fg(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let spec_opt: Option<str> = if args.len() > 1 { .Some(args[1].clone()) } else { .None }
+    let .Some(jidx) = find_job_index(st.jobs, spec_opt) else {
+        bsh.sys.write_stderr("bsh: fg: no current job\n")
+        return 1
+    }
+    let pgid = st.jobs[jidx].pgid
+    let cmd_text = st.jobs[jidx].cmd_text.clone()
+    let was_stopped = st.jobs[jidx].status is .Stopped
+    bsh.sys.write_stdout("$cmd_text\n")
+    if st.interactive && st.shell_pgid > 0 {
+        let _ = bsh.sys.Native.tcsetpgrp(0, pgid)
+    }
+    if was_stopped {
+        let _ = bsh.sys.Native.kill_pgrp(pgid, bsh.sys.Native.sig_cont())
+    }
+    let kind: i32 = 0
+    let code: i32 = 0
+    let _ = bsh.sys.Native.waitpid_opts(pgid, 0, 1, mut kind, mut code)
+    if st.interactive && st.shell_pgid > 0 {
+        let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+    }
+    if kind == 3 {
+        st.jobs[jidx].status = .Stopped
+        bsh.sys.write_stderr("\n[${st.jobs[jidx].id}]+  Stopped  $cmd_text\n")
+        return code
+    }
+    let next_jobs = Vec.new<bsh.state.Job>()
+    let k: u64 = 0
+    for j in move std.mem.take(mut st.jobs) {
+        if k != jidx { next_jobs.push(move j) }
+        k = k + 1
+    }
+    st.jobs = move next_jobs
+    code
+}
+
+fn builtin_bg(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let spec_opt: Option<str> = if args.len() > 1 { .Some(args[1].clone()) } else { .None }
+    let .Some(jidx) = find_job_index(st.jobs, spec_opt) else {
+        bsh.sys.write_stderr("bsh: bg: no current job\n")
+        return 1
+    }
+    let pgid = st.jobs[jidx].pgid
+    let id = st.jobs[jidx].id
+    let cmd_text = st.jobs[jidx].cmd_text.clone()
+    let _ = bsh.sys.Native.kill_pgrp(pgid, bsh.sys.Native.sig_cont())
+    st.jobs[jidx].status = .Running
+    bsh.sys.write_stdout("[$id] $cmd_text &\n")
+    0
+}
+
+fn builtin_alias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    if args.len() <= 1 {
+        st.aliases.for_each { k, v =>
+            bsh.sys.write_stdout("alias $k='$v'\n")
+        }
+        return 0
+    }
+    let rc: i32 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        let eq = a.find("=") ?? a.len()
+        if eq < a.len() {
+            let name = a[0..eq].clone()
+            let val = a[eq + 1..a.len()].clone()
+            st.aliases.insert(move name, move val)
+        } else {
+            if st.aliases.get_view(a) is .Some(v) {
+                bsh.sys.write_stdout("alias $a='$v'\n")
+            } else {
+                bsh.sys.write_stderr("bsh: alias: $a: not found\n")
+                rc = 1
+            }
+        }
+        i = i + 1
+    }
+    rc
+}
+
+fn builtin_unalias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    if args.len() <= 1 {
+        bsh.sys.write_stderr("bsh: unalias: usage: unalias [-a] name [name ...]\n")
+        return 2
+    }
+    if args[1] == "-a" {
+        st.aliases.clear()
+        return 0
+    }
+    let rc: i32 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        if st.aliases.remove(args[i]).is_none() {
+            bsh.sys.write_stderr("bsh: unalias: ${args[i]}: not found\n")
+            rc = 1
+        }
+        i = i + 1
+    }
+    rc
+}
+
 fn try_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
     let name = args[0]
     if name == ":" || name == "true" { return .Some(0) }
@@ -1014,6 +1248,12 @@ fn try_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> Option<i32> need
     if name == "printf" { return .Some(builtin_printf(args)) }
     if name == "read" { return .Some(builtin_read(args, mut st)) }
     if name == "trap" { return .Some(builtin_trap(args, mut st)) }
+    if name == "jobs" { return .Some(builtin_jobs(mut st)) }
+    if name == "wait" { return .Some(builtin_wait(args, mut st)) }
+    if name == "fg" { return .Some(builtin_fg(args, mut st)) }
+    if name == "bg" { return .Some(builtin_bg(args, mut st)) }
+    if name == "alias" { return .Some(builtin_alias(args, mut st)) }
+    if name == "unalias" { return .Some(builtin_unalias(args, mut st)) }
     if name == "pwd" {
         let cwd = bsh.sys.getcwd_str()
         bsh.sys.write_stdout("$cwd\n")
@@ -1148,7 +1388,9 @@ fn exec_simple(
     // Check builtin
     let is_b = args[0] == ":" || args[0] == "true" || args[0] == "false"
         || args[0] == "echo" || args[0] == "printf" || args[0] == "read"
-        || args[0] == "trap" || args[0] == "pwd" || args[0] == "cd"
+        || args[0] == "trap" || args[0] == "jobs" || args[0] == "wait"
+        || args[0] == "fg" || args[0] == "bg" || args[0] == "alias"
+        || args[0] == "unalias" || args[0] == "pwd" || args[0] == "cd"
         || args[0] == "export" || args[0] == "unset" || args[0] == "set"
         || args[0] == "shift" || args[0] == "test" || args[0] == "["
         || args[0] == "exit" || args[0] == "return" || args[0] == "break"
@@ -1182,13 +1424,18 @@ fn exec_simple(
         return code
     }
 
-    // External command via fork + execvp
+    // External command via fork + execvp (with interactive job control when TTY)
     let pid = bsh.sys.Native.fork()
     if pid < 0 {
         bsh.sys.write_stderr("bsh: fork failed\n")
         return 1
     }
     if pid == 0 {
+        if st.interactive {
+            let mypid = bsh.sys.Native.getpid()
+            let _ = bsh.sys.Native.setpgid(mypid, mypid)
+            let _ = bsh.sys.Native.tcsetpgrp(0, mypid)
+        }
         bsh.sys.Native.reset_child_signals()
         let idx: u64 = 0
         while idx < temp_names.len() {
@@ -1202,6 +1449,23 @@ fn exec_simple(
         let err_code = bsh.sys.exec_argv(args)
         bsh.sys.Native.exit_now(err_code)
         return err_code
+    }
+    if st.interactive {
+        let _ = bsh.sys.Native.setpgid(pid, pid)
+        let _ = bsh.sys.Native.tcsetpgrp(0, pid)
+        let kind: i32 = 0
+        let code: i32 = 0
+        let _ = bsh.sys.Native.waitpid_opts(pid, 0, 1, mut kind, mut code)
+        if st.shell_pgid > 0 {
+            let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+        }
+        if kind == 3 {
+            let label = std.text.join(args, " ")
+            let jid = st.add_job(pid, label, .Stopped)
+            bsh.sys.write_stderr("\n[$jid]+  Stopped  $label\n")
+            return code
+        }
+        return code
     }
     let status = bsh.sys.Native.waitpid(pid)
     if status < 0 { 1 } else { status }
@@ -1336,16 +1600,36 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                             st.last_status = cur
                         }
                     },
-                    .Bg => {
-                        if !(item.cmd is .Empty) {
-                            cur = exec_cmd(mut st, item.cmd)
-                            st.last_status = cur
-                        }
-                    },
                 }
                 idx = idx + 1
             }
             cur
+        },
+        .Background { cmd: bg_cmd } => {
+            let pid = bsh.sys.Native.fork()
+            if pid < 0 {
+                bsh.sys.write_stderr("bsh: fork failed\n")
+                1
+            } else if pid == 0 {
+                let mypid = bsh.sys.Native.getpid()
+                let _ = bsh.sys.Native.setpgid(mypid, mypid)
+                bsh.sys.Native.reset_child_signals()
+                st.interactive = false
+                st.traps.clear()
+                let c = exec_cmd(mut st, bg_cmd.view())
+                let fc = if st.should_exit { st.exit_code } else { c }
+                run_exit_trap(mut st)
+                bsh.sys.Native.exit_now(fc)
+                fc
+            } else {
+                let _ = bsh.sys.Native.setpgid(pid, pid)
+                st.last_bg_pid = pid
+                let jid = st.add_job(pid, "job", .Running)
+                if st.interactive {
+                    bsh.sys.write_stderr("[$jid] $pid\n")
+                }
+                0
+            }
         },
         .Subshell { body, redirs } => {
             check_errexit = true
@@ -1520,15 +1804,16 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
 }
 
 pub fn eval_str(mut st: bsh.state.ShellState, src: str) -> i32 needs { bsh.sys.Native } {
+    let expanded = bsh.alias.expand(src, st.aliases)
     let cmd = try {
-        bsh.parser.parse(src)?
+        bsh.parser.parse(expanded)?
     } catch {
-        bsh.lexer.LexError { msg, pos } => {
+        bsh.lexer.LexError { msg, pos, .. } => {
             bsh.sys.write_stderr("bsh: syntax error at $pos: $msg\n")
             st.last_status = 2
             return 2
         },
-        bsh.parser.ParseError { msg } => {
+        bsh.parser.ParseError { msg, .. } => {
             bsh.sys.write_stderr("bsh: syntax error: $msg\n")
             st.last_status = 2
             return 2

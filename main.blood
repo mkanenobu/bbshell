@@ -1,23 +1,95 @@
 namespace bsh
 
+fn ends_with_unescaped_backslash(s: str) -> bool {
+    let n = s.len()
+    if n == 0 || s.byte(n - 1) != '\\' {
+        return false
+    }
+    let count: u64 = 0
+    let i = n
+    while i > 0 && s.byte(i - 1) == '\\' {
+        count = count + 1
+        i = i - 1
+    }
+    (count & 1u64) == 1u64
+}
+
 fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    st.interactive = true
     bsh.sys.Native.rl_init()
     bsh.sys.Native.setup_interactive_signals()
+    let mypid = bsh.sys.Native.getpid()
+    let _ = bsh.sys.Native.setpgid(mypid, mypid)
+    st.shell_pgid = bsh.sys.Native.getpgrp()
+    if st.shell_pgid > 0 {
+        let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+    }
+
+    let buf = ""
     loop {
-        let prompt = st.get_var("PS1") ?? "bsh$$ "
+        if buf.len() == 0 {
+            bsh.exec.reap_jobs(mut st, true)
+        }
+        let prompt = if buf.len() == 0 {
+            st.get_var("PS1") ?? "bsh$$ "
+        } else {
+            st.get_var("PS2") ?? "> "
+        }
         let line_opt = bsh.sys.readline(prompt)
         let .Some(line) = line_opt else {
+            if buf.len() > 0 {
+                bsh.sys.write_stderr("\nbsh: syntax error: unexpected end of file\n")
+                buf = ""
+                st.last_status = 2
+                continue
+            }
             bsh.sys.write_stdout("\n")
             break
         }
-        let trimmed = line.trim()
-        if trimmed.len() == 0 {
+
+        if buf.len() == 0 && line.trim().len() == 0 {
             continue
         }
-        bsh.sys.Native.rl_add_history(line)
-        let _ = bsh.exec.eval_str(mut st, line)
-        if st.should_exit {
-            return st.exit_code
+        if buf.len() > 0 {
+            buf.push("\n")
+        }
+        buf.push(line)
+
+        if ends_with_unescaped_backslash(line) {
+            continue
+        }
+
+        let expanded = bsh.alias.expand(buf, st.aliases)
+        let parsed: Option<bsh.ast.Cmd> = try {
+            .Some(bsh.parser.parse_with_mode(expanded, true)?)
+        } catch {
+            bsh.lexer.LexError { msg, pos, incomplete } => {
+                if incomplete {
+                    continue
+                }
+                bsh.sys.write_stderr("bsh: syntax error at $pos: $msg\n")
+                st.last_status = 2
+                buf = ""
+                .None
+            },
+            bsh.parser.ParseError { msg, incomplete } => {
+                if incomplete {
+                    continue
+                }
+                bsh.sys.write_stderr("bsh: syntax error: $msg\n")
+                st.last_status = 2
+                buf = ""
+                .None
+            },
+        }
+
+        if parsed is .Some(cmd) {
+            bsh.sys.Native.rl_add_history(buf)
+            buf = ""
+            let _ = bsh.exec.exec_cmd(mut st, cmd)
+            if st.should_exit {
+                return st.exit_code
+            }
         }
     }
     st.last_status

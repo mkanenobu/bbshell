@@ -4,6 +4,7 @@ namespace bsh.lexer
 pub struct LexError {
     msg: str
     pos: u64
+    incomplete: bool = false
 }
 
 pub enum Token {
@@ -161,7 +162,7 @@ fn Lexer.read_cmd_subst(mut l: Lexer) -> str fails { LexError } {
             l.pos = l.pos + 1
         }
     }
-    fail LexError { msg: "unterminated command substitution $$(...)", pos: start }
+    fail LexError { msg: "unterminated command substitution $$(...)", pos: start, incomplete: true }
 }
 
 /// Read balanced `$((...))` starting just after `$((`.
@@ -185,7 +186,7 @@ fn Lexer.read_arith_subst(mut l: Lexer) -> str fails { LexError } {
             l.pos = l.pos + 1
         }
     }
-    fail LexError { msg: "unterminated arithmetic expansion $$((...))", pos: start }
+    fail LexError { msg: "unterminated arithmetic expansion $$((...))", pos: start, incomplete: true }
 }
 
 /// Read `${...}` starting just after `${`.
@@ -216,7 +217,7 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
     let name = l.src[name_start..l.pos].clone()
 
     if l.at_end() {
-        fail LexError { msg: "unterminated $${...}", pos: start }
+        fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
     }
     if l.peek() == '}' {
         l.pos = l.pos + 1
@@ -296,7 +297,7 @@ fn Lexer.read_word_until_brace(mut l: Lexer) -> bsh.ast.Word fails { LexError } 
             l.pos = l.pos + 1
         }
     }
-    fail LexError { msg: "unterminated $${...}", pos: start }
+    fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
 }
 
 /// Read `$...` starting AT `$`.
@@ -347,7 +348,7 @@ fn Lexer.read_single_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError }
         }
         l.pos = l.pos + 1
     }
-    fail LexError { msg: "unterminated single quote", pos: open }
+    fail LexError { msg: "unterminated single quote", pos: open, incomplete: true }
 }
 
 fn Lexer.read_double_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
@@ -384,7 +385,7 @@ fn Lexer.read_double_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError }
             l.pos = l.pos + 1
         }
     }
-    fail LexError { msg: "unterminated double quote", pos: open }
+    fail LexError { msg: "unterminated double quote", pos: open, incomplete: true }
 }
 
 fn Lexer.read_backtick(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
@@ -410,7 +411,7 @@ fn Lexer.read_backtick(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
             l.pos = l.pos + 1
         }
     }
-    fail LexError { msg: "unterminated backtick command substitution", pos: open }
+    fail LexError { msg: "unterminated backtick command substitution", pos: open, incomplete: true }
 }
 
 fn Lexer.read_word(mut l: Lexer) -> Token fails { LexError } {
@@ -592,8 +593,9 @@ fn word_delimiter_text(w: bsh.ast.Word) -> str {
     out
 }
 
-fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> str {
+fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> (str, bool) {
     let out = std.bytes.Bytes.new()
+    let found = false
     while !l.at_end() {
         let line_start = l.pos
         while !l.at_end() && l.peek() != '\n' {
@@ -612,6 +614,7 @@ fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> str {
         }
         let line_view = l.src[content_start..line_end]
         if line_view == delim {
+            found = true
             break
         }
         out.push_str(line_view)
@@ -619,7 +622,7 @@ fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> str {
             out.push_byte('\n')
         }
     }
-    std.text.from_utf8_lossy(out.view_of())
+    (std.text.from_utf8_lossy(out.view_of()), found)
 }
 
 /// Parses an unquoted here-document body into WordParts (`$var`, `${...}`, `$(...)`, `$((...))`, `\`).
@@ -655,7 +658,7 @@ pub fn parse_heredoc_parts(body: str) -> Vec<bsh.ast.WordPart> fails { LexError 
     parts
 }
 
-pub fn tokenize(src: str) -> Vec<Token> fails { LexError } {
+pub fn tokenize_with_mode(src: str, require_heredoc_delim: bool) -> Vec<Token> fails { LexError } {
     let lex = Lexer.new(src)
     let toks = Vec.new<Token>()
     let pending = Vec.new<PendingHereDoc>()
@@ -680,14 +683,21 @@ pub fn tokenize(src: str) -> Vec<Token> fails { LexError } {
         toks.push(move t)
         if (is_nl || done) && pending.len() > 0 {
             for h in pending {
-                let body = lex.read_heredoc_body(h.delim, h.strip_tabs)
-                toks[h.token_idx] = .HereDoc { body, expand: h.expand }
+                let res = lex.read_heredoc_body(h.delim, h.strip_tabs)
+                if require_heredoc_delim && !res.1 {
+                    fail LexError { msg: "unterminated here-document", pos: lex.pos, incomplete: true }
+                }
+                toks[h.token_idx] = .HereDoc { body: res.0, expand: h.expand }
             }
             pending.clear()
         }
         if done { break }
     }
     toks
+}
+
+pub fn tokenize(src: str) -> Vec<Token> fails { LexError } {
+    tokenize_with_mode(src, false)?
 }
 
 test "lexer basics and io number" {

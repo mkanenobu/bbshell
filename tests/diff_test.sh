@@ -76,6 +76,11 @@ run_case "read splits fields by IFS" "printf 'one two three four\n' | { read a b
 run_case "read -r preserves backslash" "printf 'a\\\\b\n' | { read -r x; echo \"\$x\"; }"
 run_case "printf formatting and reuse" "printf '%s=%03d %x\n' a 7 255 b 42 16"
 
+# Phase 3 Interactive & Job Control features
+run_case "background & and wait exit status" "(exit 7) & p=\$!; wait \$p; echo \$?"
+run_case "multiple background jobs and wait all" "f=/tmp/bsh_bg_$$; (echo a >> \$f) & (echo b >> \$f) & wait; sort \$f; rm -f \$f"
+run_case "alias and unalias via eval" "alias hi='echo hello_alias'; eval 'hi'; unalias hi; alias hi 2>/dev/null; echo \$?"
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

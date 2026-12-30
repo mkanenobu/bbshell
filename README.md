@@ -8,13 +8,14 @@
 - `csrc/bsh_shim.c` — Readline + POSIX (`fork`/`execvp`/`waitpid`/`pipe`/`dup2`/`open`/`glob` 等) の薄い C シム
 - `sys.blood` — Blood `extern service Native` バインディング
 - `pattern.blood` — POSIX シェルパターンマッチ (`*`, `?`, `[...]`) と前方/後方マッチ削除
+- `alias.blood` — コマンド位置・再帰防止・末尾スペース連鎖対応のエイリアス展開器
 - `ast.blood` — `Word = Vec<WordPart>` を採用した拡張しやすい AST
-- `lexer.blood` — クォート・展開・IO番号・ヒアドキュメント (`<<`/`<<-`) 対応の字句解析器
-- `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・`if`/`while`/`for`/`case`・関数定義）
-- `state.blood` — シェル変数・export・関数・trap・位置パラメータ・オプション管理
+- `lexer.blood` — クォート・展開・IO番号・ヒアドキュメント (`<<`/`<<-`)・未完了入力検出対応の字句解析器
+- `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・バックグラウンド `&`・`if`/`while`/`for`/`case`・関数定義）
+- `state.blood` — シェル変数・export・関数・trap・alias・ジョブテーブル・位置パラメータ・オプション管理
 - `arith.blood` — `$((...))` 算術式評価器
-- `exec.blood` — 展開エンジン・リダイレクト・パイプライン・サブシェル・`set -e/-u/-x`・`trap`/`read`/`printf` 等ビルトイン実行器
-- `main.blood` — REPL / `-c` / スクリプトファイル / stdin 実行エントリ
+- `exec.blood` — 展開エンジン・リダイレクト・パイプライン・サブシェル・ジョブ制御 (`jobs`/`fg`/`bg`/`wait`)・`alias`/`unalias`・`set -e/-u/-x`・`trap`/`read`/`printf` 等ビルトイン実行器
+- `main.blood` — `PS1`/`PS2` 複数行継続対応の Readline 対話 REPL / `-c` / スクリプトファイル / stdin 実行エントリ
 - `tests/diff_test.sh` — 本家 `bash --posix` との差分テスト
 
 ## コマンド

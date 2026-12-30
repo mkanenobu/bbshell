@@ -144,6 +144,64 @@ int32_t bsh_kill_self(int32_t sig) {
     return (int32_t)kill(getpid(), sig);
 }
 
+int32_t bsh_setpgid(int32_t pid, int32_t pgid) {
+    return (int32_t)setpgid((pid_t)pid, (pid_t)pgid);
+}
+
+int32_t bsh_getpgrp(void) {
+    return (int32_t)getpgrp();
+}
+
+int32_t bsh_tcsetpgrp(int32_t fd, int32_t pgid) {
+    return (int32_t)tcsetpgrp(fd, (pid_t)pgid);
+}
+
+int32_t bsh_kill_pgrp(int32_t pgid, int32_t sig) {
+    if (pgid <= 0) return -1;
+    return (int32_t)kill((pid_t)(-pgid), sig);
+}
+
+int32_t bsh_sig_cont(void) {
+    return (int32_t)SIGCONT;
+}
+
+/*
+ * waitpid wrapper with WNOHANG / WUNTRACED support.
+ * Returns: >0 (waited pid), 0 (still running with nohang), -1 (error/ECHILD).
+ * out_kind: 0=running, 1=exited, 2=signaled, 3=stopped
+ * out_code: exit status (128+sig for signaled/stopped)
+ */
+int32_t bsh_waitpid_opts(int32_t pid, int32_t nohang, int32_t untraced,
+                         int32_t *out_kind, int32_t *out_code) {
+    int opts = 0;
+    if (nohang) opts |= WNOHANG;
+    if (untraced) opts |= WUNTRACED;
+    int status = 0;
+    pid_t r;
+    do {
+        r = waitpid((pid_t)pid, &status, opts);
+    } while (r < 0 && errno == EINTR);
+    if (r <= 0) {
+        if (out_kind) *out_kind = 0;
+        if (out_code) *out_code = 0;
+        return (int32_t)r;
+    }
+    if (WIFEXITED(status)) {
+        if (out_kind) *out_kind = 1;
+        if (out_code) *out_code = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        if (out_kind) *out_kind = 2;
+        if (out_code) *out_code = 128 + WTERMSIG(status);
+    } else if (WIFSTOPPED(status)) {
+        if (out_kind) *out_kind = 3;
+        if (out_code) *out_code = 128 + WSTOPSIG(status);
+    } else {
+        if (out_kind) *out_kind = 1;
+        if (out_code) *out_code = 1;
+    }
+    return (int32_t)r;
+}
+
 /* ---- Process & FD primitives ---- */
 
 int32_t bsh_isatty(int32_t fd) {

@@ -11,6 +11,12 @@ pub extern service Native {
     fn set_signal_mode(sig: i32, mode: i32) -> i32 = "bsh_set_signal_mode"
     fn take_pending_signals() -> u64 = "bsh_take_pending_signals"
     fn kill_self(sig: i32) -> i32 = "bsh_kill_self"
+    fn setpgid(pid: i32, pgid: i32) -> i32 = "bsh_setpgid"
+    fn getpgrp() -> i32 = "bsh_getpgrp"
+    fn tcsetpgrp(fd: i32, pgid: i32) -> i32 = "bsh_tcsetpgrp"
+    fn kill_pgrp(pgid: i32, sig: i32) -> i32 = "bsh_kill_pgrp"
+    fn sig_cont() -> i32 = "bsh_sig_cont"
+    fn waitpid_opts(pid: i32, nohang: i32, untraced: i32, mut out_kind: i32, mut out_code: i32) -> i32 = "bsh_waitpid_opts"
 
     fn isatty(fd: i32) -> i32 = "bsh_isatty"
     fn getpid() -> i32 = "bsh_getpid"

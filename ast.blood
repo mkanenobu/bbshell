@@ -92,7 +92,6 @@ pub enum ListOp {
     Seq,
     And,
     Or,
-    Bg,
 }
 
 pub struct ListItem {
@@ -124,6 +123,9 @@ pub enum Cmd {
     List {
         first: Box<Cmd>,
         rest: Vec<ListItem>,
+    },
+    Background {
+        cmd: Box<Cmd>,
     },
     Subshell {
         body: Box<Cmd>,

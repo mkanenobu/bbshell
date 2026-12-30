@@ -1,10 +1,30 @@
 namespace bsh.state
 
+@derive(Copy, Eq)
+pub enum JobStatus {
+    Running,
+    Stopped,
+    Done(i32),
+}
+
+pub struct Job {
+    id: u64
+    pgid: i32
+    cmd_text: str
+    status: JobStatus
+}
+
 pub struct ShellState {
     vars: Map<str, str>
     exported: Set<str>
     funcs: Map<str, bsh.ast.Cmd>
     traps: Map<str, str>
+    aliases: Map<str, str>
+    jobs: Vec<Job>
+    next_job_id: u64
+    last_bg_pid: i32
+    interactive: bool
+    shell_pgid: i32
     positional: Vec<str>
     arg0: str
     last_status: i32
@@ -27,6 +47,12 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         exported: Set.new<str>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
         traps: Map.new<str, str>(),
+        aliases: Map.new<str, str>(),
+        jobs: Vec.new<Job>(),
+        next_job_id: 1,
+        last_bg_pid: 0,
+        interactive: false,
+        shell_pgid: 0,
         positional: Vec.new<str>(),
         arg0: arg0.clone(),
         last_status: 0,
@@ -42,6 +68,13 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         break_count: 0,
         continue_count: 0,
     }
+}
+
+pub fn ShellState.add_job(mut st: ShellState, pgid: i32, cmd_text: str, status: JobStatus) -> u64 {
+    let id = st.next_job_id
+    st.next_job_id = st.next_job_id + 1
+    st.jobs.push(Job { id, pgid, cmd_text: cmd_text.clone(), status })
+    id
 }
 
 pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.sys.Native } {
@@ -93,6 +126,12 @@ pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bs
     if name == "$$" {
         let s = ""
         std.text.push_i64(mut s, bsh.sys.Native.getpid().to_i64())
+        return .Some(move s)
+    }
+    if name == "!" {
+        if st.last_bg_pid <= 0 { return .None }
+        let s = ""
+        std.text.push_i64(mut s, st.last_bg_pid.to_i64())
         return .Some(move s)
     }
     if name == "#" {
