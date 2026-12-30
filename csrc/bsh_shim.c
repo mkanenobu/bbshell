@@ -316,6 +316,35 @@ int64_t bsh_time_sec(void) {
     return (int64_t)time(NULL);
 }
 
+int64_t bsh_time_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+    }
+    return 0;
+}
+
+int32_t bsh_getuid(void) {
+    return (int32_t)getuid();
+}
+
+int32_t bsh_geteuid(void) {
+    return (int32_t)geteuid();
+}
+
+int32_t bsh_umask(int32_t mask) {
+    if (mask < 0) {
+        mode_t cur = umask(0);
+        umask(cur);
+        return (int32_t)cur;
+    }
+    return (int32_t)umask((mode_t)mask);
+}
+
+int32_t bsh_kill_pid(int32_t pid, int32_t sig) {
+    return (int32_t)kill((pid_t)pid, sig);
+}
+
 int32_t bsh_getpid(void) {
     return (int32_t)getpid();
 }

@@ -17,7 +17,7 @@
 - `state.blood` — スカラー・配列・連想配列・nameref (`declare -n`)・`readonly`・動的スコープ (`local`)・`shopt`・`LINENO`/`FUNCNAME`/`BASH_SOURCE`/`PIPESTATUS`・補完仕様 (`complete`)・trap・alias・ジョブテーブル管理
 - `arith.blood` — `$((...))` / `((...))` 算術式評価器（配列要素・`++`/`--`・ビット演算・カンマ・16進/8進対応）
 - `exec.blood` — 展開エンジン・`[[ ... ]]`（`=~` + `BASH_REMATCH`）・`pipefail`/`lastpipe`・`trap EXIT/ERR/DEBUG/RETURN`・`shopt`/`source`/`mapfile`/`getopts`/`exec`/`command`/`builtin`/`type`/`compgen`/`complete` 実行器
-- `main.blood` — `PS1`/`PS2` 複数行継続対応の Readline 対話 REPL / `-c` / スクリプトファイル / stdin 実行エントリ
+- `main.blood` — CLI オプション (`-c`/`-s`/`-euo pipefail`/`--norc`/`--rcfile`/`--version`)・`~/.bshrc` 読込・`PS1`/`PS2` 継続対応の Readline 対話 REPL エントリ
 - `tests/diff_test.sh` — 本家 `bash --posix` との差分テスト
 
 ## コマンド

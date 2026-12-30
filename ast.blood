@@ -17,6 +17,7 @@ pub enum ParamOp {
     Slice { offset: str, length: Option<str> },
     Replace { pat: Word, rep: Word, all: bool },
     CaseMod { upper: bool, all: bool },
+    Transform(u8), // ${var@Q}, ${var@U}, ${var@L}, ${var@u}
 }
 
 pub enum WordPart {
@@ -115,9 +116,17 @@ pub struct IfBranch {
     body: Box<Cmd>
 }
 
+@derive(Copy, Eq)
+pub enum CaseTerm {
+    Break,        // ;;
+    Fallthrough,  // ;&
+    ContinueTest, // ;;&
+}
+
 pub struct CaseArm {
     patterns: Vec<Word>
     body: Box<Cmd>
+    term: CaseTerm = .Break
 }
 
 pub enum CondExpr {
@@ -148,6 +157,10 @@ pub enum Cmd {
         rest: Vec<ListItem>,
     },
     Background {
+        cmd: Box<Cmd>,
+    },
+    Time {
+        posix: bool,
         cmd: Box<Cmd>,
     },
     Subshell {

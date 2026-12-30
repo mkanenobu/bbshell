@@ -16,6 +16,8 @@ pub enum Token {
     OrIf,       // ||
     Semi,       // ;
     DSemi,      // ;;
+    SemiAmp,    // ;&
+    DSemiAmp,   // ;;&
     Amp,        // &
     AndGreat,   // &>
     AndDGreat,  // &>>
@@ -348,6 +350,11 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
         }
         l.pos = l.pos + 1
         return .Param { name, subscript, op: .CaseMod { upper, all } }
+    }
+    if c == '@' && l.peek_at(1) != 0u8 && l.peek_at(2) == '}' {
+        let kind = l.peek_at(1)
+        l.pos = l.pos + 3
+        return .Param { name, subscript, op: .Transform(kind) }
     }
 
     let op_kind: u8 = 0
@@ -798,8 +805,16 @@ pub fn Lexer.next_token(mut l: Lexer) -> Token fails { LexError } {
     }
     if c == ';' {
         if l.peek_at(1) == ';' {
+            if l.peek_at(2) == '&' {
+                l.pos = l.pos + 3
+                return .DSemiAmp
+            }
             l.pos = l.pos + 2
             return .DSemi
+        }
+        if l.peek_at(1) == '&' {
+            l.pos = l.pos + 2
+            return .SemiAmp
         }
         l.pos = l.pos + 1
         return .Semi

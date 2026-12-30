@@ -26,7 +26,16 @@ fn default_histfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     ""
 }
 
-fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn default_rcfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    if st.get_var("HOME") is .Some(home) {
+        let p = home.clone()
+        p.push("/.bshrc")
+        return p
+    }
+    ""
+}
+
+fn run_repl(mut st: bsh.state.ShellState, load_rc: bool, custom_rc: Option<str>) -> i32 needs { bsh.sys.Native } {
     st.interactive = true
     bsh.sys.Native.setup_interactive_signals()
     let mypid = bsh.sys.Native.getpid()
@@ -34,6 +43,16 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     st.shell_pgid = bsh.sys.Native.getpgrp()
     if st.shell_pgid > 0 {
         let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+    }
+
+    if load_rc {
+        let rc_path = match custom_rc {
+            .Some(p) => p,
+            .None => default_rcfile(st),
+        }
+        if rc_path.len() > 0 && bsh.sys.Native.stat_test(rc_path, 1) != 0 {
+            let _ = bsh.exec.source_file(rc_path, mut st)
+        }
     }
 
     let ed = bsh.readline.Editor.new()
@@ -130,35 +149,123 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     st.last_status
 }
 
+fn apply_shell_opt(mut st: bsh.state.ShellState, opt: str, enable: bool) {
+    if opt == "pipefail" { st.pipefail = enable }
+    else if opt == "errexit" { st.errexit = enable }
+    else if opt == "nounset" { st.nounset = enable }
+    else if opt == "xtrace" { st.xtrace = enable }
+    else if opt == "errtrace" { st.errtrace = enable }
+    else if opt == "functrace" { st.functrace = enable }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
     provide { bsh.sys.Native } {
         let args = std.os.args()
         let st = bsh.state.ShellState.new("bsh")
-        st.start_sec = bsh.sys.Native.time_sec()
+        st.init_runtime()
 
-        // Case 1: bsh -c <command> [arg0 args...]
-        if args.len() >= 2 && args[0] == "-c" {
-            if args.len() >= 3 {
-                st.arg0 = args[2].clone()
-                let i: u64 = 3
+        let cmd_str: Option<str> = .None
+        let read_stdin = false
+        let load_rc = true
+        let custom_rc: Option<str> = .None
+        let i: u64 = 0
+
+        while i < args.len() {
+            let a = args[i]
+            if a == "--" {
+                i = i + 1
+                break
+            }
+            if a == "--version" {
+                bsh.sys.write_stdout("bsh 0.1.0 (Blood bash-compatible shell)\n")
+                return 0u8
+            }
+            if a == "--norc" {
+                load_rc = false
+                i = i + 1
+                continue
+            }
+            if a == "--rcfile" && i + 1 < args.len() {
+                i = i + 1
+                custom_rc = .Some(args[i].clone())
+                i = i + 1
+                continue
+            }
+            if a == "--login" || a == "-l" {
+                i = i + 1
+                continue
+            }
+            if a == "-" {
+                i = i + 1
+                break
+            }
+            if (a.starts_with("-") || a.starts_with("+")) && a.len() > 1 && !a.starts_with("--") {
+                let enable = a.starts_with("-")
+                let k: u64 = 1
+                let consumed_c = false
+                while k < a.len() {
+                    let c = a.byte(k)
+                    if c == 'e' { st.errexit = enable }
+                    else if c == 'u' { st.nounset = enable }
+                    else if c == 'x' { st.xtrace = enable }
+                    else if c == 'E' { st.errtrace = enable }
+                    else if c == 'T' { st.functrace = enable }
+                    else if c == 's' && enable { read_stdin = true }
+                    else if c == 'o' && i + 1 < args.len() {
+                        i = i + 1
+                        apply_shell_opt(mut st, args[i], enable)
+                    } else if c == 'c' && enable {
+                        if i + 1 < args.len() {
+                            i = i + 1
+                            cmd_str = .Some(args[i].clone())
+                            consumed_c = true
+                        }
+                    }
+                    k = k + 1
+                }
+                i = i + 1
+                if consumed_c { break }
+                continue
+            }
+            break
+        }
+
+        // Case 1: bsh [flags] -c <command> [arg0 args...]
+        if cmd_str is .Some(script) {
+            if i < args.len() {
+                st.arg0 = args[i].clone()
+                i = i + 1
                 while i < args.len() {
                     st.positional.push(args[i].clone())
                     i = i + 1
                 }
             }
-            let code = bsh.exec.eval_str(mut st, args[1])
+            let code = bsh.exec.eval_str(mut st, script)
             let final_code = if st.should_exit { st.exit_code } else { code }
             bsh.exec.run_exit_trap(mut st)
             return (final_code & 255).to_u8()
         }
 
-        // Case 2: bsh <script_file> [args...]
-        if args.len() >= 1 && args[0] != "-" {
-            let path = args[0]
+        // Case 2: bsh [flags] -s [args...] (stdin script with positional args)
+        if read_stdin {
+            while i < args.len() {
+                st.positional.push(args[i].clone())
+                i = i + 1
+            }
+            let script = bsh.sys.read_all_fd(0)
+            let code = bsh.exec.eval_str(mut st, script)
+            let final_code = if st.should_exit { st.exit_code } else { code }
+            bsh.exec.run_exit_trap(mut st)
+            return (final_code & 255).to_u8()
+        }
+
+        // Case 3: bsh [flags] <script_file> [args...]
+        if i < args.len() {
+            let path = args[i]
             st.arg0 = path.clone()
             st.source_stack.push(path.clone())
             st.sync_bash_source()
-            let i: u64 = 1
+            i = i + 1
             while i < args.len() {
                 st.positional.push(args[i].clone())
                 i = i + 1
@@ -181,14 +288,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
             return (final_code & 255).to_u8()
         }
 
-        // Case 3: Interactive TTY -> Readline REPL
+        // Case 4: Interactive TTY -> Readline REPL
         if bsh.sys.Native.isatty(0) != 0 {
-            let code = run_repl(mut st)
+            let code = run_repl(mut st, load_rc, custom_rc)
             bsh.exec.run_exit_trap(mut st)
             return (code & 255).to_u8()
         }
 
-        // Case 4: Non-interactive stdin
+        // Case 5: Non-interactive stdin
         let script = bsh.sys.read_all_fd(0)
         let code = bsh.exec.eval_str(mut st, script)
         let final_code = if st.should_exit { st.exit_code } else { code }

@@ -160,6 +160,40 @@ run_bash_case "LINENO tracks source line numbers" $'echo $LINENO\necho $LINENO\n
 run_bash_case "BASH_SOURCE inside sourced script" 'f=/tmp/bsh_src2_test.sh; echo "echo \${BASH_SOURCE[0]}" > "$f"; source "$f"; rm -f "$f"'
 run_bash_case "exec permanent fd redirection" 'f=/tmp/bsh_execfd_$$; exec 3>"$f"; echo line1 >&3; echo line2 >&3; exec 3>&-; cat "$f"; rm -f "$f"'
 
+# Step 6: Practical real-world shell essentials
+run_bash_case "set -euo pipefail combined flags" 'set -euo pipefail; (exit 3) | true; echo unreachable'
+run_bash_case "echo -e, -ne, and \\c stop" 'echo -e "a\tb\nc"; echo -ne "x\cy"; echo done'
+run_bash_case "test -v, -t, -a, and -o" 'X=1; [ -v X -a ! -v UNSET_V ] && echo v_ok; [[ -v X && ! -t 99 ]] && echo tt_ok; [ 1 -eq 2 -o 3 -eq 3 ] && echo or_ok'
+run_bash_case "read -r -d '' NUL-delimited records" 'printf "a b\0c d\0" | { while IFS= read -r -d "" item; do echo "[$item]"; done; }'
+run_bash_case "read -a array and read -n count" 'printf "alpha beta gamma\n" | { read -a arr; echo "${#arr[@]}:${arr[1]}"; }; printf "abcdef" | { read -n 3 head; echo "$head"; }'
+run_bash_case "declare -i, -l, -u attributes" 'declare -i n=2+3; n+=4*2; declare -l lo="HeLLo"; declare -u up="HeLLo"; echo "$n:$lo:$up"'
+run_bash_case "declare -p prints scalar and array" 'x="hi"; a=(one two); declare -p x a'
+run_bash_case "param transform \${v@Q}, @U, @L" "v=\"it's ok\"; echo \"\${v@Q}\" \"\${v@U}\" \"\${v@L}\""
+run_bash_case "shopt -s dotglob and nocaseglob" 'd=/tmp/bsh_glob_test_dir; rm -rf "$d"; mkdir -p "$d"; touch "$d/.hid" "$d/Foo.TXT"; shopt -s dotglob nocaseglob; echo "$d"/*.txt "$d"/.*; rm -rf "$d"'
+run_bash_case "pushd, popd, and dirs" 'orig=$(pwd); pushd /tmp >/dev/null; p1=$(pwd); popd >/dev/null; p2=$(pwd); [ "$p1" != "$p2" -a "$p2" = "$orig" ] && echo dir_ok'
+run_bash_case "kill background job by %1" 'sleep 10 & kill -TERM %1; wait %1 2>/dev/null; [ $? -ne 0 ] && echo killed_ok'
+run_bash_case "umask set and query" 'umask 0027; umask'
+run_bash_case "hash command check" 'hash sh && echo found; hash nonexistent_bsh_cmd_xyz 2>/dev/null; echo $?'
+run_bash_case "case ;& fallthrough and ;;& continue-test" 'case "ab" in a*) echo hit1 ;& z*) echo hit2 ;;& *b) echo hit3 ;; esac'
+run_bash_case "UID and EUID match" 'echo "$UID:$EUID"'
+
+# CLI flag checks (-euo pipefail -c, -s with args)
+cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?
+cli_bsh=$("$BSH" -euo pipefail -c 'false | true; echo no' 2>&1); cli_rc=$?
+if [ "$cli_bash" = "$cli_bsh" ] && [ "$cli_brc" -eq "$cli_rc" ]; then
+    printf "  PASS  [cli]  -euo pipefail -c\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  -euo pipefail -c\n"; fail=$((fail + 1))
+fi
+
+st_bash=$(printf 'echo "$#:$1:$2"\n' | bash -s foo bar)
+st_bsh=$(printf 'echo "$#:$1:$2"\n' | "$BSH" -s foo bar)
+if [ "$st_bash" = "$st_bsh" ]; then
+    printf "  PASS  [cli]  -s with positional args\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  -s with positional args\n"; fail=$((fail + 1))
+fi
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

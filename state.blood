@@ -42,6 +42,9 @@ pub struct VarCell {
     val: VarValue
     readonly: bool = false
     exported: bool = false
+    integer: bool = false
+    lower: bool = false
+    upper: bool = false
 }
 
 pub struct CompSpec {
@@ -63,6 +66,7 @@ pub struct ShellState {
     completions: Map<str, CompSpec>
     key_bindings: Map<str, str>
     history: Vec<str>
+    dir_stack: Vec<str>
     jobs: Vec<Job>
     next_job_id: u64
     last_bg_pid: i32
@@ -116,6 +120,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         completions: Map.new<str, CompSpec>(),
         key_bindings: Map.new<str, str>(),
         history: Vec.new<str>(),
+        dir_stack: Vec.new<str>(),
         jobs: Vec.new<Job>(),
         next_job_id: 1,
         last_bg_pid: 0,
@@ -304,6 +309,89 @@ pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bsh.sys.Nati
     }
 }
 
+pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
+    st.start_sec = bsh.sys.Native.time_sec()
+    let cwd = bsh.sys.getcwd_str()
+    if cwd.len() > 0 && st.get_var("PWD").is_none() {
+        st.export_var("PWD", .Some(move cwd))
+    }
+    let shlvl = (std.num.parse_i64((st.get_var("SHLVL") ?? "0").trim()) ?? 0i64) + 1
+    let shlvl_s = ""
+    std.text.push_i64(mut shlvl_s, shlvl)
+    st.export_var("SHLVL", .Some(move shlvl_s))
+}
+
+pub fn ShellState.var_is_set(st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+    let resolved = st.resolve_nameref(name)
+    if resolved == "BASH_VERSION" || resolved == "LINENO" || resolved == "SECONDS"
+        || resolved == "RANDOM" || resolved == "UID" || resolved == "EUID" {
+        return true
+    }
+    if st.vars.get_view(resolved) is .Some(cell) {
+        return match cell.val {
+            .Scalar(_) => true,
+            .Indexed(arr) => arr.elems.len() > 0,
+            .Assoc(m) => m.len() > 0,
+            .Nameref(_) => false,
+        }
+    }
+    bsh.sys.getenv_opt(resolved).is_some()
+}
+
+pub fn ShellState.is_integer_var(st: ShellState, name: str) -> bool {
+    let resolved = st.resolve_nameref(name)
+    match st.vars.get_view(resolved) {
+        .Some(c) => c.integer,
+        .None => false,
+    }
+}
+
+@derive(Copy)
+pub struct VarAttrFlags {
+    integer: bool = false
+    lower: bool = false
+    upper: bool = false
+}
+
+pub fn ShellState.set_var_attrs(mut st: ShellState, name: str, flags: VarAttrFlags) needs { bsh.sys.Native } {
+    let resolved = st.resolve_nameref(name)
+    if st.vars.remove(resolved) is .Some(cell) {
+        let c = cell
+        if flags.integer { c.integer = true }
+        if flags.lower { c.lower = true; c.upper = false }
+        if flags.upper { c.upper = true; c.lower = false }
+        if c.val is .Scalar(s) {
+            let transformed = transform_case(s, c.lower, c.upper)
+            c.val = .Scalar(move transformed)
+        }
+        st.vars.insert(resolved.clone(), move c)
+    } else {
+        let c = VarCell {
+            val: .Scalar(""),
+            readonly: false,
+            exported: false,
+            integer: flags.integer,
+            lower: flags.lower,
+            upper: flags.upper,
+        }
+        st.vars.insert(resolved.clone(), move c)
+    }
+}
+
+priv fn transform_case(s: str, lower: bool, upper: bool) -> str {
+    if !lower && !upper { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if lower && b >= 'A' && b <= 'Z' { out.push_byte(b + 32u8) }
+        else if upper && b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) }
+        else { out.push_byte(b) }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 pub fn ShellState.is_readonly(st: ShellState, name: str) -> bool {
     match st.vars.get_view(name) {
         .Some(c) => c.readonly,
@@ -347,6 +435,16 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
     if resolved == "LINENO" {
         let s = ""
         std.text.push_u64(mut s, st.lineno)
+        return .Some(move s)
+    }
+    if resolved == "UID" {
+        let s = ""
+        std.text.push_i64(mut s, bsh.sys.Native.getuid().to_i64())
+        return .Some(move s)
+    }
+    if resolved == "EUID" {
+        let s = ""
+        std.text.push_i64(mut s, bsh.sys.Native.geteuid().to_i64())
         return .Some(move s)
     }
     if resolved == "SECONDS" {
@@ -398,19 +496,33 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
         st.opt_char_pos = 0
     }
     let exp = false
+    let is_int = false
+    let is_low = false
+    let is_upp = false
     if st.vars.get_view(resolved) is .Some(existing) {
         if existing.readonly {
             bsh.sys.write_stderr("bsh: $resolved: readonly variable\n")
             return false
         }
         exp = existing.exported
+        is_int = existing.integer
+        is_low = existing.lower
+        is_upp = existing.upper
     } else {
         exp = st.exported.contains(resolved) || bsh.sys.getenv_opt(resolved).is_some()
     }
-    st.vars.insert(resolved.clone(), VarCell { val: .Scalar(val.clone()), readonly: false, exported: exp })
+    let stored = transform_case(val, is_low, is_upp)
+    st.vars.insert(resolved.clone(), VarCell {
+        val: .Scalar(stored.clone()),
+        readonly: false,
+        exported: exp,
+        integer: is_int,
+        lower: is_low,
+        upper: is_upp,
+    })
     if exp {
         st.exported.insert(resolved.clone())
-        let _ = bsh.sys.Native.setenv(resolved, val)
+        let _ = bsh.sys.Native.setenv(resolved, stored)
     }
     true
 }

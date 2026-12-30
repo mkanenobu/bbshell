@@ -277,7 +277,7 @@ fn Parser.parse_trailing_redirs(mut p: Parser) -> Vec<bsh.ast.Redir> fails { Par
 
 fn Parser.is_compound_stop(p: Parser) -> bool {
     if p.pos >= p.tokens.len() { return true }
-    if p.tokens[p.pos] is .Eof | .RParen | .DSemi { return true }
+    if p.tokens[p.pos] is .Eof | .RParen | .DSemi | .SemiAmp | .DSemiAmp { return true }
     match p.peek_word_text() {
         .Some(w) => w == "then" || w == "elif" || w == "else" || w == "fi"
             || w == "do" || w == "done" || w == "esac" || w == "}",
@@ -366,6 +366,19 @@ fn Parser.parse_and_or(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
 }
 
 fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    if p.peek_is_kw("time") {
+        p.pos = p.pos + 1
+        let posix = false
+        if p.peek_is_kw("-p") {
+            posix = true
+            p.pos = p.pos + 1
+        }
+        if p.peek_is_eof() || p.is_compound_stop() || (p.tokens[p.pos] is .Semi | .Newline) {
+            return .Time { posix, cmd: Box.new(.Empty) }
+        }
+        let inner = p.parse_pipeline()?
+        return .Time { posix, cmd: Box.new(move inner) }
+    }
     let negated = false
     if p.peek_is_kw("!") {
         negated = true
@@ -651,11 +664,17 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         }
         p.pos = p.pos + 1
         let body = p.parse_compound_list()?
-        arms.push(bsh.ast.CaseArm { patterns: move pats, body: Box.new(move body) })
         p.skip_newlines()
-        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .DSemi) {
-            p.pos = p.pos + 1
+        let term = bsh.ast.CaseTerm.Break
+        if p.pos < p.tokens.len() {
+            match p.tokens[p.pos] {
+                .DSemi => { term = .Break; p.pos = p.pos + 1 },
+                .SemiAmp => { term = .Fallthrough; p.pos = p.pos + 1 },
+                .DSemiAmp => { term = .ContinueTest; p.pos = p.pos + 1 },
+                _ => {},
+            }
         }
+        arms.push(bsh.ast.CaseArm { patterns: move pats, body: Box.new(move body), term })
     }
     let redirs = p.parse_trailing_redirs()?
     .Case { word, arms, redirs }
@@ -664,6 +683,7 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
 fn is_cond_unary_op(s: str) -> bool {
     s == "-z" || s == "-n" || s == "-e" || s == "-f" || s == "-d"
         || s == "-r" || s == "-w" || s == "-x" || s == "-s" || s == "-L" || s == "-h"
+        || s == "-t" || s == "-v"
 }
 
 fn Parser.peek_cond_binary_op(p: Parser) -> Option<str> {

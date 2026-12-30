@@ -22,6 +22,11 @@ pub extern service Native {
 
     fn isatty(fd: i32) -> i32 = "bsh_isatty"
     fn time_sec() -> i64 = "bsh_time_sec"
+    fn time_ms() -> i64 = "bsh_time_ms"
+    fn getuid() -> i32 = "bsh_getuid"
+    fn geteuid() -> i32 = "bsh_geteuid"
+    fn umask(mask: i32) -> i32 = "bsh_umask"
+    fn kill_pid(pid: i32, sig: i32) -> i32 = "bsh_kill_pid"
     fn getpid() -> i32 = "bsh_getpid"
     fn fork() -> i32 = "bsh_fork"
     fn exit_now(code: i32) = "bsh_exit_now"
