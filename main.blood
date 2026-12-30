@@ -14,6 +14,82 @@ fn ends_with_unescaped_backslash(s: str) -> bool {
     (count & 1u64) == 1u64
 }
 
+struct StartupOpts {
+    is_login: bool
+    force_interactive: bool
+    load_rc: bool
+    load_profile: bool
+    custom_rc: Option<str>
+}
+
+fn source_if_readable(path: str, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+    if path.len() > 0 && bsh.sys.Native.stat_test(path, 1) != 0 && bsh.sys.Native.stat_test(path, 3) != 0 {
+        let _ = bsh.exec.source_file(path, mut st)
+        return true
+    }
+    false
+}
+
+fn init_interactive_defaults(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    if st.get_var("PS1").is_none() {
+        st.set_var("PS1", "bsh$$ ")
+    }
+    if st.get_var("PS2").is_none() {
+        st.set_var("PS2", "> ")
+    }
+}
+
+fn load_startup_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { bsh.sys.Native } {
+    st.shopt_extra.insert("login_shell", opts.is_login)
+    if st.interactive {
+        init_interactive_defaults(mut st)
+    }
+    if opts.is_login {
+        if opts.load_profile {
+            let _ = source_if_readable("/etc/profile", mut st)
+            if st.should_exit { return }
+            if st.get_var("HOME") is .Some(home) {
+                if !source_if_readable("$home/.bash_profile", mut st) {
+                    if !source_if_readable("$home/.bash_login", mut st) {
+                        let _ = source_if_readable("$home/.profile", mut st)
+                    }
+                }
+            }
+        }
+        return
+    }
+    if st.interactive {
+        if opts.load_rc {
+            if opts.custom_rc is .Some(p) {
+                let _ = source_if_readable(p, mut st)
+            } else {
+                let _ = source_if_readable("/etc/bashrc", mut st)
+                if st.should_exit { return }
+                if st.get_var("HOME") is .Some(home) {
+                    let _ = source_if_readable("$home/.bashrc", mut st)
+                    if st.should_exit { return }
+                    let _ = source_if_readable("$home/.bshrc", mut st)
+                }
+            }
+        }
+        return
+    }
+    if st.get_var("BASH_ENV") is .Some(be) {
+        if be.len() > 0 {
+            let _ = source_if_readable(be, mut st)
+        }
+    }
+}
+
+fn run_logout_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { bsh.sys.Native } {
+    if opts.is_login && opts.load_profile {
+        if st.get_var("HOME") is .Some(home) {
+            let _ = source_if_readable("$home/.bash_logout", mut st)
+        }
+        let _ = source_if_readable("/etc/bash.bash_logout", mut st)
+    }
+}
+
 fn default_histfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     if st.get_var("HISTFILE") is .Some(hf) {
         return hf
@@ -21,15 +97,6 @@ fn default_histfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     if st.get_var("HOME") is .Some(home) {
         let p = home.clone()
         p.push("/.bsh_history")
-        return p
-    }
-    ""
-}
-
-fn default_rcfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
-    if st.get_var("HOME") is .Some(home) {
-        let p = home.clone()
-        p.push("/.bshrc")
         return p
     }
     ""
@@ -148,7 +215,7 @@ fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.
     stage1
 }
 
-fn run_repl(mut st: bsh.state.ShellState, load_rc: bool, custom_rc: Option<str>) -> i32 needs { bsh.sys.Native } {
+fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.sys.Native } {
     st.interactive = true
     bsh.sys.Native.setup_interactive_signals()
     let mypid = bsh.sys.Native.getpid()
@@ -158,14 +225,9 @@ fn run_repl(mut st: bsh.state.ShellState, load_rc: bool, custom_rc: Option<str>)
         let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
     }
 
-    if load_rc {
-        let rc_path = match custom_rc {
-            .Some(p) => p,
-            .None => default_rcfile(st),
-        }
-        if rc_path.len() > 0 && bsh.sys.Native.stat_test(rc_path, 1) != 0 {
-            let _ = bsh.exec.source_file(rc_path, mut st)
-        }
+    load_startup_files(mut st, opts)
+    if st.should_exit {
+        return st.exit_code
     }
 
     let ed = bsh.readline.Editor.new()
@@ -294,8 +356,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
 
         let cmd_str: Option<str> = .None
         let read_stdin = false
-        let load_rc = true
-        let custom_rc: Option<str> = .None
+        let opts = StartupOpts {
+            is_login: false,
+            force_interactive: false,
+            load_rc: true,
+            load_profile: true,
+            custom_rc: .None,
+        }
         let i: u64 = 0
 
         while i < args.len() {
@@ -309,17 +376,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 return 0u8
             }
             if a == "--norc" {
-                load_rc = false
+                opts.load_rc = false
                 i = i + 1
                 continue
             }
-            if a == "--rcfile" && i + 1 < args.len() {
-                i = i + 1
-                custom_rc = .Some(args[i].clone())
+            if a == "--noprofile" {
+                opts.load_profile = false
                 i = i + 1
                 continue
             }
-            if a == "--login" || a == "-l" {
+            if (a == "--rcfile" || a == "--init-file") && i + 1 < args.len() {
+                i = i + 1
+                opts.custom_rc = .Some(args[i].clone())
+                i = i + 1
+                continue
+            }
+            if a == "--login" {
+                opts.is_login = true
                 i = i + 1
                 continue
             }
@@ -341,6 +414,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                     else if c == 'n' { st.noexec = enable }
                     else if c == 'C' { st.noclobber = enable }
                     else if c == 'f' { st.noglob = enable }
+                    else if c == 'l' && enable { opts.is_login = true }
+                    else if c == 'i' && enable { opts.force_interactive = true }
                     else if c == 's' && enable { read_stdin = true }
                     else if c == 'o' && i + 1 < args.len() {
                         i = i + 1
@@ -363,6 +438,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
 
         // Case 1: bsh [flags] -c <command> [arg0 args...]
         if cmd_str is .Some(script) {
+            if opts.force_interactive { st.interactive = true }
             if i < args.len() {
                 st.arg0 = args[i].clone()
                 i = i + 1
@@ -371,22 +447,31 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                     i = i + 1
                 }
             }
-            let code = bsh.exec.eval_str(mut st, script)
+            load_startup_files(mut st, opts)
+            let code = if st.should_exit { st.exit_code } else { bsh.exec.eval_str(mut st, script) }
             let final_code = if st.should_exit { st.exit_code } else { code }
             bsh.exec.run_exit_trap(mut st)
+            run_logout_files(mut st, opts)
             return (final_code & 255).to_u8()
         }
 
         // Case 2: bsh [flags] -s [args...] (stdin script with positional args)
         if read_stdin {
+            if opts.force_interactive { st.interactive = true }
             while i < args.len() {
                 st.positional.push(args[i].clone())
                 i = i + 1
             }
-            let script = bsh.sys.read_all_fd(0)
-            let code = bsh.exec.eval_str(mut st, script)
+            load_startup_files(mut st, opts)
+            let code = if st.should_exit {
+                st.exit_code
+            } else {
+                let script = bsh.sys.read_all_fd(0)
+                bsh.exec.eval_str(mut st, script)
+            }
             let final_code = if st.should_exit { st.exit_code } else { code }
             bsh.exec.run_exit_trap(mut st)
+            run_logout_files(mut st, opts)
             return (final_code & 255).to_u8()
         }
 
@@ -413,24 +498,33 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                     return 1u8
                 },
             }
-            let code = bsh.exec.eval_str(mut st, content)
+            load_startup_files(mut st, opts)
+            let code = if st.should_exit { st.exit_code } else { bsh.exec.eval_str(mut st, content) }
             let final_code = if st.should_exit { st.exit_code } else { code }
             bsh.exec.run_exit_trap(mut st)
+            run_logout_files(mut st, opts)
             return (final_code & 255).to_u8()
         }
 
-        // Case 4: Interactive TTY -> Readline REPL
-        if bsh.sys.Native.isatty(0) != 0 {
-            let code = run_repl(mut st, load_rc, custom_rc)
+        // Case 4: Interactive TTY (or -i) -> Readline REPL
+        if opts.force_interactive || bsh.sys.Native.isatty(0) != 0 {
+            let code = run_repl(mut st, opts)
             bsh.exec.run_exit_trap(mut st)
+            run_logout_files(mut st, opts)
             return (code & 255).to_u8()
         }
 
         // Case 5: Non-interactive stdin
-        let script = bsh.sys.read_all_fd(0)
-        let code = bsh.exec.eval_str(mut st, script)
+        load_startup_files(mut st, opts)
+        let code = if st.should_exit {
+            st.exit_code
+        } else {
+            let script = bsh.sys.read_all_fd(0)
+            bsh.exec.eval_str(mut st, script)
+        }
         let final_code = if st.should_exit { st.exit_code } else { code }
         bsh.exec.run_exit_trap(mut st)
+        run_logout_files(mut st, opts)
         (final_code & 255).to_u8()
     }
 }

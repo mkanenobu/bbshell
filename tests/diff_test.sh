@@ -222,6 +222,58 @@ else
     printf "  FAIL  [cli]  -n noexec skips execution\n"; fail=$((fail + 1))
 fi
 
+# Startup & shutdown files (.bashrc, .bash_profile, .bash_logout, --norc, --noprofile, --rcfile, BASH_ENV)
+rc_tmp="/tmp/bsh_rc_test_$$"
+rm -rf "$rc_tmp" && mkdir -p "$rc_tmp"
+printf 'FROM_RC=bashrc_loaded\n' > "$rc_tmp/.bashrc"
+printf 'FROM_PROF=profile_loaded\n' > "$rc_tmp/.bash_profile"
+printf 'echo logout_ran\n' > "$rc_tmp/.bash_logout"
+printf 'FROM_CUSTOM=custom_rc\n' > "$rc_tmp/custom.rc"
+printf 'FROM_ENV=bash_env_loaded\n' > "$rc_tmp/env.sh"
+
+rc_out=$(HOME="$rc_tmp" "$BSH" -i -c 'echo "$FROM_RC:${PS1:+has_ps1}"' 2>/dev/null)
+if [ "$rc_out" = "bashrc_loaded:has_ps1" ]; then
+    printf "  PASS  [cli]  auto-load ~/.bashrc on interactive -i\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  auto-load ~/.bashrc on interactive -i (got: %s)\n" "$rc_out"; fail=$((fail + 1))
+fi
+
+norc_out=$(HOME="$rc_tmp" "$BSH" --norc -i -c 'echo "${FROM_RC:-none}"' 2>/dev/null)
+if [ "$norc_out" = "none" ]; then
+    printf "  PASS  [cli]  --norc skips ~/.bashrc\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  --norc skips ~/.bashrc (got: %s)\n" "$norc_out"; fail=$((fail + 1))
+fi
+
+cust_out=$(HOME="$rc_tmp" "$BSH" --rcfile "$rc_tmp/custom.rc" -i -c 'echo "${FROM_RC:-none}:$FROM_CUSTOM"' 2>/dev/null)
+if [ "$cust_out" = "none:custom_rc" ]; then
+    printf "  PASS  [cli]  --rcfile overrides ~/.bashrc\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  --rcfile overrides ~/.bashrc (got: %s)\n" "$cust_out"; fail=$((fail + 1))
+fi
+
+login_out=$(HOME="$rc_tmp" "$BSH" -l -c 'shopt -q login_shell && echo "$FROM_PROF:login_on"' 2>/dev/null)
+if [ "$login_out" = "$(printf 'profile_loaded:login_on\nlogout_ran')" ]; then
+    printf "  PASS  [cli]  -l loads ~/.bash_profile and runs ~/.bash_logout\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  -l loads ~/.bash_profile and runs ~/.bash_logout (got: %s)\n" "$login_out"; fail=$((fail + 1))
+fi
+
+noprof_out=$(HOME="$rc_tmp" "$BSH" -l --noprofile -c 'echo "${FROM_PROF:-none}"' 2>/dev/null)
+if [ "$noprof_out" = "none" ]; then
+    printf "  PASS  [cli]  --noprofile skips ~/.bash_profile and ~/.bash_logout\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  --noprofile skips ~/.bash_profile and ~/.bash_logout (got: %s)\n" "$noprof_out"; fail=$((fail + 1))
+fi
+
+benv_out=$(BASH_ENV="$rc_tmp/env.sh" "$BSH" -c 'echo "$FROM_ENV"' 2>/dev/null)
+if [ "$benv_out" = "bash_env_loaded" ]; then
+    printf "  PASS  [cli]  BASH_ENV loaded for non-interactive shell\n"; pass=$((pass + 1))
+else
+    printf "  FAIL  [cli]  BASH_ENV loaded for non-interactive shell (got: %s)\n" "$benv_out"; fail=$((fail + 1))
+fi
+rm -rf "$rc_tmp"
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

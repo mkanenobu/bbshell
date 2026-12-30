@@ -376,6 +376,9 @@ pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
     let shlvl_s = ""
     std.text.push_i64(mut shlvl_s, shlvl)
     st.export_var("SHLVL", .Some(move shlvl_s))
+    if st.get_var("BASH").is_none() {
+        st.set_var("BASH", "bsh")
+    }
     let bvi = IndexedArray.new()
     bvi.elems.insert(0i64, "5")
     bvi.elems.insert(1i64, "2")
