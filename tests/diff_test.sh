@@ -200,6 +200,14 @@ run_bash_case "coproc default COPROC and named coproc" 'coproc { read -r a; echo
 run_bash_case "declare -F checks and lists functions" 'my_fn_a() { :; }; my_fn_b() { :; }; declare -F my_fn_a; declare -F no_such_fn_xyz; echo rc=$?; declare -F | grep -E "my_fn_[ab]$" | sort'
 run_bash_case "compgen -P -S -A function and complete -o" 'my_c_fn() { :; }; compgen -P "pre_" -S "_suf" -W "alpha beta" -- a; compgen -A function my_c_; complete -o default -o nospace -F my_c_fn mycmd; complete -p mycmd | grep -q "my_c_fn" && echo comp_ok; compopt -o nospace 2>/dev/null || true'
 run_bash_case "param expansion inside for (( )) and (( ))" 'arr=(x y z); out=""; for ((i=0; i < ${#arr[@]}; i++)); do out+="${arr[i]}"; done; (( ${#arr[@]} == 3 )) && echo "$out:${#arr[@]}"'
+run_bash_case "IFS non-whitespace delimiter splitting and read" 'IFS=, read -r a b c <<< "1,,3"; echo "read:[$a][$b][$c]"; IFS=:; x="a::b:"; set -- $x; echo "split:$#:$1:$2:$3"'
+run_bash_case "unset -f removes functions and unset -v removes vars" 'f() { echo fn; }; f=var; unset -v f; echo "after_v:${f:-gone}:$(f)"; unset -f f; declare -F f; echo "after_f:$?"'
+run_bash_case "case modification with pattern \${s^^[eo]} and \${s@a}" 's="hello"; echo "${s^^[eo]}:${s^[h]}:${s,,[A-Z]}"; declare -irx N=42; echo "${N@a}"'
+run_bash_case "\$\$ stays constant while BASHPID and BASH_SUBSHELL change" 'p=$$; echo "top:$BASH_SUBSHELL"; ( echo "sub:$BASH_SUBSHELL:$([ "$$" = "$p" ] && echo same):$([ "$BASHPID" != "$p" ] && echo diff)" )'
+run_bash_case "exec {fd}>file automatic FD allocation >= 10" 'f=/tmp/bsh_autofd_$$; exec {myfd}>"$f"; [ "$myfd" -ge 10 ] && echo "ge10"; echo "auto_ok" >&$myfd; exec {myfd}>&-; cat "$f"; rm -f "$f"'
+run_bash_case "select menu loop with REPLY and break" 'printf "2\n" | { select opt in alpha beta gamma; do echo "picked:$opt:$REPLY"; break; done; } 2>/dev/null'
+run_bash_case "caller and BASH_LINENO inside nested functions" $'inner() { read -r ln fn _ <<< "$(caller 0)"; echo "c0:$ln:$fn"; caller 1 >/dev/null; echo "c1rc:$?:bl:${#BASH_LINENO[@]}"; }\nouter() { inner; }\nouter'
+run_bash_case "ulimit -n queries open file limit" 'n=$(ulimit -n); [ -n "$n" ] && echo "ulimit_ok"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

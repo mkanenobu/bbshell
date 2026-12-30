@@ -10,6 +10,7 @@ pub struct LexError {
 pub enum Token {
     Word(bsh.ast.Word),
     IoNumber(i32),
+    FdVar(str), // {varname}>file automatic FD allocation
     Pipe,       // |
     PipeAmp,    // |&
     AndIf,      // &&
@@ -404,15 +405,16 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
         let upper = c == '^'
         let all = l.peek_at(1) == c
         l.pos = l.pos + (if all { 2u64 } else { 1u64 })
-        // Skip optional pattern until '}'
-        while !l.at_end() && l.peek() != '}' {
-            l.pos = l.pos + 1
-        }
         if l.at_end() {
             fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
         }
-        l.pos = l.pos + 1
-        return .Param { name, subscript, op: .CaseMod { upper, all } }
+        let pat_opt: Option<bsh.ast.Word> = if l.peek() == '}' {
+            l.pos = l.pos + 1
+            .None
+        } else {
+            .Some(l.read_word_until_brace()?)
+        }
+        return .Param { name, subscript, op: .CaseMod { upper, all, pat: pat_opt } }
     }
     if c == '@' && l.peek_at(1) != 0u8 && l.peek_at(2) == '}' {
         let kind = l.peek_at(1)
@@ -830,6 +832,28 @@ fn Lexer.read_word(mut l: Lexer) -> Token fails { LexError } {
             let parsed = std.num.parse_i64(num_str) ?? -1i64
             if parsed >= 0 && parsed <= 1024 {
                 return .IoNumber(parsed.to_i32())
+            }
+        }
+    }
+
+    // Bash automatic FD variable: `{varname}` immediately followed by '<' or '>'
+    if !has_quote_or_esc && parts.len() == 0 && lit.len() >= 3 {
+        let next = l.peek()
+        if next == '<' || next == '>' {
+            let raw = l.src[word_start..l.pos]
+            if raw.byte(0) == '{' && raw.byte(raw.len() - 1) == '}' {
+                let vn = raw[1..raw.len() - 1]
+                if vn.len() > 0 && is_name_start(vn.byte(0)) {
+                    let ok = true
+                    let vi: u64 = 1
+                    while vi < vn.len() {
+                        if !is_name_cont(vn.byte(vi)) { ok = false; break }
+                        vi = vi + 1
+                    }
+                    if ok {
+                        return .FdVar(vn.clone())
+                    }
+                }
             }
         }
     }

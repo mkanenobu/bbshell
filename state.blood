@@ -62,6 +62,8 @@ pub struct ShellState {
     scope_stack: Vec<Map<str, Option<VarCell>>>
     funcs: Map<str, bsh.ast.Cmd>
     func_stack: Vec<str>
+    call_lines: Vec<u64>
+    call_files: Vec<str>
     source_stack: Vec<str>
     traps: Map<str, str>
     aliases: Map<str, str>
@@ -76,6 +78,8 @@ pub struct ShellState {
     proc_subst_pids: Vec<i32>
     interactive: bool
     shell_pgid: i32
+    root_pid: i32
+    subshell_level: u64
     positional: Vec<str>
     arg0: str
     last_status: i32
@@ -168,6 +172,8 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         scope_stack: Vec.new<Map<str, Option<VarCell>>>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
         func_stack: Vec.new<str>(),
+        call_lines: Vec.new<u64>(),
+        call_files: Vec.new<str>(),
         source_stack: Vec.new<str>(),
         traps: Map.new<str, str>(),
         aliases: Map.new<str, str>(),
@@ -182,6 +188,8 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         proc_subst_pids: Vec.new<i32>(),
         interactive: false,
         shell_pgid: 0,
+        root_pid: 0,
+        subshell_level: 0,
         positional: Vec.new<str>(),
         arg0: arg0.clone(),
         last_status: 0,
@@ -265,6 +273,43 @@ pub fn ShellState.sync_funcname(mut st: ShellState) needs { bsh.sys.Native } {
     }
     arr.max_key = idx - 1
     st.vars.insert("FUNCNAME", VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+}
+
+pub fn ShellState.sync_bash_lineno(mut st: ShellState) {
+    let n = st.call_lines.len()
+    if n == 0 {
+        let _ = st.vars.remove("BASH_LINENO")
+        return
+    }
+    let arr = IndexedArray.new()
+    let idx: i64 = 0
+    let i = n
+    while i > 0 {
+        i = i - 1
+        let s = ""
+        std.text.push_u64(mut s, st.call_lines[i])
+        arr.elems.insert(idx, move s)
+        idx = idx + 1
+    }
+    arr.max_key = idx - 1
+    st.vars.insert("BASH_LINENO", VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+}
+
+pub fn ShellState.var_attrs_string(st: ShellState, name: str) -> str {
+    let .Some(c) = st.vars.get_view(name) else { return "" }
+    let out = ""
+    match c.val {
+        .Indexed(_) => out.push("a"),
+        .Assoc(_) => out.push("A"),
+        .Nameref(_) => out.push("n"),
+        .Scalar(_) => {},
+    }
+    if c.integer { out.push("i") }
+    if c.lower { out.push("l") }
+    if c.upper { out.push("u") }
+    if c.readonly { out.push("r") }
+    if c.exported { out.push("x") }
+    out
 }
 
 pub fn ShellState.sync_bash_source(mut st: ShellState) {
@@ -372,6 +417,7 @@ pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bsh.sys.Nati
 
 pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
     st.start_sec = bsh.sys.Native.time_sec()
+    st.root_pid = bsh.sys.Native.getpid()
     let cwd = bsh.sys.getcwd_str()
     if cwd.len() > 0 {
         st.export_var("PWD", .Some(move cwd))
@@ -515,6 +561,16 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
     let resolved = st.resolve_nameref(name)
     if resolved == "BASH_VERSION" {
         return .Some("5.2.0(1)-bsh")
+    }
+    if resolved == "BASHPID" {
+        let s = ""
+        std.text.push_i64(mut s, bsh.sys.Native.getpid().to_i64())
+        return .Some(move s)
+    }
+    if resolved == "BASH_SUBSHELL" {
+        let s = ""
+        std.text.push_u64(mut s, st.subshell_level)
+        return .Some(move s)
     }
     if resolved == "LINENO" {
         let s = ""
@@ -1011,8 +1067,9 @@ pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bs
         return .Some(move s)
     }
     if name == "$$" {
+        let pid = if st.root_pid > 0 { st.root_pid } else { bsh.sys.Native.getpid() }
         let s = ""
-        std.text.push_i64(mut s, bsh.sys.Native.getpid().to_i64())
+        std.text.push_i64(mut s, pid.to_i64())
         return .Some(move s)
     }
     if name == "!" {

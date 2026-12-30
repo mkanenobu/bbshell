@@ -72,7 +72,7 @@ fn is_valid_func_name(s: str) -> bool {
     if s.len() == 0 { return false }
     if s == "if" || s == "then" || s == "else" || s == "elif" || s == "fi"
         || s == "do" || s == "done" || s == "case" || s == "esac"
-        || s == "while" || s == "until" || s == "for" || s == "in"
+        || s == "while" || s == "until" || s == "for" || s == "select" || s == "in"
         || s == "{" || s == "}" || s == "!" || s == "[[" || s == "]]" || s == "function" {
         return false
     }
@@ -238,11 +238,21 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
     if p.pos >= p.tokens.len() {
         return .None
     }
-    let fd: Option<i32> = match p.tokens[p.pos] {
+    let fd: Option<i32> = .None
+    let fd_var: Option<str> = .None
+    match p.tokens[p.pos] {
         .IoNumber(n) => {
             if p.pos + 1 < p.tokens.len() && is_redir_op(p.tokens[p.pos + 1]) {
                 p.pos = p.pos + 1
-                .Some(n)
+                fd = .Some(n)
+            } else {
+                return .None
+            }
+        },
+        .FdVar(vn) => {
+            if p.pos + 1 < p.tokens.len() && is_redir_op(p.tokens[p.pos + 1]) {
+                fd_var = .Some(vn.clone())
+                p.pos = p.pos + 1
             } else {
                 return .None
             }
@@ -251,7 +261,6 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
             if !is_redir_op(p.tokens[p.pos]) {
                 return .None
             }
-            .None
         },
     }
     if p.tokens[p.pos] is .HereDoc { body, expand } {
@@ -260,6 +269,7 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
         p.pos = p.pos + 1
         return .Some(bsh.ast.Redir {
             fd,
+            fd_var,
             kind: .HereDoc,
             target: bsh.ast.Word.literal(""),
             heredoc_body: b,
@@ -281,7 +291,7 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
         },
         _ => fail ParseError { msg: "expected word after redirection operator" },
     }
-    .Some(bsh.ast.Redir { fd, kind, target })
+    .Some(bsh.ast.Redir { fd, fd_var, kind, target })
 }
 
 fn Parser.parse_trailing_redirs(mut p: Parser) -> Vec<bsh.ast.Redir> fails { ParseError } {
@@ -500,6 +510,9 @@ fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     if p.peek_is_kw("for") {
         return p.parse_for()?
     }
+    if p.peek_is_kw("select") {
+        return p.parse_select()?
+    }
     if p.peek_is_kw("case") {
         return p.parse_case()?
     }
@@ -597,6 +610,46 @@ fn split_for_arith_header(expr: str) -> Option<(str, str, str)> {
         return .None
     }
     .Some((parts[0].clone(), parts[1].clone(), parts[2].clone()))
+}
+
+fn Parser.parse_select(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.expect_kw("select")?
+    let .Some(var_name) = p.peek_word_text() else {
+        fail ParseError { msg: "expected variable name after 'select'" }
+    }
+    if !is_valid_var_name(var_name) {
+        fail ParseError { msg: "invalid variable name '$var_name' in select loop" }
+    }
+    p.pos = p.pos + 1
+    p.skip_newlines()
+    let words: Option<Vec<bsh.ast.Word>> = if p.peek_is_kw("in") {
+        p.pos = p.pos + 1
+        let ws = Vec.new<bsh.ast.Word>()
+        while p.pos < p.tokens.len() {
+            match p.tokens[p.pos] {
+                .Word(w) => {
+                    ws.push(w.clone())
+                    p.pos = p.pos + 1
+                },
+                _ => break,
+            }
+        }
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .Semi | .Newline) {
+            p.pos = p.pos + 1
+        }
+        .Some(move ws)
+    } else {
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .Semi | .Newline) {
+            p.pos = p.pos + 1
+        }
+        .None
+    }
+    p.skip_newlines()
+    p.expect_kw("do")?
+    let body = p.parse_compound_list()?
+    p.expect_kw("done")?
+    let redirs = p.parse_trailing_redirs()?
+    .Select { var_name, words, body: Box.new(move body), redirs }
 }
 
 fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {

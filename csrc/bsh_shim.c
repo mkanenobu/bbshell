@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -427,6 +428,48 @@ int32_t bsh_dup(int32_t oldfd) {
 
 int32_t bsh_dup2(int32_t oldfd, int32_t newfd) {
     return (int32_t)dup2(oldfd, newfd);
+}
+
+int32_t bsh_dup_ge(int32_t oldfd, int32_t minfd) {
+    return (int32_t)fcntl(oldfd, F_DUPFD, minfd);
+}
+
+static int map_rlimit_kind(int32_t kind) {
+    switch (kind) {
+        case 0: return RLIMIT_NOFILE;
+        case 1: return RLIMIT_STACK;
+        case 2: return RLIMIT_CORE;
+        case 3: return RLIMIT_FSIZE;
+        case 4: return RLIMIT_NPROC;
+        case 5: return RLIMIT_CPU;
+#ifdef RLIMIT_AS
+        case 6: return RLIMIT_AS;
+#endif
+        default: return -1;
+    }
+}
+
+/* Returns limit value, -1 for unlimited (RLIM_INFINITY), -2 on error. */
+int64_t bsh_getrlimit_val(int32_t kind, int32_t hard) {
+    int res = map_rlimit_kind(kind);
+    if (res < 0) return -2;
+    struct rlimit rl;
+    if (getrlimit(res, &rl) != 0) return -2;
+    rlim_t v = hard ? rl.rlim_max : rl.rlim_cur;
+    if (v == RLIM_INFINITY) return -1;
+    return (int64_t)v;
+}
+
+/* val == -1 means RLIM_INFINITY. */
+int32_t bsh_setrlimit_val(int32_t kind, int64_t val, int32_t set_soft, int32_t set_hard) {
+    int res = map_rlimit_kind(kind);
+    if (res < 0) return -1;
+    struct rlimit rl;
+    if (getrlimit(res, &rl) != 0) return -1;
+    rlim_t nv = (val < 0) ? RLIM_INFINITY : (rlim_t)val;
+    if (set_soft) rl.rlim_cur = nv;
+    if (set_hard) rl.rlim_max = nv;
+    return setrlimit(res, &rl) == 0 ? 0 : -1;
 }
 
 int32_t bsh_close(int32_t fd) {

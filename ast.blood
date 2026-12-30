@@ -20,8 +20,8 @@ pub enum ParamOp {
     TrimSuffixLong(Word),
     Slice { offset: str, length: Option<str> },
     Replace { pat: Word, rep: Word, all: bool },
-    CaseMod { upper: bool, all: bool },
-    Transform(u8), // ${var@Q}, ${var@U}, ${var@L}, ${var@u}
+    CaseMod { upper: bool, all: bool, pat: Option<Word> },
+    Transform(u8), // ${var@Q}, ${var@U}, ${var@L}, ${var@u}, ${var@a}, ${var@A}, ${var@P}
     BadSubst(str),
 }
 
@@ -91,6 +91,7 @@ pub enum RedirKind {
 
 pub struct Redir {
     fd: Option<i32>
+    fd_var: Option<str> = .None
     kind: RedirKind
     target: Word
     heredoc_body: str = ""
@@ -189,6 +190,12 @@ pub enum Cmd {
         redirs: Vec<Redir>,
     },
     For {
+        var_name: str,
+        words: Option<Vec<Word>>,
+        body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    Select {
         var_name: str,
         words: Option<Vec<Word>>,
         body: Box<Cmd>,

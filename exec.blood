@@ -47,65 +47,87 @@ fn default_redir_fd(kind: bsh.ast.RedirKind) -> i32 {
     }
 }
 
+fn bind_redir_fd(opened: i32, r: bsh.ast.Redir, fd: i32, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+    if r.fd_var is .Some(vname) {
+        let alloc = bsh.sys.Native.dup_ge(opened, 10)
+        let _ = bsh.sys.Native.close(opened)
+        if alloc < 0 {
+            bsh.sys.write_stderr("bsh: $vname: cannot allocate file descriptor\n")
+            return false
+        }
+        let s = ""
+        std.text.push_i64(mut s, alloc.to_i64())
+        st.set_var(vname, s)
+        return true
+    }
+    if opened != fd {
+        let _ = bsh.sys.Native.dup2(opened, fd)
+        let _ = bsh.sys.Native.close(opened)
+    }
+    true
+}
+
 fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut guard: RedirGuard, do_save: bool) -> bool needs { bsh.sys.Native } {
     for r in redirs {
         let fd = r.fd ?? default_redir_fd(r.kind)
         let target = expand_word_single(r.target, mut st)
-        if do_save {
+        if do_save && r.fd_var.is_none() {
             guard.save_fd(fd)
         }
         match r.kind {
             .Read => {
                 let opened = bsh.sys.Native.open_redir(target, 0)
                 if opened < 0 { return false }
-                if opened != fd {
-                    let _ = bsh.sys.Native.dup2(opened, fd)
-                    let _ = bsh.sys.Native.close(opened)
-                }
+                if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .Write => {
                 let mode = if st.noclobber { 4 } else { 1 }
                 let opened = bsh.sys.Native.open_redir(target, mode)
                 if opened < 0 { return false }
-                if opened != fd {
-                    let _ = bsh.sys.Native.dup2(opened, fd)
-                    let _ = bsh.sys.Native.close(opened)
-                }
+                if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .Clobber => {
                 let opened = bsh.sys.Native.open_redir(target, 1)
                 if opened < 0 { return false }
-                if opened != fd {
-                    let _ = bsh.sys.Native.dup2(opened, fd)
-                    let _ = bsh.sys.Native.close(opened)
-                }
+                if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .Append => {
                 let opened = bsh.sys.Native.open_redir(target, 2)
                 if opened < 0 { return false }
-                if opened != fd {
-                    let _ = bsh.sys.Native.dup2(opened, fd)
-                    let _ = bsh.sys.Native.close(opened)
-                }
+                if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .ReadWrite => {
                 let opened = bsh.sys.Native.open_redir(target, 3)
                 if opened < 0 { return false }
-                if opened != fd {
-                    let _ = bsh.sys.Native.dup2(opened, fd)
-                    let _ = bsh.sys.Native.close(opened)
-                }
+                if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .DupOut | .DupIn => {
                 if target == "-" {
-                    let _ = bsh.sys.Native.close(fd)
+                    if r.fd_var is .Some(vname) {
+                        let cur_v = st.get_var(vname) ?? ""
+                        let cur_fd = std.num.parse_i64(cur_v.trim()) ?? -1i64
+                        if cur_fd >= 0 {
+                            let _ = bsh.sys.Native.close(cur_fd.to_i32())
+                        }
+                    } else {
+                        let _ = bsh.sys.Native.close(fd)
+                    }
                 } else {
                     let src_fd = std.num.parse_i64(target) ?? -1i64
                     if src_fd < 0 {
                         bsh.sys.write_stderr("bsh: $target: ambiguous redirect\n")
                         return false
                     }
-                    if bsh.sys.Native.dup2(src_fd.to_i32(), fd) < 0 {
+                    if r.fd_var is .Some(vname) {
+                        let alloc = bsh.sys.Native.dup_ge(src_fd.to_i32(), 10)
+                        if alloc < 0 {
+                            bsh.sys.write_stderr("bsh: $src_fd: bad file descriptor\n")
+                            return false
+                        }
+                        let s = ""
+                        std.text.push_i64(mut s, alloc.to_i64())
+                        st.set_var(vname, s)
+                    } else if bsh.sys.Native.dup2(src_fd.to_i32(), fd) < 0 {
                         bsh.sys.write_stderr("bsh: $src_fd: bad file descriptor\n")
                         return false
                     }
@@ -121,10 +143,7 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
                 if bsh.sys.Native.pipe(mut fds) != 0 { return false }
                 let _ = bsh.sys.Native.write_fd(fds[1], payload)
                 let _ = bsh.sys.Native.close(fds[1])
-                if fds[0] != fd {
-                    let _ = bsh.sys.Native.dup2(fds[0], fd)
-                    let _ = bsh.sys.Native.close(fds[0])
-                }
+                if !bind_redir_fd(fds[0], r, fd, mut st) { return false }
             },
             .HereString => {
                 let fds: [i32; 2] = [0, 0]
@@ -133,10 +152,7 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
                 payload.push("\n")
                 let _ = bsh.sys.Native.write_fd(fds[1], payload)
                 let _ = bsh.sys.Native.close(fds[1])
-                if fds[0] != fd {
-                    let _ = bsh.sys.Native.dup2(fds[0], fd)
-                    let _ = bsh.sys.Native.close(fds[0])
-                }
+                if !bind_redir_fd(fds[0], r, fd, mut st) { return false }
             },
             .WriteBoth => {
                 if do_save { guard.save_fd(2) }
@@ -298,15 +314,27 @@ fn slice_vec(items: Vec<str>, off: i64, len_opt: Option<i64>) -> Vec<str> {
     out
 }
 
-priv fn apply_case_mod(s: str, upper: bool, all: bool) -> str {
+priv fn apply_case_mod(s: str, upper: bool, all: bool, pat: Option<str>, extglob: bool) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
+    let mopts = bsh.pattern.MatchOpts { nocase: false, extglob }
     while i < s.len() {
         let c = s.byte(i)
         let mod_here = all || i == 0
-        if mod_here && upper && c >= 'a' && c <= 'z' {
+        let pat_ok = if mod_here {
+            match pat {
+                .Some(p) if p.len() > 0 => {
+                    let ch_s = s[i..i + 1]
+                    bsh.pattern.match_pattern_with(p, ch_s, mopts)
+                },
+                _ => true,
+            }
+        } else {
+            false
+        }
+        if mod_here && pat_ok && upper && c >= 'a' && c <= 'z' {
             out.push_byte(c - 32u8)
-        } else if mod_here && !upper && c >= 'A' && c <= 'Z' {
+        } else if mod_here && pat_ok && !upper && c >= 'A' && c <= 'Z' {
             out.push_byte(c + 32u8)
         } else {
             out.push_byte(c)
@@ -547,20 +575,34 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
             let r = expand_word_single(rep, mut st)
             bsh.pattern.replace_pattern(v, p, r, bsh.pattern.ReplaceOpts { all, extglob: st.opt_extglob })
         },
-        .CaseMod { upper, all } => {
+        .CaseMod { upper, all, pat } => {
             let v = val_opt ?? ""
-            apply_case_mod(v, upper, all)
+            let pat_s: Option<str> = match pat {
+                .Some(pw) => .Some(expand_word_pattern(pw, mut st)),
+                .None => .None,
+            }
+            apply_case_mod(v, upper, all, pat_s, st.opt_extglob)
         },
         .Transform(kind) => {
             let v = val_opt ?? ""
             if kind == 'Q' {
                 shell_quote_value(v)
             } else if kind == 'U' {
-                apply_case_mod(v, true, true)
+                apply_case_mod(v, true, true, .None, false)
             } else if kind == 'u' {
-                apply_case_mod(v, true, false)
+                apply_case_mod(v, true, false, .None, false)
             } else if kind == 'L' {
-                apply_case_mod(v, false, true)
+                apply_case_mod(v, false, true, .None, false)
+            } else if kind == 'a' {
+                st.var_attrs_string(name)
+            } else if kind == 'A' {
+                let attrs = st.var_attrs_string(name)
+                let q = shell_quote_value(v)
+                if attrs.len() > 0 {
+                    "declare -$attrs $name=$q"
+                } else {
+                    "$name=$q"
+                }
             } else {
                 v
             }
@@ -652,6 +694,7 @@ fn spawn_proc_subst(is_out: bool, body: str, mut st: bsh.state.ShellState) -> st
     if pid == 0 {
         bsh.sys.Native.reset_child_signals()
         st.interactive = false
+        st.subshell_level = st.subshell_level + 1
         st.traps.clear()
         if !is_out {
             // <(cmd): child writes stdout to fds[1]
@@ -768,23 +811,39 @@ fn is_ifs_char(b: u8, ifs: str) -> bool {
     false
 }
 
+fn is_ifs_ws(b: u8, ifs: str) -> bool {
+    (b == ' ' || b == '\t' || b == '\n') && is_ifs_char(b, ifs)
+}
+
+fn is_ifs_nonws(b: u8, ifs: str) -> bool {
+    is_ifs_char(b, ifs) && !(b == ' ' || b == '\t' || b == '\n')
+}
+
 fn split_ifs(s: str, ifs: str) -> Vec<str> {
     let out = Vec.new<str>()
     if ifs.len() == 0 {
         if s.len() > 0 { out.push(s.clone()) }
         return out
     }
+    let n = s.len()
     let i: u64 = 0
-    while i < s.len() {
-        while i < s.len() && is_ifs_char(s.byte(i), ifs) {
-            i = i + 1
-        }
+    while i < n && is_ifs_ws(s.byte(i), ifs) {
+        i = i + 1
+    }
+    while i < n {
         let start = i
-        while i < s.len() && !is_ifs_char(s.byte(i), ifs) {
+        while i < n && !is_ifs_char(s.byte(i), ifs) {
             i = i + 1
         }
-        if i > start {
-            out.push(s[start..i].clone())
+        out.push(s[start..i].clone())
+        while i < n && is_ifs_ws(s.byte(i), ifs) {
+            i = i + 1
+        }
+        if i < n && is_ifs_nonws(s.byte(i), ifs) {
+            i = i + 1
+            while i < n && is_ifs_ws(s.byte(i), ifs) {
+                i = i + 1
+            }
         }
     }
     out
@@ -1251,15 +1310,38 @@ fn builtin_export(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
 fn builtin_unset(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     let rc: i32 = 0
     let unset_nameref = false
+    let mode_func = false
+    let mode_var = false
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
-        if a == "-v" || a == "-f" {
+        if a == "--" {
+            i = i + 1
+            break
+        }
+        if a == "-v" {
+            mode_var = true
+            mode_func = false
+            i = i + 1
+            continue
+        }
+        if a == "-f" {
+            mode_func = true
+            mode_var = false
             i = i + 1
             continue
         }
         if a == "-n" {
             unset_nameref = true
+            i = i + 1
+            continue
+        }
+        break
+    }
+    while i < args.len() {
+        let a = args[i]
+        if mode_func {
+            let _ = st.funcs.remove(a)
             i = i + 1
             continue
         }
@@ -1276,9 +1358,11 @@ fn builtin_unset(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
                 let key = expand_assoc_key(sub, mut st)
                 if !st.unset_elem(name, key, .None) { rc = 1 }
             } else {
-                let idx = bsh.arith.eval(sub, mut st) ?? 0i64
+                let idx = eval_arith_expanded(sub, mut st) ?? 0i64
                 if !st.unset_elem(name, sub, .Some(idx)) { rc = 1 }
             }
+        } else if !mode_var && !st.var_is_set(a) && st.funcs.contains(a) {
+            let _ = st.funcs.remove(a)
         } else {
             if !st.unset_var_checked(a) { rc = 1 }
         }
@@ -1749,7 +1833,7 @@ fn is_builtin_name(name: str) -> bool {
         || name == "compgen" || name == "complete" || name == "compopt" || name == "getopts"
         || name == "exec" || name == "bind" || name == "pushd"
         || name == "popd" || name == "dirs" || name == "kill"
-        || name == "umask" || name == "hash"
+        || name == "umask" || name == "hash" || name == "caller" || name == "ulimit"
         || name == "pwd" || name == "cd" || name == "export"
         || name == "unset" || name == "set" || name == "shift"
         || name == "test" || name == "[" || name == "exit"
@@ -1758,7 +1842,7 @@ fn is_builtin_name(name: str) -> bool {
 
 fn is_shell_keyword(name: str) -> bool {
     name == "if" || name == "then" || name == "else" || name == "elif" || name == "fi"
-        || name == "for" || name == "while" || name == "until" || name == "do" || name == "done"
+        || name == "for" || name == "select" || name == "while" || name == "until" || name == "do" || name == "done"
         || name == "case" || name == "esac" || name == "in" || name == "{" || name == "}"
         || name == "[[" || name == "]]" || name == "!"
 }
@@ -3284,26 +3368,25 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     }
     let nvars = var_names.len()
     if nvars == 1 {
-        // Trim leading/trailing IFS whitespace only if IFS is non-empty
         let start: u64 = 0
         let end = text.len()
-        while start < end && is_ifs_char(text.byte(start), ifs) {
+        while start < end && is_ifs_ws(text.byte(start), ifs) {
             start = start + 1
         }
-        while end > start && is_ifs_char(text.byte(end - 1), ifs) {
+        while end > start && is_ifs_ws(text.byte(end - 1), ifs) {
             end = end - 1
         }
         st.set_var(var_names[0], text[start..end].clone())
     } else {
         let pos: u64 = 0
+        while pos < text.len() && is_ifs_ws(text.byte(pos), ifs) {
+            pos = pos + 1
+        }
         let v_idx: u64 = 0
         while v_idx < nvars {
-            while pos < text.len() && is_ifs_char(text.byte(pos), ifs) {
-                pos = pos + 1
-            }
             if v_idx + 1 == nvars {
                 let end = text.len()
-                while end > pos && is_ifs_char(text.byte(end - 1), ifs) {
+                while end > pos && is_ifs_ws(text.byte(end - 1), ifs) {
                     end = end - 1
                 }
                 st.set_var(var_names[v_idx], text[pos..end].clone())
@@ -3313,6 +3396,15 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
                     pos = pos + 1
                 }
                 st.set_var(var_names[v_idx], text[start..pos].clone())
+                while pos < text.len() && is_ifs_ws(text.byte(pos), ifs) {
+                    pos = pos + 1
+                }
+                if pos < text.len() && is_ifs_nonws(text.byte(pos), ifs) {
+                    pos = pos + 1
+                    while pos < text.len() && is_ifs_ws(text.byte(pos), ifs) {
+                        pos = pos + 1
+                    }
+                }
             }
             v_idx = v_idx + 1
         }
@@ -3887,6 +3979,135 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     rc
 }
 
+fn builtin_caller(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let frame: u64 = if args.len() > 1 {
+        let parsed: Option<u64> = try {
+            .Some(std.num.parse_u64(args[1].trim())?)
+        } catch {
+            std.Overflow { .. } | std.Malformed { .. } => .None,
+        }
+        let .Some(f) = parsed else { return 1 }
+        f
+    } else {
+        0u64
+    }
+    let depth = st.call_lines.len()
+    if frame >= depth {
+        return 1
+    }
+    let idx = depth - 1 - frame
+    // In bash, caller N reports the caller of FUNCNAME[N], i.e. FUNCNAME[N+1] (or "main" for top-level script).
+    if args.len() > 1 && idx == 0 && st.source_stack.len() == 0 {
+        return 1
+    }
+    let line = st.call_lines[idx]
+    let file = if idx < st.call_files.len() { st.call_files[idx].clone() } else { "NULL" }
+    let line_s = ""
+    std.text.push_u64(mut line_s, line)
+    if args.len() > 1 {
+        let func = if idx > 0 && idx - 1 < st.func_stack.len() {
+            st.func_stack[idx - 1].clone()
+        } else {
+            "main"
+        }
+        bsh.sys.write_stdout("$line_s $func $file\n")
+    } else {
+        bsh.sys.write_stdout("$line_s $file\n")
+    }
+    0
+}
+
+fn rlimit_scale(kind: i32) -> i64 {
+    if kind == 1 || kind == 6 { return 1024i64 } // KB for stack & virtual mem
+    if kind == 2 || kind == 3 { return 512i64 }  // 512-byte blocks for core & fsize
+    1i64
+}
+
+fn format_rlimit_val(val: i64, scale: i64) -> str {
+    if val < 0 {
+        return "unlimited"
+    }
+    let s = ""
+    std.text.push_i64(mut s, val / scale)
+    s
+}
+
+fn builtin_ulimit(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
+    let soft = false
+    let hard = false
+    let show_all = false
+    let kind: i32 = 3 // default: -f (file size)
+    let i: u64 = 1
+    while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
+        let fl = args[i]
+        if fl == "--" { i = i + 1; break }
+        let k: u64 = 1
+        while k < fl.len() {
+            let c = fl.byte(k)
+            if c == 'S' { soft = true }
+            else if c == 'H' { hard = true }
+            else if c == 'a' { show_all = true }
+            else if c == 'n' { kind = 0 }
+            else if c == 's' { kind = 1 }
+            else if c == 'c' { kind = 2 }
+            else if c == 'f' { kind = 3 }
+            else if c == 'u' { kind = 4 }
+            else if c == 't' { kind = 5 }
+            else if c == 'v' { kind = 6 }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    let query_hard = if hard && !soft { 1 } else { 0 }
+    if show_all {
+        let labels = Vec.new<(i32, str)>()
+        labels.push((2, "core file size          (blocks, -c) "))
+        labels.push((3, "file size               (blocks, -f) "))
+        labels.push((0, "open files                      (-n) "))
+        labels.push((1, "stack size              (kbytes, -s) "))
+        labels.push((5, "cpu time               (seconds, -t) "))
+        labels.push((4, "max user processes              (-u) "))
+        labels.push((6, "virtual memory          (kbytes, -v) "))
+        for entry in labels {
+            let v = bsh.sys.Native.getrlimit_val(entry.0, query_hard)
+            if v != -2 {
+                let fs = format_rlimit_val(v, rlimit_scale(entry.0))
+                bsh.sys.write_stdout("${entry.1}$fs\n")
+            }
+        }
+        return 0
+    }
+    if i >= args.len() {
+        let v = bsh.sys.Native.getrlimit_val(kind, query_hard)
+        if v == -2 { return 1 }
+        let fs = format_rlimit_val(v, rlimit_scale(kind))
+        bsh.sys.write_stdout("$fs\n")
+        return 0
+    }
+    let val_arg = args[i]
+    let target_val: i64 = if val_arg == "unlimited" {
+        -1i64
+    } else {
+        let parsed: Option<i64> = try {
+            .Some(std.num.parse_i64(val_arg.trim())?)
+        } catch {
+            std.Overflow { .. } | std.Malformed { .. } => .None,
+        }
+        let .Some(n) = parsed else {
+            bsh.sys.write_stderr("bsh: ulimit: $val_arg: invalid number\n")
+            return 1
+        }
+        n * rlimit_scale(kind)
+    }
+    let do_soft = if soft || !hard { 1 } else { 0 }
+    let do_hard = if hard || !soft { 1 } else { 0 }
+    if bsh.sys.Native.setrlimit_val(kind, target_val, do_soft, do_hard) != 0 {
+        bsh.sys.write_stderr("bsh: ulimit: cannot modify limit\n")
+        return 1
+    }
+    0
+}
+
 fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
     let name = args[0]
     if name == ":" || name == "true" { return .Some(0) }
@@ -3919,6 +4140,8 @@ fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.st
     if name == "kill" { return .Some(builtin_kill(args, st)) }
     if name == "umask" { return .Some(builtin_umask(args)) }
     if name == "hash" { return .Some(builtin_hash(args, st)) }
+    if name == "caller" { return .Some(builtin_caller(args, st)) }
+    if name == "ulimit" { return .Some(builtin_ulimit(args)) }
     if name == "declare" || name == "typeset" || name == "local" || name == "readonly" {
         return .Some(builtin_declare(args, decl_assigns, mut st))
     }
@@ -4094,7 +4317,15 @@ fn exec_simple_inner(
         }
         st.push_scope()
         st.func_stack.push(args[0].clone())
+        st.call_lines.push(st.lineno)
+        let cur_file = if st.source_stack.len() > 0 {
+            st.source_stack[st.source_stack.len() - 1].clone()
+        } else {
+            st.arg0.clone()
+        }
+        st.call_files.push(move cur_file)
         st.sync_funcname()
+        st.sync_bash_lineno()
         let saved_pos = std.mem.take(mut st.positional)
         let new_pos = Vec.new<str>()
         let i: u64 = 1
@@ -4110,7 +4341,14 @@ fn exec_simple_inner(
         if st.func_stack.len() > 0 {
             st.func_stack.truncate(st.func_stack.len() - 1)
         }
+        if st.call_lines.len() > 0 {
+            st.call_lines.truncate(st.call_lines.len() - 1)
+        }
+        if st.call_files.len() > 0 {
+            st.call_files.truncate(st.call_files.len() - 1)
+        }
         st.sync_funcname()
+        st.sync_bash_lineno()
         st.pop_scope()
         guard.restore()
         return code
@@ -4238,6 +4476,7 @@ fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, merge_stderr: Vec<bool>,
         }
         if pid == 0 {
             bsh.sys.Native.reset_child_signals()
+            st.subshell_level = st.subshell_level + 1
             if prev_read >= 0 {
                 let _ = bsh.sys.Native.dup2(prev_read, 0)
                 let _ = bsh.sys.Native.close(prev_read)
@@ -4553,6 +4792,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 1
             } else if pid == 0 {
                 bsh.sys.Native.reset_child_signals()
+                st.subshell_level = st.subshell_level + 1
                 st.traps.clear()
                 let dummy = RedirGuard.new()
                 if !apply_redirs(redirs, mut st, mut dummy, false) {
@@ -4646,6 +4886,84 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 st.loop_depth = st.loop_depth - 1
                 guard.restore()
                 res
+            }
+        },
+        .Select { var_name, words, body, redirs } => {
+            let guard = RedirGuard.new()
+            if !apply_redirs(redirs, mut st, mut guard, true) {
+                guard.restore()
+                1
+            } else {
+                let items = match words {
+                    .Some(ws) => expand_words(ws, mut st),
+                    .None => st.positional.clone(),
+                }
+                if items.len() == 0 {
+                    guard.restore()
+                    0
+                } else {
+                    st.loop_depth = st.loop_depth + 1
+                    let res: i32 = 0
+                    let print_menu = true
+                    loop {
+                        if print_menu {
+                            let mi: u64 = 0
+                            while mi < items.len() {
+                                let num_s = ""
+                                std.text.push_u64(mut num_s, mi + 1)
+                                bsh.sys.write_stderr("$num_s) ${items[mi]}\n")
+                                mi = mi + 1
+                            }
+                            print_menu = false
+                        }
+                        let ps3 = st.get_var("PS3") ?? "#? "
+                        bsh.sys.write_stderr(ps3)
+                        let line = std.bytes.Bytes.new()
+                        let eof = false
+                        loop {
+                            let r = bsh.sys.Native.read_byte_timeout(0, -1)
+                            if r < 0 { eof = true; break }
+                            let b = (r & 255).to_u8()
+                            if b == '\n' { break }
+                            if b != '\r' { line.push_byte(b) }
+                        }
+                        let reply = std.text.from_utf8_lossy(line.view_of())
+                        if eof && reply.len() == 0 {
+                            break
+                        }
+                        st.set_var("REPLY", reply)
+                        let trimmed = reply.trim()
+                        if trimmed.len() == 0 {
+                            print_menu = true
+                            continue
+                        }
+                        let parsed_choice: Option<u64> = try {
+                            .Some(std.num.parse_u64(trimmed)?)
+                        } catch {
+                            std.Overflow { .. } | std.Malformed { .. } => .None,
+                        }
+                        let chosen = match parsed_choice {
+                            .Some(n) if n >= 1 && n <= items.len() => items[n - 1].clone(),
+                            _ => "",
+                        }
+                        st.set_var(var_name, chosen)
+                        res = exec_cmd(mut st, body.view())
+                        st.last_status = res
+                        if st.should_exit || st.should_return { break }
+                        if st.break_count > 0 {
+                            st.break_count = st.break_count - 1
+                            break
+                        }
+                        if st.continue_count > 0 {
+                            st.continue_count = st.continue_count - 1
+                            if st.continue_count > 0 { break }
+                            continue
+                        }
+                    }
+                    st.loop_depth = st.loop_depth - 1
+                    guard.restore()
+                    res
+                }
             }
         },
         .For { var_name, words, body, redirs } => {
@@ -4842,6 +5160,7 @@ fn exec_coproc(name: str, body: bsh.ast.Cmd, mut st: bsh.state.ShellState) -> i3
     if pid == 0 {
         bsh.sys.Native.reset_child_signals()
         st.interactive = false
+        st.subshell_level = st.subshell_level + 1
         st.traps.clear()
         let _ = bsh.sys.Native.close(p_in[1])
         let _ = bsh.sys.Native.close(p_out[0])
