@@ -477,6 +477,14 @@ int32_t bsh_dup_ge(int32_t oldfd, int32_t minfd) {
     return (int32_t)fcntl(oldfd, F_DUPFD, minfd);
 }
 
+void bsh_set_nosigpipe(int32_t fd) {
+#ifdef F_SETNOSIGPIPE
+    (void)fcntl(fd, F_SETNOSIGPIPE, 1);
+#else
+    (void)fd;
+#endif
+}
+
 static int map_rlimit_kind(int32_t kind) {
     switch (kind) {
         case 0: return RLIMIT_NOFILE;

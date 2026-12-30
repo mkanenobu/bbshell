@@ -517,6 +517,9 @@ pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
     if st.get_var("BASH").is_none() {
         st.set_var("BASH", "bsh")
     }
+    if st.get_var("IFS").is_none() {
+        st.set_var("IFS", " \t\n")
+    }
     let bvi = IndexedArray.new()
     bvi.elems.insert(0i64, "5")
     bvi.elems.insert(1i64, "2")

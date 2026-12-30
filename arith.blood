@@ -162,6 +162,99 @@ fn ArithParser.eval_expr(mut p: ArithParser, mut st: bsh.state.ShellState) -> i6
     v
 }
 
+enum ArithSub {
+    Indexed(i64),
+    Assoc(str),
+}
+
+priv fn ArithParser.read_assoc_key(mut p: ArithParser, st: bsh.state.ShellState) -> str needs { bsh.sys.Native } fails { ArithError } {
+    // Opening '[' already consumed
+    let start = p.pos
+    let depth: u64 = 1
+    let in_sq = false
+    let in_dq = false
+    while p.pos < p.src.len() {
+        let ch = p.peek()
+        if in_sq {
+            if ch == '\'' { in_sq = false }
+            p.pos = p.pos + 1
+            continue
+        }
+        if in_dq {
+            if ch == '\\' && p.pos + 1 < p.src.len() {
+                p.pos = p.pos + 2
+                continue
+            }
+            if ch == '"' { in_dq = false }
+            p.pos = p.pos + 1
+            continue
+        }
+        if ch == '\\' && p.pos + 1 < p.src.len() {
+            p.pos = p.pos + 2
+            continue
+        }
+        if ch == '\'' {
+            in_sq = true
+            p.pos = p.pos + 1
+        } else if ch == '"' {
+            in_dq = true
+            p.pos = p.pos + 1
+        } else if ch == '[' {
+            depth = depth + 1
+            p.pos = p.pos + 1
+        } else if ch == ']' {
+            depth = depth - 1
+            if depth == 0 {
+                let raw = p.src[start..p.pos].clone()
+                p.pos = p.pos + 1
+                // Strip outer single quotes (literal) or expand simple $var / "$var"
+                if raw.len() >= 2 && raw.byte(0) == '\'' && raw.byte(raw.len() - 1) == '\'' {
+                    return raw[1..raw.len() - 1].clone()
+                }
+                let inner = if raw.len() >= 2 && raw.byte(0) == '"' && raw.byte(raw.len() - 1) == '"' {
+                    raw[1..raw.len() - 1].clone()
+                } else {
+                    raw
+                }
+                if inner.starts_with("$") && inner.len() > 1 {
+                    let vn = if inner.starts_with("$${") && inner.ends_with("}") && inner.len() > 3 {
+                        inner[2..inner.len() - 1].clone()
+                    } else {
+                        inner[1..inner.len()].clone()
+                    }
+                    let all_ident = vn.len() > 0 && is_ident_start(vn.byte(0))
+                    let vi: u64 = 1
+                    while all_ident && vi < vn.len() {
+                        if !is_ident_cont(vn.byte(vi)) { all_ident = false; break }
+                        vi = vi + 1
+                    }
+                    if all_ident {
+                        return st.get_var(vn) ?? ""
+                    }
+                }
+                return inner
+            }
+            p.pos = p.pos + 1
+        } else {
+            p.pos = p.pos + 1
+        }
+    }
+    fail ArithError { msg: "expected ']' in array subscript" }
+}
+
+priv fn read_assoc_int(mut st: bsh.state.ShellState, name: str, key: str, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+    match st.get_assoc_elem(name, key) {
+        .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
+        .None => 0,
+    }
+}
+
+priv fn write_assoc_int(mut st: bsh.state.ShellState, name: str, key: str, val: i64) needs { bsh.sys.Native } {
+    let s = ""
+    std.text.push_i64(mut s, val)
+    let _ = st.set_assoc_elem(name, key, s, false)
+}
+
 fn read_array_int(mut st: bsh.state.ShellState, name: str, idx: i64, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
     match st.get_indexed_elem(name, idx) {
         .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
@@ -184,16 +277,20 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
             p.pos = p.pos + 1
         }
         let name = p.src[start..p.pos].clone()
-        // Optional array subscript: arr[expr] = rhs / arr[expr] += rhs
-        let arr_idx: Option<i64> = if p.peek() == '[' {
+        // Optional array subscript: arr[expr] = rhs / assoc[key] = rhs
+        let arr_sub: Option<ArithSub> = if p.peek() == '[' {
             p.pos = p.pos + 1
-            let idx_val = p.eval_expr(mut st)?
-            p.skip_ws()
-            if p.peek() != ']' {
-                fail ArithError { msg: "expected ']' in array subscript" }
+            if st.is_assoc(name) {
+                .Some(.Assoc(p.read_assoc_key(st)?))
+            } else {
+                let idx_val = p.eval_expr(mut st)?
+                p.skip_ws()
+                if p.peek() != ']' {
+                    fail ArithError { msg: "expected ']' in array subscript" }
+                }
+                p.pos = p.pos + 1
+                .Some(.Indexed(idx_val))
             }
-            p.pos = p.pos + 1
-            .Some(idx_val)
         } else {
             .None
         }
@@ -204,8 +301,9 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
             p.pos = p.pos + 1
             let rhs = p.eval_assign(mut st)?
             if p.eval_enabled {
-                match arr_idx {
-                    .Some(idx) => write_array_int(mut st, name, idx, rhs),
+                match arr_sub {
+                    .Some(.Indexed(idx)) => write_array_int(mut st, name, idx, rhs),
+                    .Some(.Assoc(key)) => write_assoc_int(mut st, name, key, rhs),
                     .None => write_var_int(mut st, name, rhs),
                 }
             }
@@ -215,8 +313,9 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
         if ((c == '<' && c2 == '<') || (c == '>' && c2 == '>')) && c3 == '=' {
             p.pos = p.pos + 3
             let cur = if p.eval_enabled {
-                match arr_idx {
-                    .Some(idx) => read_array_int(mut st, name, idx, p.depth)?,
+                match arr_sub {
+                    .Some(.Indexed(idx)) => read_array_int(mut st, name, idx, p.depth)?,
+                    .Some(.Assoc(key)) => read_assoc_int(mut st, name, key, p.depth)?,
                     .None => read_var_int(mut st, name, p.depth)?,
                 }
             } else {
@@ -226,8 +325,9 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
             if !p.eval_enabled { return 0 }
             let sh = (rhs & 63i64).to_u64()
             let res: i64 = if c == '<' { (cur.to_u64() << sh).to_i64() } else { cur >> sh.to_i64() }
-            match arr_idx {
-                .Some(idx) => write_array_int(mut st, name, idx, res),
+            match arr_sub {
+                .Some(.Indexed(idx)) => write_array_int(mut st, name, idx, res),
+                .Some(.Assoc(key)) => write_assoc_int(mut st, name, key, res),
                 .None => write_var_int(mut st, name, res),
             }
             return res
@@ -235,8 +335,9 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
         if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^') && c2 == '=' {
             p.pos = p.pos + 2
             let cur = if p.eval_enabled {
-                match arr_idx {
-                    .Some(idx) => read_array_int(mut st, name, idx, p.depth)?,
+                match arr_sub {
+                    .Some(.Indexed(idx)) => read_array_int(mut st, name, idx, p.depth)?,
+                    .Some(.Assoc(key)) => read_assoc_int(mut st, name, key, p.depth)?,
                     .None => read_var_int(mut st, name, p.depth)?,
                 }
             } else {
@@ -257,8 +358,9 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
                     if rhs == 0 { fail ArithError { msg: "division by 0" } }
                     cur % rhs
                 }
-            match arr_idx {
-                .Some(idx) => write_array_int(mut st, name, idx, res),
+            match arr_sub {
+                .Some(.Indexed(idx)) => write_array_int(mut st, name, idx, res),
+                .Some(.Assoc(key)) => write_assoc_int(mut st, name, key, res),
                 .None => write_var_int(mut st, name, res),
             }
             return res
@@ -539,6 +641,13 @@ fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i
         let name = p.src[start..p.pos].clone()
         if p.peek() == '[' {
             p.pos = p.pos + 1
+            if st.is_assoc(name) {
+                let key = p.read_assoc_key(st)?
+                if !p.eval_enabled { return 0 }
+                let next = read_assoc_int(mut st, name, key, p.depth)? + delta
+                write_assoc_int(mut st, name, key, next)
+                return next
+            }
             let idx = p.eval_expr(mut st)?
             p.skip_ws()
             if p.peek() != ']' {
@@ -636,6 +745,21 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
         let name = p.src[start..p.pos].clone()
         if p.peek() == '[' {
             p.pos = p.pos + 1
+            if st.is_assoc(name) {
+                let key = p.read_assoc_key(st)?
+                let cur = if p.eval_enabled { read_assoc_int(mut st, name, key, p.depth)? } else { 0 }
+                if p.peek() == '+' && p.peek2() == '+' {
+                    p.pos = p.pos + 2
+                    if p.eval_enabled { write_assoc_int(mut st, name, key, cur + 1) }
+                    return cur
+                }
+                if p.peek() == '-' && p.peek2() == '-' {
+                    p.pos = p.pos + 2
+                    if p.eval_enabled { write_assoc_int(mut st, name, key, cur - 1) }
+                    return cur
+                }
+                return cur
+            }
             let idx = p.eval_expr(mut st)?
             p.skip_ws()
             if p.peek() != ']' {

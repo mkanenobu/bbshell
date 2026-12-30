@@ -258,14 +258,119 @@ fn strip_line_continuations(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// Expands `$` / backticks inside arithmetic while preserving single-quoted strings and associative array subscripts.
+priv fn expand_arith_expr(expr: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    if !expr.contains("$") && !expr.contains("`") {
+        return expr.clone()
+    }
+    if !expr.contains("'") && !expr.contains("[") {
+        return expand_prompt_vars(expr, mut st)
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = expr.len()
+    while i < n {
+        let c = expr.byte(i)
+        if c == '\'' {
+            // Keep single-quoted literal intact
+            out.push_byte(c)
+            i = i + 1
+            while i < n {
+                let ch = expr.byte(i)
+                out.push_byte(ch)
+                i = i + 1
+                if ch == '\'' { break }
+            }
+            continue
+        }
+        // Check `assoc_name[...]` — preserve subscript verbatim so arith.blood resolves it safely
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+            let start = i
+            while i < n {
+                let ch = expr.byte(i)
+                if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+                    i = i + 1
+                } else {
+                    break
+                }
+            }
+            let ident = expr[start..i]
+            out.push_str(ident)
+            if i < n && expr.byte(i) == '[' && st.is_assoc(ident) {
+                out.push_byte('[')
+                i = i + 1
+                let bdepth: u64 = 1
+                let in_sq = false
+                while i < n && bdepth > 0 {
+                    let ch = expr.byte(i)
+                    out.push_byte(ch)
+                    i = i + 1
+                    if in_sq {
+                        if ch == '\'' { in_sq = false }
+                    } else if ch == '\'' {
+                        in_sq = true
+                    } else if ch == '[' {
+                        bdepth = bdepth + 1
+                    } else if ch == ']' {
+                        bdepth = bdepth - 1
+                    }
+                }
+            }
+            continue
+        }
+        if c == '$' || c == '`' {
+            let seg_start = i
+            // Expand single $... or `...` using expand_prompt_vars on just that segment
+            let seg_end = i + 1
+            if c == '`' {
+                while seg_end < n && expr.byte(seg_end) != '`' {
+                    if expr.byte(seg_end) == '\\' && seg_end + 1 < n { seg_end = seg_end + 2 }
+                    else { seg_end = seg_end + 1 }
+                }
+                if seg_end < n { seg_end = seg_end + 1 }
+            } else if seg_end < n && expr.byte(seg_end) == '{' {
+                let d: u64 = 1
+                seg_end = seg_end + 1
+                while seg_end < n && d > 0 {
+                    if expr.byte(seg_end) == '{' { d = d + 1 }
+                    else if expr.byte(seg_end) == '}' { d = d - 1 }
+                    seg_end = seg_end + 1
+                }
+            } else if seg_end < n && expr.byte(seg_end) == '(' {
+                let d: u64 = 1
+                seg_end = seg_end + 1
+                while seg_end < n && d > 0 {
+                    if expr.byte(seg_end) == '(' { d = d + 1 }
+                    else if expr.byte(seg_end) == ')' { d = d - 1 }
+                    seg_end = seg_end + 1
+                }
+            } else {
+                while seg_end < n {
+                    let ch = expr.byte(seg_end)
+                    if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+                        seg_end = seg_end + 1
+                    } else {
+                        break
+                    }
+                }
+                if seg_end == i + 1 && seg_end < n && (expr.byte(seg_end) == '?' || expr.byte(seg_end) == '#' || expr.byte(seg_end) == '$') {
+                    seg_end = seg_end + 1
+                }
+            }
+            out.push_str(expand_prompt_vars(expr[seg_start..seg_end].clone(), mut st))
+            i = seg_end
+            continue
+        }
+        out.push_byte(c)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 /// Evaluates a bash arithmetic expression after performing parameter/command expansion when `$` or backticks are present.
 fn eval_arith_expanded(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { bsh.arith.ArithError } {
     let clean = if expr.contains("\\\n") { strip_line_continuations(expr) } else { expr.clone() }
-    let expanded = if clean.contains("$") || clean.contains("`") {
-        expand_prompt_vars(clean, mut st)
-    } else {
-        clean
-    }
+    let expanded = expand_arith_expr(clean, mut st)
     bsh.arith.eval(expanded, mut st)?
 }
 
@@ -1772,7 +1877,41 @@ fn builtin_echo(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
     0
 }
 
+priv fn resolve_logical_path(base: str, target: str) -> str {
+    let combined = if target.starts_with("/") {
+        target.clone()
+    } else {
+        let s = base.clone()
+        if !s.ends_with("/") { s.push("/") }
+        s.push(target)
+        s
+    }
+    let parts = Vec.new<str>()
+    for seg in combined.split("/") {
+        if seg.len() == 0 || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if parts.len() > 0 {
+                parts.truncate(parts.len() - 1)
+            }
+        } else {
+            parts.push(seg.clone())
+        }
+    }
+    if parts.len() == 0 {
+        return "/"
+    }
+    let out = std.bytes.Bytes.new()
+    for p in parts {
+        out.push_byte('/')
+        out.push_str(p)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let physical = false
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
@@ -1788,7 +1927,9 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
         let k: u64 = 1
         while k < a.len() {
             let c = a.byte(k)
-            if c != 'P' && c != 'L' && c != 'e' && c != '@' {
+            if c == 'P' { physical = true }
+            else if c == 'L' { physical = false }
+            else if c != 'e' && c != '@' {
                 valid = false
                 break
             }
@@ -1817,7 +1958,7 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
         bsh.sys.write_stderr("bsh: cd: HOME not set\n")
         return 1
     }
-    let prev = bsh.sys.getcwd_str()
+    let prev = st.get_var("PWD") ?? bsh.sys.getcwd_str()
     let resolved_target = target.clone()
     let print_new_dir = false
     if !target.starts_with("/") && !target.starts_with("./") && !target.starts_with("../")
@@ -1849,7 +1990,7 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
     if prev.len() > 0 {
         st.set_var("OLDPWD", prev)
     }
-    let now = bsh.sys.getcwd_str()
+    let now = if physical { bsh.sys.getcwd_str() } else { resolve_logical_path(prev, resolved_target) }
     if now.len() > 0 {
         st.set_var("PWD", now)
         if print_new_dir {
@@ -2565,7 +2706,7 @@ fn get_set_opt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
     .None
 }
 
-fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool {
+fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool needs { bsh.sys.Native } {
     if name == "pipefail" { st.pipefail = val; return true }
     if name == "errexit" { st.errexit = val; return true }
     if name == "nounset" { st.nounset = val; return true }
@@ -2576,6 +2717,19 @@ fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool {
     if name == "noclobber" { st.noclobber = val; return true }
     if name == "noglob" { st.noglob = val; return true }
     if name == "allexport" { st.allexport = val; return true }
+    if name == "history" {
+        if val && st.history.len() == 0 {
+            let hf = resolve_histfile(st)
+            if hf.len() > 0 {
+                let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
+                let new_off = bsh.readline.read_history_lines_from(hf, 0u64, hsz, mut st.history)
+                st.history_file_offset = new_off
+                st.history_appended_count = st.history.len()
+                st.history_dirty = true
+            }
+        }
+        return true
+    }
     if name == "posix" || name == "emacs" || name == "vi" || name == "braceexpand"
         || name == "hashall" || name == "interactive-comments"
         || name == "ignoreeof" || name == "monitor" || name == "histexpand"
@@ -2604,9 +2758,17 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
             else if c == 'q' { mode_quiet = true }
             else if c == 'p' { mode_print = true }
             else if c == 'o' { mode_seto = true }
+            else {
+                bsh.sys.write_stderr("bsh: shopt: $fl: invalid option\n")
+                return 2
+            }
             k = k + 1
         }
         i = i + 1
+    }
+    if mode_set && mode_unset {
+        bsh.sys.write_stderr("bsh: shopt: cannot set and unset shell options simultaneously\n")
+        return 1
     }
     if i >= args.len() {
         let names = Vec.new<str>()
@@ -2627,6 +2789,9 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
         names.sort()
         for n in names {
             let on = (if mode_seto { get_set_opt_val(st, n) } else { get_shopt_val(st, n) }) ?? false
+            if mode_set && !on { continue }
+            if mode_unset && on { continue }
+            if mode_quiet { continue }
             if mode_print {
                 if mode_seto {
                     let fl = if on { "-o" } else { "+o" }
@@ -3537,7 +3702,7 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
                 return 1
             }
             st.set_var("OLDPWD", cur)
-            let now = bsh.sys.getcwd_str()
+            let now = resolve_logical_path(cur, target)
             if now.len() > 0 { st.set_var("PWD", now) }
         }
         st.dir_stack[top_idx] = cur
@@ -3559,7 +3724,7 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
                     return 1
                 }
                 st.set_var("OLDPWD", cur)
-                let now = bsh.sys.getcwd_str()
+                let now = resolve_logical_path(cur, new_top)
                 if now.len() > 0 { st.set_var("PWD", now) }
             }
             let rotated = Vec.new<str>()
@@ -3591,7 +3756,7 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
     }
     st.dir_stack.push(cur.clone())
     st.set_var("OLDPWD", cur)
-    let now = bsh.sys.getcwd_str()
+    let now = resolve_logical_path(cur, arg)
     if now.len() > 0 { st.set_var("PWD", now) }
     print_dir_stack_opts(st, false, false, false)
     0
@@ -3648,7 +3813,7 @@ fn builtin_popd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
                 return 1
             }
             st.set_var("OLDPWD", prev)
-            let now = bsh.sys.getcwd_str()
+            let now = resolve_logical_path(prev, target)
             if now.len() > 0 { st.set_var("PWD", now) }
         }
     } else {
@@ -6663,6 +6828,7 @@ fn exec_coproc(name: str, body: bsh.ast.Cmd, mut st: bsh.state.ShellState) -> i3
     }
     let _ = bsh.sys.Native.close(p_in[0])
     let _ = bsh.sys.Native.close(p_out[1])
+    bsh.sys.Native.set_nosigpipe(p_in[1])
     let rfd_s = ""
     std.text.push_i64(mut rfd_s, p_out[0].to_i64())
     let wfd_s = ""
