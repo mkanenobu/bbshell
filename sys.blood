@@ -8,6 +8,9 @@ pub extern service Native {
 
     fn setup_interactive_signals() = "bsh_setup_interactive_signals"
     fn reset_child_signals() = "bsh_reset_child_signals"
+    fn set_signal_mode(sig: i32, mode: i32) -> i32 = "bsh_set_signal_mode"
+    fn take_pending_signals() -> u64 = "bsh_take_pending_signals"
+    fn kill_self(sig: i32) -> i32 = "bsh_kill_self"
 
     fn isatty(fd: i32) -> i32 = "bsh_isatty"
     fn getpid() -> i32 = "bsh_getpid"

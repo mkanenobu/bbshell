@@ -8,6 +8,10 @@ pub enum ParamOp {
     Assign(Word),
     Alt(Word),
     Error(Word),
+    TrimPrefixShort(Word),
+    TrimPrefixLong(Word),
+    TrimSuffixShort(Word),
+    TrimSuffixLong(Word),
 }
 
 pub enum WordPart {
@@ -66,6 +70,7 @@ pub enum RedirKind {
     ReadWrite,
     DupOut,
     DupIn,
+    HereDoc,
     HereString,
 }
 
@@ -73,6 +78,8 @@ pub struct Redir {
     fd: Option<i32>
     kind: RedirKind
     target: Word
+    heredoc_body: str = ""
+    heredoc_expand: bool = false
 }
 
 pub struct Assign {
@@ -95,6 +102,11 @@ pub struct ListItem {
 
 pub struct IfBranch {
     cond: Box<Cmd>
+    body: Box<Cmd>
+}
+
+pub struct CaseArm {
+    patterns: Vec<Word>
     body: Box<Cmd>
 }
 
@@ -136,6 +148,11 @@ pub enum Cmd {
         var_name: str,
         words: Option<Vec<Word>>,
         body: Box<Cmd>,
+        redirs: Vec<Redir>,
+    },
+    Case {
+        word: Word,
+        arms: Vec<CaseArm>,
         redirs: Vec<Redir>,
     },
     FuncDef {

@@ -4,12 +4,15 @@ pub struct ShellState {
     vars: Map<str, str>
     exported: Set<str>
     funcs: Map<str, bsh.ast.Cmd>
+    traps: Map<str, str>
     positional: Vec<str>
     arg0: str
     last_status: i32
     errexit: bool
     nounset: bool
     xtrace: bool
+    in_cond_depth: u64
+    in_exit_trap: bool
     should_exit: bool
     exit_code: i32
     should_return: bool
@@ -23,12 +26,15 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         vars: Map.new<str, str>(),
         exported: Set.new<str>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
+        traps: Map.new<str, str>(),
         positional: Vec.new<str>(),
         arg0: arg0.clone(),
         last_status: 0,
         errexit: false,
         nounset: false,
         xtrace: false,
+        in_cond_depth: 0,
+        in_exit_trap: false,
         should_exit: false,
         exit_code: 0,
         should_return: false,

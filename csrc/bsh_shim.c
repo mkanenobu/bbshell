@@ -79,8 +79,18 @@ void bsh_rl_add_history(const uint8_t *line_ptr, size_t line_len) {
 
 /* ---- Signals ---- */
 
+static volatile sig_atomic_t g_pending_sigs[32];
+
 static void sigint_noop(int sig) {
-    (void)sig;
+    if (sig >= 0 && sig < 32) {
+        g_pending_sigs[sig] = 1;
+    }
+}
+
+static void trap_handler(int sig) {
+    if (sig >= 0 && sig < 32) {
+        g_pending_sigs[sig] = 1;
+    }
 }
 
 void bsh_setup_interactive_signals(void) {
@@ -102,6 +112,36 @@ void bsh_reset_child_signals(void) {
     signal(SIGTTIN, SIG_DFL);
     signal(SIGTTOU, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+}
+
+/* mode: 0=default, 1=ignore, 2=trap_handler */
+int32_t bsh_set_signal_mode(int32_t sig, int32_t mode) {
+    if (sig <= 0 || sig >= 32) return -1;
+    g_pending_sigs[sig] = 0;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    if (mode == 0) sa.sa_handler = SIG_DFL;
+    else if (mode == 1) sa.sa_handler = SIG_IGN;
+    else sa.sa_handler = trap_handler;
+    sigemptyset(&sa.sa_mask);
+    return sigaction(sig, &sa, NULL) == 0 ? 0 : -1;
+}
+
+uint64_t bsh_take_pending_signals(void) {
+    uint64_t mask = 0;
+    for (int i = 1; i < 32; i++) {
+        if (g_pending_sigs[i]) {
+            g_pending_sigs[i] = 0;
+            mask |= (1ULL << (unsigned)i);
+        }
+    }
+    return mask;
+}
+
+int32_t bsh_kill_self(int32_t sig) {
+    return (int32_t)kill(getpid(), sig);
 }
 
 /* ---- Process & FD primitives ---- */

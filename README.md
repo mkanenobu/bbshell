@@ -7,12 +7,13 @@
 - `package.blood` — Blood パッケージ & C FFI リンク設定
 - `csrc/bsh_shim.c` — Readline + POSIX (`fork`/`execvp`/`waitpid`/`pipe`/`dup2`/`open`/`glob` 等) の薄い C シム
 - `sys.blood` — Blood `extern service Native` バインディング
+- `pattern.blood` — POSIX シェルパターンマッチ (`*`, `?`, `[...]`) と前方/後方マッチ削除
 - `ast.blood` — `Word = Vec<WordPart>` を採用した拡張しやすい AST
-- `lexer.blood` — クォート・展開・IO番号対応の字句解析器
-- `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・制御構文・関数定義）
-- `state.blood` — シェル変数・export・関数・位置パラメータ・オプション管理
+- `lexer.blood` — クォート・展開・IO番号・ヒアドキュメント (`<<`/`<<-`) 対応の字句解析器
+- `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・`if`/`while`/`for`/`case`・関数定義）
+- `state.blood` — シェル変数・export・関数・trap・位置パラメータ・オプション管理
 - `arith.blood` — `$((...))` 算術式評価器
-- `exec.blood` — 展開エンジン・リダイレクト・パイプライン・サブシェル・ビルトイン実行器
+- `exec.blood` — 展開エンジン・リダイレクト・パイプライン・サブシェル・`set -e/-u/-x`・`trap`/`read`/`printf` 等ビルトイン実行器
 - `main.blood` — REPL / `-c` / スクリプトファイル / stdin 実行エントリ
 - `tests/diff_test.sh` — 本家 `bash --posix` との差分テスト
 

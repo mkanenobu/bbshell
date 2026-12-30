@@ -92,7 +92,7 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
 }
 
 fn is_redir_op(t: bsh.lexer.Token) -> bool {
-    t is .Less | .Great | .DGreat | .LessGreat | .GreatAnd | .LessAnd | .TLess
+    t is .Less | .Great | .DGreat | .LessGreat | .GreatAnd | .LessAnd | .TLess | .HereDoc { .. }
 }
 
 fn token_to_redir_kind(t: bsh.lexer.Token) -> Option<bsh.ast.RedirKind> {
@@ -128,6 +128,18 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
             .None
         },
     }
+    if p.tokens[p.pos] is .HereDoc { body, expand } {
+        let b = body.clone()
+        let e = expand
+        p.pos = p.pos + 1
+        return .Some(bsh.ast.Redir {
+            fd,
+            kind: .HereDoc,
+            target: bsh.ast.Word.literal(""),
+            heredoc_body: b,
+            heredoc_expand: e,
+        })
+    }
     let kind = match token_to_redir_kind(p.tokens[p.pos]) {
         .Some(k) => k,
         .None => return .None,
@@ -159,10 +171,10 @@ fn Parser.parse_trailing_redirs(mut p: Parser) -> Vec<bsh.ast.Redir> fails { Par
 
 fn Parser.is_compound_stop(p: Parser) -> bool {
     if p.pos >= p.tokens.len() { return true }
-    if p.tokens[p.pos] is .Eof | .RParen { return true }
+    if p.tokens[p.pos] is .Eof | .RParen | .DSemi { return true }
     match p.peek_word_text() {
         .Some(w) => w == "then" || w == "elif" || w == "else" || w == "fi"
-            || w == "do" || w == "done" || w == "}",
+            || w == "do" || w == "done" || w == "esac" || w == "}",
         .None => false,
     }
 }
@@ -262,6 +274,9 @@ fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     }
     if p.peek_is_kw("for") {
         return p.parse_for()?
+    }
+    if p.peek_is_kw("case") {
+        return p.parse_case()?
     }
     // Check function definition: `name ( ) compound_command`
     if p.pos + 2 < p.tokens.len() {
@@ -377,6 +392,67 @@ fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     p.expect_kw("done")?
     let redirs = p.parse_trailing_redirs()?
     .For { var_name, words, body: Box.new(move body), redirs }
+}
+
+fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    p.expect_kw("case")?
+    if p.pos >= p.tokens.len() {
+        fail ParseError { msg: "expected word after 'case'" }
+    }
+    let word = match p.tokens[p.pos] {
+        .Word(w) => {
+            p.pos = p.pos + 1
+            w.clone()
+        },
+        _ => fail ParseError { msg: "expected word after 'case'" },
+    }
+    p.skip_newlines()
+    p.expect_kw("in")?
+    let arms = Vec.new<bsh.ast.CaseArm>()
+    loop {
+        p.skip_newlines()
+        if p.peek_is_kw("esac") {
+            p.pos = p.pos + 1
+            break
+        }
+        if p.peek_is_eof() {
+            fail ParseError { msg: "unterminated case statement (missing 'esac')" }
+        }
+        // Optional leading '('
+        if p.tokens[p.pos] is .LParen {
+            p.pos = p.pos + 1
+        }
+        let pats = Vec.new<bsh.ast.Word>()
+        loop {
+            if p.pos >= p.tokens.len() {
+                fail ParseError { msg: "unexpected EOF in case pattern" }
+            }
+            match p.tokens[p.pos] {
+                .Word(w) => {
+                    pats.push(w.clone())
+                    p.pos = p.pos + 1
+                },
+                _ => fail ParseError { msg: "expected pattern in case arm" },
+            }
+            if p.pos < p.tokens.len() && (p.tokens[p.pos] is .Pipe) {
+                p.pos = p.pos + 1
+                continue
+            }
+            break
+        }
+        if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is .RParen) {
+            fail ParseError { msg: "expected ')' after case pattern" }
+        }
+        p.pos = p.pos + 1
+        let body = p.parse_compound_list()?
+        arms.push(bsh.ast.CaseArm { patterns: move pats, body: Box.new(move body) })
+        p.skip_newlines()
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is .DSemi) {
+            p.pos = p.pos + 1
+        }
+    }
+    let redirs = p.parse_trailing_redirs()?
+    .Case { word, arms, redirs }
 }
 
 fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {

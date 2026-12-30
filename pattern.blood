@@ -1,0 +1,197 @@
+namespace bsh.pattern
+
+/// Matches a POSIX shell glob pattern (`*`, `?`, `[...]`, `\x`) against `text`.
+pub fn match_pattern(pat: str, text: str) -> bool {
+    match_at(pat, 0, text, 0)
+}
+
+fn match_bracket(pat: str, start: u64, ch: u8) -> Option<u64> {
+    let n = pat.len()
+    let i = start + 1 // skip '['
+    if i >= n { return .None }
+    let negate = false
+    if pat.byte(i) == '!' || pat.byte(i) == '^' {
+        negate = true
+        i = i + 1
+    }
+    let matched = false
+    let first = true
+    while i < n {
+        let c = pat.byte(i)
+        if c == ']' && !first {
+            let ok = if negate { !matched } else { matched }
+            return if ok { .Some(i + 1) } else { .None }
+        }
+        first = false
+        let lo = c
+        if c == '\\' && i + 1 < n {
+            i = i + 1
+            lo = pat.byte(i)
+        }
+        if i + 2 < n && pat.byte(i + 1) == '-' && pat.byte(i + 2) != ']' {
+            let hi = pat.byte(i + 2)
+            if ch >= lo && ch <= hi {
+                matched = true
+            }
+            i = i + 3
+        } else {
+            if ch == lo {
+                matched = true
+            }
+            i = i + 1
+        }
+    }
+    // Unclosed '[': treat as no bracket match (caller falls back to literal '[')
+    .None
+}
+
+fn bracket_close(pat: str, start: u64) -> Option<u64> {
+    let n = pat.len()
+    let i = start + 1
+    if i < n && (pat.byte(i) == '!' || pat.byte(i) == '^') {
+        i = i + 1
+    }
+    let first = true
+    while i < n {
+        let c = pat.byte(i)
+        if c == ']' && !first {
+            return .Some(i + 1)
+        }
+        first = false
+        if c == '\\' && i + 1 < n {
+            i = i + 2
+        } else {
+            i = i + 1
+        }
+    }
+    .None
+}
+
+fn match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
+    let plen = pat.len()
+    let tlen = text.len()
+    let p = pi
+    let t = ti
+    loop {
+        if p == plen {
+            return t == tlen
+        }
+        let pc = pat.byte(p)
+        if pc == '*' {
+            // Collapse consecutive '*'
+            while p + 1 < plen && pat.byte(p + 1) == '*' {
+                p = p + 1
+            }
+            if p + 1 == plen {
+                return true
+            }
+            let k = t
+            while k <= tlen {
+                if match_at(pat, p + 1, text, k) {
+                    return true
+                }
+                k = k + 1
+            }
+            return false
+        }
+        if t == tlen {
+            return false
+        }
+        if pc == '?' {
+            p = p + 1
+            t = t + 1
+            continue
+        }
+        if pc == '[' {
+            if bracket_close(pat, p).is_some() {
+                if match_bracket(pat, p, text.byte(t)) is .Some(next_p) {
+                    p = next_p
+                    t = t + 1
+                    continue
+                }
+                return false
+            }
+            // Unclosed '[' matches literal '['
+            if text.byte(t) != '[' { return false }
+            p = p + 1
+            t = t + 1
+            continue
+        }
+        if pc == '\\' && p + 1 < plen {
+            if text.byte(t) != pat.byte(p + 1) { return false }
+            p = p + 2
+            t = t + 1
+            continue
+        }
+        if text.byte(t) != pc {
+            return false
+        }
+        p = p + 1
+        t = t + 1
+    }
+}
+
+/// `${var#pat}` — remove shortest matching prefix
+pub fn strip_prefix_short(text: str, pat: str) -> str {
+    let i: u64 = 0
+    while i <= text.len() {
+        if text.is_char_boundary(i) && match_pattern(pat, text[0..i]) {
+            return text[i..text.len()].clone()
+        }
+        i = i + 1
+    }
+    text.clone()
+}
+
+/// `${var##pat}` — remove longest matching prefix
+pub fn strip_prefix_long(text: str, pat: str) -> str {
+    let i = text.len()
+    loop {
+        if text.is_char_boundary(i) && match_pattern(pat, text[0..i]) {
+            return text[i..text.len()].clone()
+        }
+        if i == 0 { break }
+        i = i - 1
+    }
+    text.clone()
+}
+
+/// `${var%pat}` — remove shortest matching suffix
+pub fn strip_suffix_short(text: str, pat: str) -> str {
+    let i = text.len()
+    loop {
+        if text.is_char_boundary(i) && match_pattern(pat, text[i..text.len()]) {
+            return text[0..i].clone()
+        }
+        if i == 0 { break }
+        i = i - 1
+    }
+    text.clone()
+}
+
+/// `${var%%pat}` — remove longest matching suffix
+pub fn strip_suffix_long(text: str, pat: str) -> str {
+    let i: u64 = 0
+    while i <= text.len() {
+        if text.is_char_boundary(i) && match_pattern(pat, text[i..text.len()]) {
+            return text[0..i].clone()
+        }
+        i = i + 1
+    }
+    text.clone()
+}
+
+test "shell pattern matching and prefix/suffix stripping" {
+    assert match_pattern("*.tar.gz", "archive.tar.gz")
+    assert !match_pattern("*.tar.gz", "archive.zip")
+    assert match_pattern("foo?bar", "fooXbar")
+    assert match_pattern("[a-z][0-9]", "k7")
+    assert !match_pattern("[!0-9]", "5")
+    assert match_pattern("[!0-9]", "a")
+
+    let path = "/usr/local/bin/bsh"
+    assert strip_prefix_short(path, "*/") == "usr/local/bin/bsh"
+    assert strip_prefix_long(path, "*/") == "bsh"
+    assert strip_suffix_short(path, "/*") == "/usr/local/bin"
+    assert strip_suffix_long(path, "/*") == ""
+}

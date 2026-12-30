@@ -13,6 +13,7 @@ pub enum Token {
     AndIf,      // &&
     OrIf,       // ||
     Semi,       // ;
+    DSemi,      // ;;
     Amp,        // &
     LParen,     // (
     RParen,     // )
@@ -22,6 +23,9 @@ pub enum Token {
     LessGreat,  // <>
     GreatAnd,   // >&
     LessAnd,    // <&
+    DLess,      // <<
+    DLessDash,  // <<-
+    HereDoc { body: str, expand: bool },
     TLess,      // <<<
     Newline,    // \n
     Eof,
@@ -224,7 +228,7 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
         fail LexError { msg: "unexpected operator in $${#var}", pos: l.pos }
     }
 
-    // Operators: :-, -, :=, :+, :?
+    // Operators: :-, -, :=, :+, :?, #, ##, %, %%
     let op_kind: u8 = 0
     if l.peek() == ':' {
         let next = l.peek_at(1)
@@ -236,6 +240,12 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
     } else if l.peek() == '-' {
         op_kind = 2
         l.pos = l.pos + 1
+    } else if l.peek() == '#' {
+        if l.peek_at(1) == '#' { op_kind = 7; l.pos = l.pos + 2 }
+        else { op_kind = 6; l.pos = l.pos + 1 }
+    } else if l.peek() == '%' {
+        if l.peek_at(1) == '%' { op_kind = 9; l.pos = l.pos + 2 }
+        else { op_kind = 8; l.pos = l.pos + 1 }
     } else {
         fail LexError { msg: "unsupported parameter expansion operator", pos: l.pos }
     }
@@ -247,7 +257,11 @@ fn Lexer.read_braced_param(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } 
         2u8 => bsh.ast.ParamOp.DefaultUnset(move word),
         3u8 => bsh.ast.ParamOp.Assign(move word),
         4u8 => bsh.ast.ParamOp.Alt(move word),
-        _ => bsh.ast.ParamOp.Error(move word),
+        5u8 => bsh.ast.ParamOp.Error(move word),
+        6u8 => bsh.ast.ParamOp.TrimPrefixShort(move word),
+        7u8 => bsh.ast.ParamOp.TrimPrefixLong(move word),
+        8u8 => bsh.ast.ParamOp.TrimSuffixShort(move word),
+        _ => bsh.ast.ParamOp.TrimSuffixLong(move word),
     }
     .Param { name, op }
 }
@@ -496,6 +510,10 @@ pub fn Lexer.next_token(mut l: Lexer) -> Token fails { LexError } {
         return .Amp
     }
     if c == ';' {
+        if l.peek_at(1) == ';' {
+            l.pos = l.pos + 2
+            return .DSemi
+        }
         l.pos = l.pos + 1
         return .Semi
     }
@@ -522,9 +540,17 @@ pub fn Lexer.next_token(mut l: Lexer) -> Token fails { LexError } {
     }
     if c == '<' {
         let next = l.peek_at(1)
-        if next == '<' && l.peek_at(2) == '<' {
-            l.pos = l.pos + 3
-            return .TLess
+        if next == '<' {
+            if l.peek_at(2) == '<' {
+                l.pos = l.pos + 3
+                return .TLess
+            }
+            if l.peek_at(2) == '-' {
+                l.pos = l.pos + 3
+                return .DLessDash
+            }
+            l.pos = l.pos + 2
+            return .DLess
         }
         if next == '>' {
             l.pos = l.pos + 2
@@ -540,13 +566,125 @@ pub fn Lexer.next_token(mut l: Lexer) -> Token fails { LexError } {
     l.read_word()?
 }
 
+struct PendingHereDoc {
+    token_idx: u64
+    delim: str
+    strip_tabs: bool
+    expand: bool
+}
+
+fn word_delimiter_text(w: bsh.ast.Word) -> str {
+    let out = ""
+    for p in w.parts {
+        match p {
+            .Literal(s) | .SingleQuoted(s) => out.push(s),
+            .DoubleQuoted(inner) => {
+                for ip in inner {
+                    match ip {
+                        .Literal(s) | .SingleQuoted(s) => out.push(s),
+                        _ => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    while !l.at_end() {
+        let line_start = l.pos
+        while !l.at_end() && l.peek() != '\n' {
+            l.pos = l.pos + 1
+        }
+        let line_end = l.pos
+        let had_nl = !l.at_end() && l.peek() == '\n'
+        if had_nl {
+            l.pos = l.pos + 1
+        }
+        let content_start = line_start
+        if strip_tabs {
+            while content_start < line_end && l.src.byte(content_start) == '\t' {
+                content_start = content_start + 1
+            }
+        }
+        let line_view = l.src[content_start..line_end]
+        if line_view == delim {
+            break
+        }
+        out.push_str(line_view)
+        if had_nl {
+            out.push_byte('\n')
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Parses an unquoted here-document body into WordParts (`$var`, `${...}`, `$(...)`, `$((...))`, `\`).
+pub fn parse_heredoc_parts(body: str) -> Vec<bsh.ast.WordPart> fails { LexError } {
+    let l = Lexer.new(body)
+    let parts = Vec.new<bsh.ast.WordPart>()
+    let lit = std.bytes.Bytes.new()
+    while !l.at_end() {
+        let c = l.peek()
+        if c == '\\' {
+            let next = l.peek_at(1)
+            if next == '$' || next == '`' || next == '\\' {
+                lit.push_byte(next)
+                l.pos = l.pos + 2
+            } else if next == '\n' {
+                l.pos = l.pos + 2
+            } else {
+                lit.push_byte('\\')
+                l.pos = l.pos + 1
+            }
+        } else if c == '$' {
+            push_lit(mut parts, mut lit)
+            parts.push(l.read_dollar()?)
+        } else if c == '`' {
+            push_lit(mut parts, mut lit)
+            parts.push(l.read_backtick()?)
+        } else {
+            lit.push_byte(c)
+            l.pos = l.pos + 1
+        }
+    }
+    push_lit(mut parts, mut lit)
+    parts
+}
+
 pub fn tokenize(src: str) -> Vec<Token> fails { LexError } {
     let lex = Lexer.new(src)
     let toks = Vec.new<Token>()
+    let pending = Vec.new<PendingHereDoc>()
     loop {
         let t = lex.next_token()?
+        if t is .DLess | .DLessDash {
+            let strip_tabs = t is .DLessDash
+            let delim_tok = lex.next_token()?
+            let delim_word = match delim_tok {
+                .Word(w) => w,
+                _ => fail LexError { msg: "expected here-document delimiter", pos: lex.pos },
+            }
+            let expand = !delim_word.is_quoted()
+            let delim = word_delimiter_text(delim_word)
+            let idx = toks.len()
+            toks.push(.HereDoc { body: "", expand })
+            pending.push(PendingHereDoc { token_idx: idx, delim, strip_tabs, expand })
+            continue
+        }
+        let is_nl = t is .Newline
         let done = t is .Eof
         toks.push(move t)
+        if (is_nl || done) && pending.len() > 0 {
+            for h in pending {
+                let body = lex.read_heredoc_body(h.delim, h.strip_tabs)
+                toks[h.token_idx] = .HereDoc { body, expand: h.expand }
+            }
+            pending.clear()
+        }
         if done { break }
     }
     toks

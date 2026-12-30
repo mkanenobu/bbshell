@@ -58,6 +58,24 @@ run_case "set positional and shift" "set -- a b c; shift; echo \"\$#:\$@\""
 run_case "temp env assignment" "FOO=bar env | grep '^FOO='; echo \"after:\${FOO:-unset}\""
 run_case "exit code propagation" "exit 42"
 
+# Phase 2 POSIX features
+run_case "case basic wildcard and alternation" "for x in foo.c bar.rs baz.txt; do case \$x in *.c|*.h) echo C ;; *.rs) echo Rust ;; *) echo Other ;; esac; done"
+run_case "case quoted literal star" "x='*'; case \$x in '*') echo literal ;; *) echo any ;; esac"
+run_case "case optional leading paren" "case 42 in (4[0-9]) echo forty ;; esac"
+run_case "heredoc with expansion" $'X=world\ncat <<EOF\nhello $X\n$((2 + 3))\nEOF'
+run_case "heredoc single-quoted literal" $'X=world\ncat <<\'EOF\'\nhello $X\n$((2 + 3))\nEOF'
+run_case "heredoc strip tabs <<-" $'cat <<-EOF\n\tline1\n\t\tline2\n\tEOF'
+run_case "heredoc with pipeline" $'cat <<EOF | wc -l | tr -d " "\na\nb\nc\nEOF'
+run_case "param trim prefix/suffix" 'p="/usr/local/bin/bsh"; echo "${p#*/}" "${p##*/}" "${p%/*}" "${p%%/*}"'
+run_case "set -e aborts on failure" "set -e; echo before; false; echo after"
+run_case "set -e exempts if/and-or/negation" "set -e; if false; then echo no; fi; false || echo recovered; ! false; echo done"
+run_case "set -u allows defaults" "set -u; echo \${UNSET_ABC:-ok}; X=hi; echo \$X"
+run_case "trap EXIT runs on exit" "trap 'echo cleanup' EXIT; echo work; exit 3"
+run_case "trap - EXIT removes trap" "trap 'echo no' EXIT; trap - EXIT; echo ok"
+run_case "read splits fields by IFS" "printf 'one two three four\n' | { read a b rest; echo \"[\$a][\$b][\$rest]\"; }"
+run_case "read -r preserves backslash" "printf 'a\\\\b\n' | { read -r x; echo \"\$x\"; }"
+run_case "printf formatting and reuse" "printf '%s=%03d %x\n' a 7 255 b 42 16"
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

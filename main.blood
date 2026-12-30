@@ -40,6 +40,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
             }
             let code = bsh.exec.eval_str(mut st, args[1])
             let final_code = if st.should_exit { st.exit_code } else { code }
+            bsh.exec.run_exit_trap(mut st)
             return (final_code & 255).to_u8()
         }
 
@@ -66,12 +67,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
             }
             let code = bsh.exec.eval_str(mut st, content)
             let final_code = if st.should_exit { st.exit_code } else { code }
+            bsh.exec.run_exit_trap(mut st)
             return (final_code & 255).to_u8()
         }
 
         // Case 3: Interactive TTY -> Readline REPL
         if bsh.sys.Native.isatty(0) != 0 {
             let code = run_repl(mut st)
+            bsh.exec.run_exit_trap(mut st)
             return (code & 255).to_u8()
         }
 
@@ -79,6 +82,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let script = bsh.sys.read_all_fd(0)
         let code = bsh.exec.eval_str(mut st, script)
         let final_code = if st.should_exit { st.exit_code } else { code }
+        bsh.exec.run_exit_trap(mut st)
         (final_code & 255).to_u8()
     }
 }

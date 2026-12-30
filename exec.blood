@@ -42,7 +42,7 @@ fn RedirGuard.restore(mut g: RedirGuard) needs { bsh.sys.Native } {
 
 fn default_redir_fd(kind: bsh.ast.RedirKind) -> i32 {
     match kind {
-        .Read | .ReadWrite | .DupIn | .HereString => 0,
+        .Read | .ReadWrite | .DupIn | .HereDoc | .HereString => 0,
         .Write | .Append | .DupOut => 1,
     }
 }
@@ -102,6 +102,21 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
                     }
                 }
             },
+            .HereDoc => {
+                let payload = if r.heredoc_expand {
+                    expand_heredoc(r.heredoc_body, mut st)
+                } else {
+                    r.heredoc_body.clone()
+                }
+                let fds: [i32; 2] = [0, 0]
+                if bsh.sys.Native.pipe(mut fds) != 0 { return false }
+                let _ = bsh.sys.Native.write_fd(fds[1], payload)
+                let _ = bsh.sys.Native.close(fds[1])
+                if fds[0] != fd {
+                    let _ = bsh.sys.Native.dup2(fds[0], fd)
+                    let _ = bsh.sys.Native.close(fds[0])
+                }
+            },
             .HereString => {
                 let fds: [i32; 2] = [0, 0]
                 if bsh.sys.Native.pipe(mut fds) != 0 { return false }
@@ -156,15 +171,58 @@ fn capture_cmd_subst(body: str, mut st: bsh.state.ShellState) -> str needs { bsh
     raw[0..end].clone()
 }
 
+fn expand_heredoc(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    let parts = try {
+        bsh.lexer.parse_heredoc_parts(body)?
+    } catch {
+        bsh.lexer.LexError { msg, .. } => {
+            bsh.sys.write_stderr("bsh: heredoc error: $msg\n")
+            return body.clone()
+        },
+    }
+    let out = ""
+    for p in parts {
+        out.push(expand_part(p, mut st))
+    }
+    out
+}
+
+fn is_special_nounset_exempt(name: str) -> bool {
+    name == "?" || name == "$$" || name == "#" || name == "@" || name == "*" || name == "0" || name == "-" || name == "!"
+}
+
 fn expand_param(name: str, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     let val_opt = st.get_param(name)
     match op {
-        .Plain => val_opt ?? "",
+        .Plain => {
+            match val_opt {
+                .Some(v) => v,
+                .None => {
+                    if st.nounset && !is_special_nounset_exempt(name) {
+                        bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                        st.should_exit = true
+                        st.exit_code = 1
+                    }
+                    ""
+                },
+            }
+        },
         .Length => {
-            let v = val_opt ?? ""
-            let s = ""
-            std.text.push_u64(mut s, v.len())
-            s
+            match val_opt {
+                .Some(v) => {
+                    let s = ""
+                    std.text.push_u64(mut s, v.len())
+                    s
+                },
+                .None => {
+                    if st.nounset && !is_special_nounset_exempt(name) {
+                        bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                        st.should_exit = true
+                        st.exit_code = 1
+                    }
+                    "0"
+                },
+            }
         },
         .Default(fallback) => {
             match val_opt {
@@ -202,11 +260,66 @@ fn expand_param(name: str, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) ->
                     let text = if m.len() > 0 { m } else { "parameter null or not set" }
                     bsh.sys.write_stderr("bsh: $name: $text\n")
                     st.last_status = 1
+                    st.should_exit = true
+                    st.exit_code = 1
                     ""
                 },
             }
         },
+        .TrimPrefixShort(pat_w) => {
+            let v = val_opt ?? ""
+            let pat = expand_word_pattern(pat_w, mut st)
+            bsh.pattern.strip_prefix_short(v, pat)
+        },
+        .TrimPrefixLong(pat_w) => {
+            let v = val_opt ?? ""
+            let pat = expand_word_pattern(pat_w, mut st)
+            bsh.pattern.strip_prefix_long(v, pat)
+        },
+        .TrimSuffixShort(pat_w) => {
+            let v = val_opt ?? ""
+            let pat = expand_word_pattern(pat_w, mut st)
+            bsh.pattern.strip_suffix_short(v, pat)
+        },
+        .TrimSuffixLong(pat_w) => {
+            let v = val_opt ?? ""
+            let pat = expand_word_pattern(pat_w, mut st)
+            bsh.pattern.strip_suffix_long(v, pat)
+        },
     }
+}
+
+fn escape_glob_chars(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '*' || c == '?' || c == '[' || c == ']' || c == '\\' {
+            out.push_byte('\\')
+        }
+        out.push_byte(c)
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Expands a Word into a pattern string where quoted parts have glob metacharacters escaped.
+fn expand_word_pattern(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    let out = ""
+    for p in w.parts {
+        match p {
+            .SingleQuoted(s) => out.push(escape_glob_chars(s)),
+            .DoubleQuoted(inner) => {
+                let s = ""
+                for ip in inner {
+                    s.push(expand_part(ip, mut st))
+                }
+                out.push(escape_glob_chars(s))
+            },
+            _ => out.push(expand_part(p, mut st)),
+        }
+    }
+    out
 }
 
 fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
@@ -555,11 +668,352 @@ fn builtin_test(args: Vec<str>, bracket: bool) -> i32 needs { bsh.sys.Native } {
     if final_res { 0 } else { 1 }
 }
 
+fn normalize_sig_name(raw: str) -> Option<(str, i32)> {
+    let s = if raw.starts_with("SIG") { raw[3..raw.len()].clone() } else { raw.clone() }
+    if s == "0" || s == "EXIT" { return .Some(("EXIT", 0)) }
+    if s == "1" || s == "HUP" { return .Some(("HUP", 1)) }
+    if s == "2" || s == "INT" { return .Some(("INT", 2)) }
+    if s == "3" || s == "QUIT" { return .Some(("QUIT", 3)) }
+    if s == "13" || s == "PIPE" { return .Some(("PIPE", 13)) }
+    if s == "14" || s == "ALRM" { return .Some(("ALRM", 14)) }
+    if s == "15" || s == "TERM" { return .Some(("TERM", 15)) }
+    .None
+}
+
+fn sig_num_to_name(num: i32) -> Option<str> {
+    if num == 1 { return .Some("HUP") }
+    if num == 2 { return .Some("INT") }
+    if num == 3 { return .Some("QUIT") }
+    if num == 13 { return .Some("PIPE") }
+    if num == 14 { return .Some("ALRM") }
+    if num == 15 { return .Some("TERM") }
+    .None
+}
+
+pub fn run_exit_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    if st.in_exit_trap {
+        return
+    }
+    let action_opt = st.traps.get_cloned("EXIT")
+    if action_opt is .Some(action) {
+        if action.len() > 0 {
+            st.in_exit_trap = true
+            let saved_exit = st.should_exit
+            let saved_code = st.exit_code
+            let saved_last = st.last_status
+            st.should_exit = false
+            let _ = eval_str(mut st, action)
+            st.should_exit = saved_exit
+            st.exit_code = saved_code
+            st.last_status = saved_last
+            st.in_exit_trap = false
+        }
+    }
+}
+
+fn check_pending_traps(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    let mask = bsh.sys.Native.take_pending_signals()
+    if mask == 0 {
+        return
+    }
+    let sig: i32 = 1
+    while sig < 32 {
+        let bit: u64 = 1u64 << sig.to_u64()
+        if (mask & bit) != 0 {
+            if sig_num_to_name(sig) is .Some(name) {
+                if st.traps.get_cloned(name) is .Some(action) {
+                    if action.len() > 0 {
+                        let _ = eval_str(mut st, action)
+                    }
+                }
+            }
+        }
+        sig = sig + 1
+    }
+}
+
+fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    if args.len() <= 1 {
+        st.traps.for_each { k, v =>
+            bsh.sys.write_stdout("trap -- '$v' $k\n")
+        }
+        return 0
+    }
+    if args.len() == 2 {
+        // `trap SIG` resets SIG to default
+        let .Some(info) = normalize_sig_name(args[1]) else {
+            bsh.sys.write_stderr("bsh: trap: ${args[1]}: invalid signal specification\n")
+            return 1
+        }
+        let _ = st.traps.remove(info.0)
+        if info.1 > 0 {
+            let _ = bsh.sys.Native.set_signal_mode(info.1, 0)
+        }
+        return 0
+    }
+    let action = args[1]
+    let i: u64 = 2
+    while i < args.len() {
+        let .Some(info) = normalize_sig_name(args[i]) else {
+            bsh.sys.write_stderr("bsh: trap: ${args[i]}: invalid signal specification\n")
+            return 1
+        }
+        if action == "-" {
+            let _ = st.traps.remove(info.0)
+            if info.1 > 0 {
+                let _ = bsh.sys.Native.set_signal_mode(info.1, 0)
+            }
+        } else if action.len() == 0 {
+            st.traps.insert(info.0.clone(), "")
+            if info.1 > 0 {
+                let _ = bsh.sys.Native.set_signal_mode(info.1, 1)
+            }
+        } else {
+            st.traps.insert(info.0.clone(), action.clone())
+            if info.1 > 0 {
+                let _ = bsh.sys.Native.set_signal_mode(info.1, 2)
+            }
+        }
+        i = i + 1
+    }
+    0
+}
+
+fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let raw = false
+    let idx: u64 = 1
+    while idx < args.len() && args[idx].starts_with("-") && args[idx].len() > 1 {
+        if args[idx] == "-r" {
+            raw = true
+            idx = idx + 1
+        } else if args[idx] == "--" {
+            idx = idx + 1
+            break
+        } else {
+            idx = idx + 1
+        }
+    }
+    let var_names = Vec.new<str>()
+    while idx < args.len() {
+        var_names.push(args[idx].clone())
+        idx = idx + 1
+    }
+    if var_names.len() == 0 {
+        var_names.push("REPLY")
+    }
+
+    let line = std.bytes.Bytes.new()
+    let ch = std.bytes.Bytes.zeroed(1)
+    let got_eof = false
+    let escaped = false
+    loop {
+        let n = bsh.sys.Native.read_fd(0, mut ch.slice_mut(0, 1))
+        if n <= 0 {
+            got_eof = true
+            break
+        }
+        let b = ch.view_of()[0]
+        if escaped {
+            escaped = false
+            if b == '\n' {
+                // Line continuation
+                continue
+            }
+            line.push_byte(b)
+            continue
+        }
+        if !raw && b == '\\' {
+            escaped = true
+            continue
+        }
+        if b == '\n' {
+            break
+        }
+        line.push_byte(b)
+    }
+
+    let text = std.text.from_utf8_lossy(line.view_of())
+    let ifs = st.ifs()
+    let nvars = var_names.len()
+    if nvars == 1 {
+        // Trim leading/trailing IFS whitespace only if IFS is non-empty
+        let start: u64 = 0
+        let end = text.len()
+        while start < end && is_ifs_char(text.byte(start), ifs) {
+            start = start + 1
+        }
+        while end > start && is_ifs_char(text.byte(end - 1), ifs) {
+            end = end - 1
+        }
+        st.set_var(var_names[0], text[start..end].clone())
+    } else {
+        let pos: u64 = 0
+        let v_idx: u64 = 0
+        while v_idx < nvars {
+            while pos < text.len() && is_ifs_char(text.byte(pos), ifs) {
+                pos = pos + 1
+            }
+            if v_idx + 1 == nvars {
+                let end = text.len()
+                while end > pos && is_ifs_char(text.byte(end - 1), ifs) {
+                    end = end - 1
+                }
+                st.set_var(var_names[v_idx], text[pos..end].clone())
+            } else {
+                let start = pos
+                while pos < text.len() && !is_ifs_char(text.byte(pos), ifs) {
+                    pos = pos + 1
+                }
+                st.set_var(var_names[v_idx], text[start..pos].clone())
+            }
+            v_idx = v_idx + 1
+        }
+    }
+    if got_eof { 1 } else { 0 }
+}
+
+fn push_hex(mut out: std.bytes.Bytes, val: u64, upper: bool) {
+    if val == 0 {
+        out.push_byte('0')
+        return
+    }
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let tmp = std.bytes.Bytes.new()
+    let v = val
+    while v > 0 {
+        let d = v & 15u64
+        tmp.push_byte(digits.byte(d))
+        v = v >> 4u64
+    }
+    let i = tmp.len()
+    while i > 0 {
+        i = i - 1
+        out.push_byte(tmp.view_of()[i])
+    }
+}
+
+priv fn format_padded(mut out: std.bytes.Bytes, s: str, width: u64, left_align: bool, zero_pad: bool) {
+    if s.len() >= width {
+        out.push_str(s)
+        return
+    }
+    let pad = width - s.len()
+    if left_align {
+        out.push_str(s)
+        let k: u64 = 0
+        while k < pad { out.push_byte(' '); k = k + 1 }
+    } else if zero_pad && s.len() > 0 && s.byte(0) == '-' {
+        out.push_byte('-')
+        let k: u64 = 0
+        while k < pad { out.push_byte('0'); k = k + 1 }
+        out.push_str(s[1..s.len()])
+    } else {
+        let pbyte = if zero_pad { '0' } else { ' ' }
+        let k: u64 = 0
+        while k < pad { out.push_byte(pbyte); k = k + 1 }
+        out.push_str(s)
+    }
+}
+
+fn builtin_printf(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
+    if args.len() <= 1 {
+        return 0
+    }
+    let fmt = args[1]
+    let arg_idx: u64 = 2
+    let out = std.bytes.Bytes.new()
+
+    loop {
+        let start_arg = arg_idx
+        let i: u64 = 0
+        while i < fmt.len() {
+            let c = fmt.byte(i)
+            if c == '\\' && i + 1 < fmt.len() {
+                let nc = fmt.byte(i + 1)
+                if nc == 'n' { out.push_byte('\n'); i = i + 2 }
+                else if nc == 't' { out.push_byte('\t'); i = i + 2 }
+                else if nc == 'r' { out.push_byte('\r'); i = i + 2 }
+                else if nc == '\\' { out.push_byte('\\'); i = i + 2 }
+                else if nc == '"' { out.push_byte('"'); i = i + 2 }
+                else if nc == '\'' { out.push_byte('\''); i = i + 2 }
+                else { out.push_byte(nc); i = i + 2 }
+                continue
+            }
+            if c == '%' {
+                i = i + 1
+                if i < fmt.len() && fmt.byte(i) == '%' {
+                    out.push_byte('%')
+                    i = i + 1
+                    continue
+                }
+                let left_align = false
+                let zero_pad = false
+                while i < fmt.len() {
+                    let fc = fmt.byte(i)
+                    if fc == '-' { left_align = true; i = i + 1 }
+                    else if fc == '0' { zero_pad = true; i = i + 1 }
+                    else { break }
+                }
+                let width: u64 = 0
+                while i < fmt.len() && fmt.byte(i) >= '0' && fmt.byte(i) <= '9' {
+                    width = width * 10 + (fmt.byte(i) - '0').to_u64()
+                    i = i + 1
+                }
+                if i >= fmt.len() { break }
+                let spec = fmt.byte(i)
+                i = i + 1
+                let a = if arg_idx < args.len() {
+                    let v = args[arg_idx].clone()
+                    arg_idx = arg_idx + 1
+                    v
+                } else {
+                    ""
+                }
+                if spec == 's' {
+                    format_padded(mut out, a, width, left_align, false)
+                } else if spec == 'd' || spec == 'i' {
+                    let n = std.num.parse_i64(a.trim()) ?? 0i64
+                    let s = ""
+                    std.text.push_i64(mut s, n)
+                    format_padded(mut out, s, width, left_align, zero_pad)
+                } else if spec == 'u' {
+                    let n = std.num.parse_u64(a.trim()) ?? 0u64
+                    let s = ""
+                    std.text.push_u64(mut s, n)
+                    format_padded(mut out, s, width, left_align, zero_pad)
+                } else if spec == 'x' || spec == 'X' {
+                    let n = std.num.parse_u64(a.trim()) ?? 0u64
+                    let hb = std.bytes.Bytes.new()
+                    push_hex(mut hb, n, spec == 'X')
+                    let hs = std.text.from_utf8_lossy(hb.view_of())
+                    format_padded(mut out, hs, width, left_align, zero_pad)
+                } else if spec == 'c' {
+                    if a.len() > 0 { out.push_byte(a.byte(0)) }
+                } else {
+                    out.push_byte('%')
+                    out.push_byte(spec)
+                }
+                continue
+            }
+            out.push_byte(c)
+            i = i + 1
+        }
+        if arg_idx >= args.len() || arg_idx == start_arg {
+            break
+        }
+    }
+    let _ = bsh.sys.Native.write_fd(1, out.view_of())
+    0
+}
+
 fn try_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
     let name = args[0]
     if name == ":" || name == "true" { return .Some(0) }
     if name == "false" { return .Some(1) }
     if name == "echo" { return .Some(builtin_echo(args)) }
+    if name == "printf" { return .Some(builtin_printf(args)) }
+    if name == "read" { return .Some(builtin_read(args, mut st)) }
+    if name == "trap" { return .Some(builtin_trap(args, mut st)) }
     if name == "pwd" {
         let cwd = bsh.sys.getcwd_str()
         bsh.sys.write_stdout("$cwd\n")
@@ -632,6 +1086,9 @@ fn exec_simple(
     mut st: bsh.state.ShellState,
 ) -> i32 needs { bsh.sys.Native } {
     let args = expand_words(words, mut st)
+    if st.should_exit {
+        return st.exit_code
+    }
 
     // Assignment-only (and/or redirection-only) command
     if args.len() == 0 {
@@ -641,9 +1098,20 @@ fn exec_simple(
         if !ok { return 1 }
         for a in assigns {
             let v = expand_word_single(a.value, mut st)
+            if st.should_exit { return st.exit_code }
             st.set_var(a.name, v)
         }
         return st.last_status
+    }
+
+    if st.xtrace {
+        let line = "+"
+        for a in args {
+            line.push(" ")
+            line.push(a)
+        }
+        line.push("\n")
+        bsh.sys.write_stderr(line)
     }
 
     // Check shell function first
@@ -679,7 +1147,8 @@ fn exec_simple(
 
     // Check builtin
     let is_b = args[0] == ":" || args[0] == "true" || args[0] == "false"
-        || args[0] == "echo" || args[0] == "pwd" || args[0] == "cd"
+        || args[0] == "echo" || args[0] == "printf" || args[0] == "read"
+        || args[0] == "trap" || args[0] == "pwd" || args[0] == "cd"
         || args[0] == "export" || args[0] == "unset" || args[0] == "set"
         || args[0] == "shift" || args[0] == "test" || args[0] == "["
         || args[0] == "exit" || args[0] == "return" || args[0] == "break"
@@ -811,29 +1280,59 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
     if st.stopping() {
         return st.last_status
     }
+    check_pending_traps(mut st)
+    if st.stopping() {
+        return st.last_status
+    }
+    let check_errexit = false
     let code = match cmd {
         .Empty => 0,
-        .Simple { assigns, words, redirs } => exec_simple(assigns, words, redirs, mut st),
-        .Pipeline { negated, cmds } => exec_pipeline(negated, cmds, mut st),
+        .Simple { assigns, words, redirs } => {
+            check_errexit = true
+            exec_simple(assigns, words, redirs, mut st)
+        },
+        .Pipeline { negated, cmds } => {
+            if negated {
+                st.in_cond_depth = st.in_cond_depth + 1
+                let c = exec_pipeline(negated, cmds, mut st)
+                st.in_cond_depth = st.in_cond_depth - 1
+                c
+            } else {
+                check_errexit = true
+                exec_pipeline(negated, cmds, mut st)
+            }
+        },
         .List { first, rest } => {
+            let first_is_cond = rest.len() > 0 && (rest[0].op == .And || rest[0].op == .Or)
+            if first_is_cond { st.in_cond_depth = st.in_cond_depth + 1 }
             let cur = exec_cmd(mut st, first.view())
+            if first_is_cond { st.in_cond_depth = st.in_cond_depth - 1 }
             st.last_status = cur
-            for item in rest {
+            let idx: u64 = 0
+            while idx < rest.len() {
                 if st.stopping() { break }
+                let item = rest[idx]
+                let next_is_cond = idx + 1 < rest.len() && (rest[idx + 1].op == .And || rest[idx + 1].op == .Or)
                 match item.op {
                     .Seq => {
+                        if next_is_cond { st.in_cond_depth = st.in_cond_depth + 1 }
                         cur = exec_cmd(mut st, item.cmd)
+                        if next_is_cond { st.in_cond_depth = st.in_cond_depth - 1 }
                         st.last_status = cur
                     },
                     .And => {
                         if cur == 0 {
+                            if next_is_cond { st.in_cond_depth = st.in_cond_depth + 1 }
                             cur = exec_cmd(mut st, item.cmd)
+                            if next_is_cond { st.in_cond_depth = st.in_cond_depth - 1 }
                             st.last_status = cur
                         }
                     },
                     .Or => {
                         if cur != 0 {
+                            if next_is_cond { st.in_cond_depth = st.in_cond_depth + 1 }
                             cur = exec_cmd(mut st, item.cmd)
+                            if next_is_cond { st.in_cond_depth = st.in_cond_depth - 1 }
                             st.last_status = cur
                         }
                     },
@@ -844,22 +1343,27 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                         }
                     },
                 }
+                idx = idx + 1
             }
             cur
         },
         .Subshell { body, redirs } => {
+            check_errexit = true
             let pid = bsh.sys.Native.fork()
             if pid < 0 {
                 1
             } else if pid == 0 {
                 bsh.sys.Native.reset_child_signals()
+                st.traps.clear()
                 let dummy = RedirGuard.new()
                 if !apply_redirs(redirs, mut st, mut dummy, false) {
                     bsh.sys.Native.exit_now(1)
                 }
                 let c = exec_cmd(mut st, body.view())
-                bsh.sys.Native.exit_now(c)
-                c
+                let fc = if st.should_exit { st.exit_code } else { c }
+                run_exit_trap(mut st)
+                bsh.sys.Native.exit_now(fc)
+                fc
             } else {
                 let s = bsh.sys.Native.waitpid(pid)
                 if s < 0 { 1 } else { s }
@@ -885,7 +1389,9 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 let matched = false
                 let res: i32 = 0
                 for br in branches {
+                    st.in_cond_depth = st.in_cond_depth + 1
                     let c = exec_cmd(mut st, br.cond.view())
+                    st.in_cond_depth = st.in_cond_depth - 1
                     st.last_status = c
                     if st.stopping() {
                         res = c
@@ -916,7 +1422,9 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 st.loop_depth = st.loop_depth + 1
                 let res: i32 = 0
                 loop {
+                    st.in_cond_depth = st.in_cond_depth + 1
                     let c = exec_cmd(mut st, cond.view())
+                    st.in_cond_depth = st.in_cond_depth - 1
                     if st.should_exit || st.should_return {
                         res = c
                         break
@@ -973,12 +1481,41 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 res
             }
         },
+        .Case { word, arms, redirs } => {
+            let guard = RedirGuard.new()
+            if !apply_redirs(redirs, mut st, mut guard, true) {
+                guard.restore()
+                1
+            } else {
+                let subject = expand_word_single(word, mut st)
+                let res: i32 = 0
+                let matched = false
+                for arm in arms {
+                    for pat_w in arm.patterns {
+                        let pat = expand_word_pattern(pat_w, mut st)
+                        if bsh.pattern.match_pattern(pat, subject) {
+                            res = exec_cmd(mut st, arm.body.view())
+                            matched = true
+                            break
+                        }
+                    }
+                    if matched { break }
+                }
+                guard.restore()
+                res
+            }
+        },
         .FuncDef { name, body } => {
             st.funcs.insert(name.clone(), body.get())
             0
         },
     }
     st.last_status = code
+    if check_errexit && st.errexit && st.in_cond_depth == 0 && code != 0 && !st.should_exit {
+        st.should_exit = true
+        st.exit_code = code
+    }
+    check_pending_traps(mut st)
     code
 }
 
