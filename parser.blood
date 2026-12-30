@@ -63,7 +63,7 @@ fn is_valid_var_name(s: str) -> bool {
     true
 }
 
-/// Checks if a Word starts with `NAME=` in its first Literal part and splits it into Assign.
+/// Checks if a Word starts with `NAME=`, `NAME+=`, `NAME[sub]=`, or `NAME[sub]+=` in its first Literal part.
 fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
     if w.parts.len() == 0 {
         return .None
@@ -76,10 +76,26 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
     if eq_idx == 0 {
         return .None
     }
-    let name = first_lit[0..eq_idx].clone()
+    let append = eq_idx >= 2 && first_lit.byte(eq_idx - 1) == '+'
+    let lhs_end = if append { eq_idx - 1 } else { eq_idx }
+    let lhs = first_lit[0..lhs_end]
+
+    let name = ""
+    let subscript: Option<str> = .None
+    let lb = lhs.find("[") ?? lhs.len()
+    if lb < lhs.len() {
+        if lhs.byte(lhs.len() - 1) != ']' || lb == 0 {
+            return .None
+        }
+        name = lhs[0..lb].clone()
+        subscript = .Some(lhs[lb + 1..lhs.len() - 1].clone())
+    } else {
+        name = lhs.clone()
+    }
     if !is_valid_var_name(name) {
         return .None
     }
+
     let val_parts = Vec.new<bsh.ast.WordPart>()
     if eq_idx + 1 < first_lit.len() {
         val_parts.push(.Literal(first_lit[eq_idx + 1..first_lit.len()].clone()))
@@ -89,7 +105,13 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
         val_parts.push(w.parts[i].clone())
         i = i + 1
     }
-    .Some(bsh.ast.Assign { name, value: bsh.ast.Word.new(move val_parts) })
+    .Some(bsh.ast.Assign {
+        name,
+        subscript,
+        append,
+        value: bsh.ast.Word.new(move val_parts),
+        array_items: .None,
+    })
 }
 
 fn is_redir_op(t: bsh.lexer.Token) -> bool {
@@ -672,9 +694,40 @@ fn Parser.parse_cond_primary(mut p: Parser) -> bsh.ast.CondExpr fails { ParseErr
     .NonEmpty(lhs)
 }
 
+fn is_decl_builtin(w: bsh.ast.Word) -> bool {
+    match w.as_plain_literal() {
+        .Some(s) => s == "declare" || s == "typeset" || s == "local" || s == "readonly" || s == "export",
+        .None => false,
+    }
+}
+
+fn Parser.parse_array_literal(mut p: Parser) -> Vec<bsh.ast.Word> fails { ParseError } {
+    p.pos = p.pos + 1 // skip '('
+    let items = Vec.new<bsh.ast.Word>()
+    loop {
+        p.skip_newlines()
+        if p.pos >= p.tokens.len() || p.peek_is_eof() {
+            fail ParseError { msg: "unterminated array literal (...)", incomplete: true }
+        }
+        if p.tokens[p.pos] is .RParen {
+            p.pos = p.pos + 1
+            break
+        }
+        match p.tokens[p.pos] {
+            .Word(w) => {
+                items.push(w.clone())
+                p.pos = p.pos + 1
+            },
+            _ => fail ParseError { msg: "unexpected token in array literal" },
+        }
+    }
+    items
+}
+
 fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     let assigns = Vec.new<bsh.ast.Assign>()
     let words = Vec.new<bsh.ast.Word>()
+    let decl_assigns = Vec.new<bsh.ast.Assign>()
     let redirs = Vec.new<bsh.ast.Redir>()
 
     loop {
@@ -685,23 +738,39 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         }
         match p.tokens[p.pos] {
             .Word(w) => {
+                let wc = w.clone()
                 p.pos = p.pos + 1
                 if words.len() == 0 {
-                    if split_assignment(w) is .Some(a) {
-                        assigns.push(move a)
+                    if split_assignment(wc) is .Some(a) {
+                        let assign = a
+                        if assign.value.parts.len() == 0 && assign.subscript.is_none()
+                            && p.pos < p.tokens.len() && (p.tokens[p.pos] is .LParen) {
+                            assign.array_items = .Some(p.parse_array_literal()?)
+                        }
+                        assigns.push(move assign)
                         continue
                     }
+                } else if is_decl_builtin(words[0]) {
+                    if split_assignment(wc) is .Some(a) {
+                        if a.value.parts.len() == 0 && a.subscript.is_none()
+                            && p.pos < p.tokens.len() && (p.tokens[p.pos] is .LParen) {
+                            let assign = a
+                            assign.array_items = .Some(p.parse_array_literal()?)
+                            decl_assigns.push(move assign)
+                            continue
+                        }
+                    }
                 }
-                words.push(w.clone())
+                words.push(move wc)
             },
             _ => break,
         }
     }
 
-    if assigns.len() == 0 && words.len() == 0 && redirs.len() == 0 {
+    if assigns.len() == 0 && words.len() == 0 && decl_assigns.len() == 0 && redirs.len() == 0 {
         fail ParseError { msg: "unexpected token" }
     }
-    .Simple { assigns, words, redirs }
+    .Simple { assigns, words, decl_assigns, redirs }
 }
 
 pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {

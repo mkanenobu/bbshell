@@ -191,8 +191,137 @@ fn is_special_nounset_exempt(name: str) -> bool {
     name == "?" || name == "$$" || name == "#" || name == "@" || name == "*" || name == "0" || name == "-" || name == "!"
 }
 
-fn expand_param(name: str, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_assoc_key(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    // Strip surrounding quotes if present and expand variables inside the key
+    let s = raw.trim()
+    if s.len() >= 2 && s.byte(0) == '\'' && s.byte(s.len() - 1) == '\'' {
+        return s[1..s.len() - 1].clone()
+    }
+    if s.len() >= 2 && s.byte(0) == '"' && s.byte(s.len() - 1) == '"' {
+        let inner = s[1..s.len() - 1].clone()
+        return expand_heredoc(inner, mut st)
+    }
+    expand_heredoc(s, mut st)
+}
+
+fn slice_str(s: str, off: i64, len_opt: Option<i64>) -> str {
+    let slen = s.len().to_i64()
+    let start_i = if off < 0 { slen + off } else { off }
+    if start_i < 0 || start_i >= slen {
+        return ""
+    }
+    let start = start_i.to_u64()
+    match len_opt {
+        .None => s[start..s.len()].clone(),
+        .Some(l) => {
+            let end_i = if l < 0 { slen + l } else { start_i + l }
+            if end_i <= start_i {
+                return ""
+            }
+            let clamped = if end_i > slen { slen } else { end_i }
+            s[start..clamped.to_u64()].clone()
+        },
+    }
+}
+
+fn slice_vec(items: Vec<str>, off: i64, len_opt: Option<i64>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = items.len().to_i64()
+    let start_i = if off < 0 { n + off } else { off }
+    if start_i < 0 || start_i >= n {
+        return out
+    }
+    let end_i = match len_opt {
+        .None => n,
+        .Some(l) => if l < 0 { n + l } else { start_i + l },
+    }
+    let clamped = if end_i > n { n } else { end_i }
+    let i = start_i
+    while i < clamped {
+        out.push(items[i.to_u64()].clone())
+        i = i + 1
+    }
+    out
+}
+
+priv fn apply_case_mod(s: str, upper: bool, all: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let mod_here = all || i == 0
+        if mod_here && upper && c >= 'a' && c <= 'z' {
+            out.push_byte(c - 32u8)
+        } else if mod_here && !upper && c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32u8)
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn join_with_space(items: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for item in items {
+        if !first { out.push(" ") }
+        out.push(item)
+        first = false
+    }
+    out
+}
+
+fn expand_param(name: str, subscript: Option<str>, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    // Handle whole-array subscripts: ${arr[@]}, ${arr[*]}, ${#arr[@]}, ${!arr[@]}, ${arr[@]:off:len}
+    if subscript is .Some(sub) {
+        if sub == "@" || sub == "*" {
+            match op {
+                .Length => {
+                    let s = ""
+                    std.text.push_u64(mut s, st.array_len(name))
+                    return s
+                },
+                .Keys => {
+                    return join_with_space(st.array_keys(name))
+                },
+                .Slice { offset, length } => {
+                    let off = bsh.arith.eval(offset, mut st) ?? 0i64
+                    let len_opt: Option<i64> = match length {
+                        .Some(ls) => .Some(bsh.arith.eval(ls, mut st) ?? 0i64),
+                        .None => .None,
+                    }
+                    return join_with_space(slice_vec(st.array_values(name), off, len_opt))
+                },
+                _ => {
+                    let vals = st.array_values(name)
+                    let joined = join_with_space(vals)
+                    return expand_scalar_op(name, move (if joined.len() > 0 { .Some(move joined) } else { .None }), op, mut st)
+                },
+            }
+        }
+        let elem_opt: Option<str> = if st.is_assoc(name) {
+            let key = expand_assoc_key(sub, mut st)
+            st.get_assoc_elem(name, key)
+        } else {
+            let idx = bsh.arith.eval(sub, mut st) ?? 0i64
+            st.get_indexed_elem(name, idx)
+        }
+        return expand_scalar_op(name, move elem_opt, op, mut st)
+    }
+
+    if op is .Indirect {
+        let target = st.get_param(name) ?? ""
+        if target.len() == 0 { return "" }
+        return st.get_param(target) ?? ""
+    }
+
     let val_opt = st.get_param(name)
+    expand_scalar_op(name, move val_opt, op, mut st)
+}
+
+fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     match op {
         .Plain => {
             match val_opt {
@@ -224,6 +353,7 @@ fn expand_param(name: str, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) ->
                 },
             }
         },
+        .Keys | .Indirect => val_opt ?? "",
         .Default(fallback) => {
             match val_opt {
                 .Some(v) if v.len() > 0 => v,
@@ -285,6 +415,25 @@ fn expand_param(name: str, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) ->
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
             bsh.pattern.strip_suffix_long(v, pat)
+        },
+        .Slice { offset, length } => {
+            let v = val_opt ?? ""
+            let off = bsh.arith.eval(offset, mut st) ?? 0i64
+            let len_opt: Option<i64> = match length {
+                .Some(ls) => .Some(bsh.arith.eval(ls, mut st) ?? 0i64),
+                .None => .None,
+            }
+            slice_str(v, off, len_opt)
+        },
+        .Replace { pat, rep, all } => {
+            let v = val_opt ?? ""
+            let p = expand_word_pattern(pat, mut st)
+            let r = expand_word_single(rep, mut st)
+            bsh.pattern.replace_pattern(v, p, r, all)
+        },
+        .CaseMod { upper, all } => {
+            let v = val_opt ?? ""
+            apply_case_mod(v, upper, all)
         },
     }
 }
@@ -394,7 +543,7 @@ fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str need
             }
             out
         },
-        .Param { name, op } => expand_param(name, op, mut st),
+        .Param { name, subscript, op } => expand_param(name, subscript, op, mut st),
         .CmdSubst(body) => capture_cmd_subst(body, mut st),
         .ArithSubst(expr) => {
             let n = try { bsh.arith.eval(expr, mut st)? } catch {
@@ -486,17 +635,42 @@ fn has_glob_meta(s: str) -> bool {
     false
 }
 
-fn is_quoted_at_only(w: bsh.ast.Word) -> bool {
-    if w.parts.len() != 1 { return false }
-    match w.parts[0] {
+/// Handles `"$@"`, `"${arr[@]}"`, `"${!arr[@]}"`, `"${arr[@]:off[:len]}"` which produce separate words.
+fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+    if w.parts.len() != 1 { return .None }
+    let param_part: Option<bsh.ast.WordPart> = match w.parts[0] {
         .DoubleQuoted(inner) => {
-            if inner.len() != 1 { return false }
-            match inner[0] {
-                .Param { name, op } => name == "@" && (op is .Plain),
-                _ => false,
-            }
+            if inner.len() == 1 { .Some(inner[0].clone()) } else { .None }
         },
-        _ => false,
+        .Param { .. } => .Some(w.parts[0].clone()),
+        _ => .None,
+    }
+    let .Some(pp) = param_part else { return .None }
+    match pp {
+        .Param { name, subscript, op } => {
+            if name == "@" && subscript.is_none() && (op is .Plain) {
+                return .Some(st.positional.clone())
+            }
+            if subscript is .Some(sub) {
+                if sub == "@" {
+                    match op {
+                        .Plain => return .Some(st.array_values(name)),
+                        .Keys => return .Some(st.array_keys(name)),
+                        .Slice { offset, length } => {
+                            let off = bsh.arith.eval(offset, mut st) ?? 0i64
+                            let len_opt: Option<i64> = match length {
+                                .Some(ls) => .Some(bsh.arith.eval(ls, mut st) ?? 0i64),
+                                .None => .None,
+                            }
+                            return .Some(slice_vec(st.array_values(name), off, len_opt))
+                        },
+                        _ => {},
+                    }
+                }
+            }
+            .None
+        },
+        _ => .None,
     }
 }
 
@@ -512,9 +686,9 @@ pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> V
         }
     }
     for w in braced {
-        if is_quoted_at_only(w) {
-            for p in st.positional {
-                out.push(p.clone())
+        if try_expand_array_word(w, mut st) is .Some(elems) {
+            for e in move elems {
+                out.push(move e)
             }
             continue
         }
@@ -615,12 +789,175 @@ fn builtin_export(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
 }
 
 fn builtin_unset(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let rc: i32 = 0
     let i: u64 = 1
     while i < args.len() {
-        st.unset_var(args[i])
+        let a = args[i]
+        if a == "-v" || a == "-f" {
+            i = i + 1
+            continue
+        }
+        let lb = a.find("[") ?? a.len()
+        if lb < a.len() && a.len() > lb + 1 && a.byte(a.len() - 1) == ']' {
+            let name = a[0..lb].clone()
+            let sub = a[lb + 1..a.len() - 1].clone()
+            if st.is_assoc(name) {
+                let key = expand_assoc_key(sub, mut st)
+                if !st.unset_elem(name, key, .None) { rc = 1 }
+            } else {
+                let idx = bsh.arith.eval(sub, mut st) ?? 0i64
+                if !st.unset_elem(name, sub, .Some(idx)) { rc = 1 }
+            }
+        } else {
+            if !st.unset_var_checked(a) { rc = 1 }
+        }
         i = i + 1
     }
-    0
+    rc
+}
+
+fn parse_assoc_kv(raw: str) -> Option<(str, str)> {
+    if raw.len() < 4 || raw.byte(0) != '[' {
+        return .None
+    }
+    let rb = raw.find("]=") ?? raw.len()
+    if rb >= raw.len() {
+        return .None
+    }
+    .Some((raw[1..rb].clone(), raw[rb + 2..raw.len()].clone()))
+}
+
+fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+    if a.array_items is .Some(items_w) {
+        if st.is_assoc(a.name) {
+            if !a.append {
+                if !st.declare_assoc(a.name) { return false }
+                let _ = st.unset_var_checked(a.name)
+                if !st.declare_assoc(a.name) { return false }
+            }
+            for iw in items_w {
+                let s = expand_word_single(iw, mut st)
+                if parse_assoc_kv(s) is .Some(kv) {
+                    let k = expand_assoc_key(kv.0, mut st)
+                    if !st.set_assoc_elem(a.name, k, kv.1, false) { return false }
+                }
+            }
+            return true
+        }
+        let expanded = expand_words(items_w, mut st)
+        if st.should_exit { return false }
+        if a.append {
+            return st.append_indexed_array(a.name, expanded)
+        }
+        return st.set_indexed_array(a.name, expanded)
+    }
+    let v = expand_word_single(a.value, mut st)
+    if st.should_exit { return false }
+    if a.subscript is .Some(sub) {
+        if st.is_assoc(a.name) {
+            let key = expand_assoc_key(sub, mut st)
+            return st.set_assoc_elem(a.name, key, v, a.append)
+        }
+        let idx = bsh.arith.eval(sub, mut st) ?? 0i64
+        return st.set_indexed_elem(a.name, idx, v, a.append)
+    }
+    if a.append {
+        let cur = st.get_var(a.name) ?? ""
+        cur.push(v)
+        return st.set_var_checked(a.name, cur)
+    }
+    st.set_var_checked(a.name, v)
+}
+
+fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    let cmd = args[0]
+    let is_local = cmd == "local"
+    if is_local && st.scope_stack.len() == 0 {
+        bsh.sys.write_stderr("bsh: local: can only be used in a function\n")
+        return 1
+    }
+    let flag_indexed = false
+    let flag_assoc = false
+    let flag_readonly = cmd == "readonly"
+    let flag_export = false
+    let flag_global = false
+
+    let i: u64 = 1
+    while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
+        let fl = args[i]
+        if fl == "--" { i = i + 1; break }
+        let k: u64 = 1
+        while k < fl.len() {
+            let c = fl.byte(k)
+            if c == 'a' { flag_indexed = true }
+            else if c == 'A' { flag_assoc = true }
+            else if c == 'r' { flag_readonly = true }
+            else if c == 'x' { flag_export = true }
+            else if c == 'g' { flag_global = true }
+            k = k + 1
+        }
+        i = i + 1
+    }
+
+    let make_local = (is_local || (cmd == "declare" || cmd == "typeset") && st.scope_stack.len() > 0) && !flag_global
+    let rc: i32 = 0
+
+    // Process normal scalar / `name=val` / `name` arguments
+    while i < args.len() {
+        let arg = args[i]
+        let eq = arg.find("=") ?? arg.len()
+        if eq < arg.len() {
+            let append = eq >= 2 && arg.byte(eq - 1) == '+'
+            let name = arg[0..(if append { eq - 1 } else { eq })].clone()
+            let val = arg[eq + 1..arg.len()].clone()
+            if make_local { st.mark_local(name) }
+            if flag_indexed {
+                let _ = st.declare_indexed(name)
+            } else if flag_assoc {
+                let _ = st.declare_assoc(name)
+            }
+            let ok = if append {
+                let cur = st.get_var(name) ?? ""
+                cur.push(val)
+                st.set_var_checked(name, cur)
+            } else {
+                st.set_var_checked(name, val)
+            }
+            if !ok { rc = 1 }
+            if flag_export { st.export_var(name, .None) }
+            if flag_readonly { st.set_readonly(name) }
+        } else {
+            let name = arg.clone()
+            if make_local {
+                st.mark_local(name)
+                if !flag_indexed && !flag_assoc {
+                    let _ = st.unset_var_checked(name)
+                }
+            }
+            if flag_indexed {
+                if !st.declare_indexed(name) { rc = 1 }
+            } else if flag_assoc {
+                if !st.declare_assoc(name) { rc = 1 }
+            }
+            if flag_export { st.export_var(name, .None) }
+            if flag_readonly { st.set_readonly(name) }
+        }
+        i = i + 1
+    }
+
+    // Process compound array assignments attached to declare/local/readonly (e.g. `declare -A m=([a]=1)`)
+    for da in decl_assigns {
+        if make_local { st.mark_local(da.name) }
+        if flag_assoc {
+            if !st.declare_assoc(da.name) { rc = 1; continue }
+        } else if flag_indexed {
+            if !st.declare_indexed(da.name) { rc = 1; continue }
+        }
+        if !exec_assign(da, mut st) { rc = 1 }
+        if flag_export { st.export_var(da.name, .None) }
+        if flag_readonly { st.set_readonly(da.name) }
+    }
+    rc
 }
 
 fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
@@ -1316,7 +1653,7 @@ fn builtin_unalias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
     rc
 }
 
-fn try_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
+fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
     let name = args[0]
     if name == ":" || name == "true" { return .Some(0) }
     if name == "false" { return .Some(1) }
@@ -1330,6 +1667,9 @@ fn try_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> Option<i32> need
     if name == "bg" { return .Some(builtin_bg(args, mut st)) }
     if name == "alias" { return .Some(builtin_alias(args, mut st)) }
     if name == "unalias" { return .Some(builtin_unalias(args, mut st)) }
+    if name == "declare" || name == "typeset" || name == "local" || name == "readonly" {
+        return .Some(builtin_declare(args, decl_assigns, mut st))
+    }
     if name == "pwd" {
         let cwd = bsh.sys.getcwd_str()
         bsh.sys.write_stdout("$cwd\n")
@@ -1398,12 +1738,13 @@ fn try_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> Option<i32> need
 fn exec_simple(
     assigns: Vec<bsh.ast.Assign>,
     words: Vec<bsh.ast.Word>,
+    decl_assigns: Vec<bsh.ast.Assign>,
     redirs: Vec<bsh.ast.Redir>,
     mut st: bsh.state.ShellState,
 ) -> i32 needs { bsh.sys.Native } {
     let ps_fd_mark = st.proc_subst_fds.len()
     let ps_pid_mark = st.proc_subst_pids.len()
-    let code = exec_simple_inner(assigns, words, redirs, mut st)
+    let code = exec_simple_inner(assigns, words, decl_assigns, redirs, mut st)
     cleanup_proc_subst(mut st, ps_fd_mark, ps_pid_mark)
     code
 }
@@ -1411,6 +1752,7 @@ fn exec_simple(
 fn exec_simple_inner(
     assigns: Vec<bsh.ast.Assign>,
     words: Vec<bsh.ast.Word>,
+    decl_assigns: Vec<bsh.ast.Assign>,
     redirs: Vec<bsh.ast.Redir>,
     mut st: bsh.state.ShellState,
 ) -> i32 needs { bsh.sys.Native } {
@@ -1425,10 +1767,19 @@ fn exec_simple_inner(
         let ok = apply_redirs(redirs, mut st, mut guard, true)
         guard.restore()
         if !ok { return 1 }
+        let assign_ok = true
         for a in assigns {
-            let v = expand_word_single(a.value, mut st)
+            if !exec_assign(a, mut st) {
+                assign_ok = false
+            }
             if st.should_exit { return st.exit_code }
-            st.set_var(a.name, v)
+        }
+        if !assign_ok {
+            if !st.interactive {
+                st.should_exit = true
+                st.exit_code = 1
+            }
+            return 1
         }
         return st.last_status
     }
@@ -1451,6 +1802,7 @@ fn exec_simple_inner(
             guard.restore()
             return 1
         }
+        st.push_scope()
         let saved_pos = std.mem.take(mut st.positional)
         let new_pos = Vec.new<str>()
         let i: u64 = 1
@@ -1462,6 +1814,7 @@ fn exec_simple_inner(
         let code = exec_cmd(mut st, fn_body)
         st.should_return = false
         st.positional = move saved_pos
+        st.pop_scope()
         guard.restore()
         return code
     }
@@ -1479,11 +1832,12 @@ fn exec_simple_inner(
         || args[0] == "echo" || args[0] == "printf" || args[0] == "read"
         || args[0] == "trap" || args[0] == "jobs" || args[0] == "wait"
         || args[0] == "fg" || args[0] == "bg" || args[0] == "alias"
-        || args[0] == "unalias" || args[0] == "pwd" || args[0] == "cd"
-        || args[0] == "export" || args[0] == "unset" || args[0] == "set"
-        || args[0] == "shift" || args[0] == "test" || args[0] == "["
-        || args[0] == "exit" || args[0] == "return" || args[0] == "break"
-        || args[0] == "continue" || args[0] == "eval"
+        || args[0] == "unalias" || args[0] == "declare" || args[0] == "typeset"
+        || args[0] == "local" || args[0] == "readonly" || args[0] == "pwd"
+        || args[0] == "cd" || args[0] == "export" || args[0] == "unset"
+        || args[0] == "set" || args[0] == "shift" || args[0] == "test"
+        || args[0] == "[" || args[0] == "exit" || args[0] == "return"
+        || args[0] == "break" || args[0] == "continue" || args[0] == "eval"
 
     if is_b {
         let guard = RedirGuard.new()
@@ -1499,7 +1853,7 @@ fn exec_simple_inner(
             st.set_var(temp_names[idx], temp_vals[idx])
             idx = idx + 1
         }
-        let code = try_builtin(args, mut st) ?? 0
+        let code = try_builtin(args, decl_assigns, mut st) ?? 0
         // Restore temp assignments
         idx = 0
         while idx < temp_names.len() {
@@ -1708,9 +2062,7 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
                 let pat = expand_word_regex(rhs, mut st)
                 let m = bsh.sys.regex_match(lv, pat)
                 if m.0 == 1 {
-                    if m.1.len() > 0 {
-                        st.set_var("BASH_REMATCH", m.1[0])
-                    }
+                    let _ = st.set_indexed_array("BASH_REMATCH", m.1)
                     return 0
                 }
                 if m.0 == 2 {
@@ -1752,9 +2104,9 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
     let check_errexit = false
     let code = match cmd {
         .Empty => 0,
-        .Simple { assigns, words, redirs } => {
+        .Simple { assigns, words, decl_assigns, redirs } => {
             check_errexit = true
-            exec_simple(assigns, words, redirs, mut st)
+            exec_simple(assigns, words, decl_assigns, redirs, mut st)
         },
         .Pipeline { negated, cmds } => {
             if negated {

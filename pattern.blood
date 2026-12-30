@@ -181,6 +181,78 @@ pub fn strip_suffix_long(text: str, pat: str) -> str {
     text.clone()
 }
 
+/// `${var/pat/rep}` and `${var//pat/rep}` (including `/#pat` prefix and `/%pat` suffix anchors).
+pub fn replace_pattern(text: str, pat: str, rep: str, all: bool) -> str {
+    if pat.len() == 0 {
+        return text.clone()
+    }
+    // Prefix-anchored: ${var/#pat/rep}
+    if !all && pat.byte(0) == '#' {
+        let p = pat[1..pat.len()]
+        let end = text.len()
+        loop {
+            if text.is_char_boundary(end) && match_pattern(p, text[0..end]) {
+                let out = rep.clone()
+                out.push(text[end..text.len()])
+                return out
+            }
+            if end == 0 { break }
+            end = end - 1
+        }
+        return text.clone()
+    }
+    // Suffix-anchored: ${var/%pat/rep}
+    if !all && pat.byte(0) == '%' {
+        let p = pat[1..pat.len()]
+        let start: u64 = 0
+        while start <= text.len() {
+            if text.is_char_boundary(start) && match_pattern(p, text[start..text.len()]) {
+                let out = text[0..start].clone()
+                out.push(rep)
+                return out
+            }
+            start = start + 1
+        }
+        return text.clone()
+    }
+
+    let out = ""
+    let pos: u64 = 0
+    let n = text.len()
+    while pos < n {
+        if !text.is_char_boundary(pos) {
+            pos = pos + 1
+            continue
+        }
+        // Longest match starting at `pos`
+        let end = n
+        let matched = false
+        while end > pos {
+            if text.is_char_boundary(end) && match_pattern(pat, text[pos..end]) {
+                out.push(rep)
+                pos = end
+                matched = true
+                break
+            }
+            end = end - 1
+        }
+        if matched {
+            if !all {
+                out.push(text[pos..n])
+                return out
+            }
+        } else {
+            let next_pos = pos + 1
+            while next_pos < n && !text.is_char_boundary(next_pos) {
+                next_pos = next_pos + 1
+            }
+            out.push(text[pos..next_pos])
+            pos = next_pos
+        }
+    }
+    out
+}
+
 test "shell pattern matching and prefix/suffix stripping" {
     assert match_pattern("*.tar.gz", "archive.tar.gz")
     assert !match_pattern("*.tar.gz", "archive.zip")
@@ -194,4 +266,9 @@ test "shell pattern matching and prefix/suffix stripping" {
     assert strip_prefix_long(path, "*/") == "bsh"
     assert strip_suffix_short(path, "/*") == "/usr/local/bin"
     assert strip_suffix_long(path, "/*") == ""
+
+    assert replace_pattern("foo-bar-foo", "foo", "baz", false) == "baz-bar-foo"
+    assert replace_pattern("foo-bar-foo", "foo", "baz", true) == "baz-bar-baz"
+    assert replace_pattern("abc123", "#abc", "XYZ", false) == "XYZ123"
+    assert replace_pattern("abc123", "%123", "999", false) == "abc999"
 }
