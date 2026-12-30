@@ -869,10 +869,10 @@ fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { 
     }
     let v = expand_word_single(a.value, mut st)
     if st.should_exit { return false }
-    if a.subscript is .Some(sub) {
+    if a.subscript is .Some(sub_w) {
+        let sub = expand_word_single(sub_w, mut st)
         if st.is_assoc(a.name) {
-            let key = expand_assoc_key(sub, mut st)
-            return st.set_assoc_elem(a.name, key, v, a.append)
+            return st.set_assoc_elem(a.name, sub, v, a.append)
         }
         let idx = bsh.arith.eval(sub, mut st) ?? 0i64
         return st.set_indexed_elem(a.name, idx, v, a.append)

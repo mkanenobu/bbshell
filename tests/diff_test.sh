@@ -122,7 +122,7 @@ run_bash_case "process substitution <()" 'paste -d: <(printf "a\nb\n") <(printf 
 run_bash_case "indexed array literal, spaces, length, negative index" 'arr=(alpha "beta gamma" delta); printf "[%s]" "${arr[@]}"; echo " len=${#arr[@]} last=${arr[-1]}"'
 run_bash_case "indexed array append, sparse indices, unset elem" 'a=(x y); a+=(z); a[5]=five; unset "a[1]"; echo "${!a[@]}" "=>" "${a[@]}"'
 run_bash_case "arithmetic on array elements" 'a=(10 20 30); (( a[1] += 5 )); (( a[0]++ )); echo "${a[0]} ${a[1]} $((a[0] + a[2]))"'
-run_bash_case "associative array declare -A" 'declare -A m=([foo]=1 [bar]=2); m[baz]=3; echo "${m[foo]} ${m[bar]} ${m[baz]} len=${#m[@]}"'
+run_bash_case "associative array declare -A" 'declare -A m=([foo]=1 [bar]=2); k=baz; m[$k]=3; m[k$k]=4; echo "${m[foo]} ${m[bar]} ${m[baz]} ${m[kbaz]} len=${#m[@]}"'
 run_bash_case "BASH_REMATCH capture groups" 's="item-123"; [[ $s =~ ^(item|box)-([0-9]+)$ ]] && echo "${#BASH_REMATCH[@]}:${BASH_REMATCH[0]}:${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"'
 run_bash_case "local dynamic scoping and recursion" 'x=global; inner() { echo "in:$x"; x=modified; }; outer() { local x=local_val; inner; echo "out:$x"; }; outer; echo "top:$x"'
 run_bash_case "local array inside function" 'f() { local -a a=(1 2 3); echo "${a[@]}"; }; a=global; f; echo "$a"'

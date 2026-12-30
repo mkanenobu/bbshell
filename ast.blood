@@ -90,7 +90,7 @@ pub struct Redir {
 
 pub struct Assign {
     name: str
-    subscript: Option<str> = .None
+    subscript: Option<Word> = .None
     append: bool = false
     value: Word
     array_items: Option<Vec<Word>> = .None
