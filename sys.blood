@@ -54,6 +54,7 @@ pub extern service Native {
 
     fn chdir(path: [u8]) -> i32 = "bsh_chdir"
     fn getcwd(mut buf: [u8]) -> i64 = "bsh_getcwd"
+    fn exe_path(mut buf: [u8]) -> i64 = "bsh_exe_path"
     fn gethostname(mut buf: [u8]) -> i64 = "bsh_gethostname"
     fn getenv(name: [u8], mut out: [u8]) -> i64 = "bsh_getenv"
     fn setenv(name: [u8], val: [u8]) -> i32 = "bsh_setenv"
@@ -95,6 +96,23 @@ pub fn getcwd_str() -> str needs { Native } {
     }
     let un = n.to_u64()
     std.text.from_utf8_lossy(buf.view_range(0, un))
+}
+
+pub fn exe_dir() -> str needs { Native } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let n = Native.exe_path(mut buf.slice_mut(0, 4096))
+    if n <= 0 {
+        return ""
+    }
+    let full = std.text.from_utf8_lossy(buf.view_range(0, n.to_u64()))
+    let slash = full.rfind("/") ?? full.len()
+    if slash >= full.len() {
+        return ""
+    }
+    if slash == 0 {
+        return "/"
+    }
+    full[0..slash].clone()
 }
 
 pub fn gethostname_str() -> str needs { Native } {

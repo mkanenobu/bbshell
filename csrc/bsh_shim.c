@@ -715,6 +715,31 @@ int64_t bsh_getcwd(uint8_t *buf, size_t cap) {
     return (int64_t)strlen(r);
 }
 
+int64_t bsh_exe_path(uint8_t *buf, size_t cap) {
+    if (!buf || cap == 0) return -1;
+    char raw[4096];
+    int ok = 0;
+#ifdef __APPLE__
+    uint32_t sz = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &sz) == 0) {
+        ok = 1;
+    }
+#else
+    ssize_t n = readlink("/proc/self/exe", raw, sizeof(raw) - 1);
+    if (n > 0) {
+        raw[n] = '\0';
+        ok = 1;
+    }
+#endif
+    if (!ok) return -1;
+    char resolved[4096];
+    const char *src = realpath(raw, resolved) ? resolved : raw;
+    size_t len = strlen(src);
+    if (len > cap) len = cap;
+    memcpy(buf, src, len);
+    return (int64_t)len;
+}
+
 /* Returns byte length (>= 0) if found (capped to out_cap), or -1 if unset. */
 int64_t bsh_getenv(const uint8_t *name_ptr, size_t name_len,
                    uint8_t *out_ptr, size_t out_cap) {

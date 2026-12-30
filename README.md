@@ -19,7 +19,20 @@ POSIX `sh` / GNU Bash 5.x 互換シェルです。Readline 行エディタ、POS
 - `alias.blood` — コマンド位置・再帰防止・連鎖展開対応のエイリアス展開器
 - `exec.blood` — 逐次スクリプト実行器（`eval_script_streaming`）、Part 単位の UTF-8 対応 IFS 単語分割、グロブ／`globstar` (`**`)／`failglob`／`nullglob`、展開エンジン、`[[ ... ]]`、各種ビルトイン（`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `coproc`, `ulimit`, `caller`, `complete`/`compgen`/`compopt` 等）
 - `readline.blood` — 内蔵 Readline（複数行折り返し描画・`SIGWINCH`・UTF-8/全角幅・Emacs キー・Undo `Ctrl-_`・Kill Ring `Alt-Y`・`Alt-.`・`Ctrl-R`/`Ctrl-S` 最大 23 行候補プレビュー UI・`bind -x` 実行＋`READLINE_LINE`/`READLINE_POINT`（`fzf` 連携対応）・`~/.inputrc` `completion-ignore-case` / `completion-map-case`・プログラム可能 Tab 補完）
+- `comp_plugins.blood` — メインモジュールから分離されたプラガブル補完ローダ（初回 Tab 時の遅延ロード、`.sh` 補完プラグインおよび実行可能プラグイン両対応）
 - `sys.blood` — ネイティブ OS API バインディング
+
+### プラガブル補完プラグイン (`completions/`)
+Tab 補完時に対象コマンドの補完仕様が未登録の場合、以下の優先順でプラグインディレクトリを検索し遅延ロードします。
+1. `$BSH_COMPLETION_DIRS`（コロン区切り）
+2. `$XDG_CONFIG_HOME/bsh/completions`（未設定時は `~/.config/bsh/completions`）
+3. `<bsh バイナリディレクトリ>/completions`（同梱プラグイン）
+
+各コマンド `<cmd>` に対して 2 種類のプラグイン形式をサポートします。
+- `<cmd>.sh` — 標準 Bash 補完スクリプト（初回 Tab 時に一度だけ `source` され、`complete -F ... <cmd>` を登録）
+- `<cmd>`（実行権限 `+x`） — 任意言語の実行可能プラグイン（環境変数 `COMP_LINE`/`COMP_POINT`/`COMP_CWORD`/`COMP_CMD` と引数を受け取り、候補を 1 行ずつ標準出力へ返す）
+
+同梱プラグイン: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `just`, `cargo`（`Makefile` ターゲット、`package.json` の `scripts` 親ディレクトリ探索、`justfile` レシピ、`Cargo.toml` ターゲット等）
 
 ### POSIX システムコールシム
 - `csrc/bsh_shim.c` — OS システムコール層のみの薄いラッパー（`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir`/`stat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`）。`glob`・`regex`・`stdio` には非依存。
@@ -54,9 +67,9 @@ make clean                   # ビルド成果物 (./bsh) を削除
 
 ## 互換性テスト結果
 
-- `make lint`: **0 findings** / `make unit`: **13/13 PASS**
+- `make lint`: **0 findings** / `make unit`: **15/15 PASS**
 - `tests/diff_test.sh`: **172/172 PASS**（GNU Bash 5.3・セルフホスト `./bsh` 双方）
-- `tests/pty_test.py`: **8/8 PASS**
+- `tests/pty_test.py`: **9/9 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
 - `tests/spec_runner.py`（Oils Spec 17 ファイル）: **472/516 (91.5%)**
-- `tests/bash_tests_runner.py`（GNU Bash 5.3 公式 67 スイート）: 7 スイート完全一致（`parser`, `extglob2`, `extglob3`, `glob-bracket`, `invert`, `precedence`, `strip`）
+- `tests/bash_tests_runner.py`（GNU Bash 5.3 公式 67 スイート）: 9 スイート完全一致（`shopt`, `ifs`, `parser`, `extglob2`, `extglob3`, `glob-bracket`, `invert`, `precedence`, `strip`）

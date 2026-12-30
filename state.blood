@@ -97,6 +97,7 @@ pub struct ShellState {
     traps: Map<str, str>
     aliases: Map<str, str>
     completions: Map<str, CompSpec>
+    loaded_comp_plugins: Set<str>
     key_bindings: Map<str, str>
     shell_bindings: Map<str, str>
     rl_completion_ignore_case: bool
@@ -255,6 +256,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         traps: Map.new<str, str>(),
         aliases: Map.new<str, str>(),
         completions: Map.new<str, CompSpec>(),
+        loaded_comp_plugins: Set.new<str>(),
         key_bindings: Map.new<str, str>(),
         shell_bindings: Map.new<str, str>(),
         rl_completion_ignore_case: false,

@@ -252,6 +252,93 @@ def test_fzf_ctrl_r_if_installed():
         close_pty(p, m)
 
 
+def test_pluggable_task_runner_completions():
+    with tempfile.TemporaryDirectory() as td:
+        proj = os.path.join(td, "proj")
+        sub = os.path.join(proj, "src", "app")
+        os.makedirs(sub)
+        with open(os.path.join(proj, "Makefile"), "w") as f:
+            f.write(
+                ".PHONY: build deploy-prod test-unit\n"
+                "CC := clang\n"
+                "build:\n\t@echo build\n"
+                "deploy-prod: build\n\t@echo deploy\n"
+                "test-unit:\n\t@echo test\n"
+            )
+        with open(os.path.join(proj, "package.json"), "w") as f:
+            f.write(
+                '{\n'
+                '  "name": "demo",\n'
+                '  "scripts": {\n'
+                '    "dev": "vite",\n'
+                '    "build": "vite build",\n'
+                '    "lint:fix": "eslint --fix ."\n'
+                '  }\n'
+                '}\n'
+            )
+
+        # Custom user completion directory with both a .sh plugin and an executable plugin
+        custom_dir = os.path.join(td, "my_completions")
+        os.makedirs(custom_dir)
+        with open(os.path.join(custom_dir, "myrun.sh"), "w") as f:
+            f.write(
+                '_comp_myrun() {\n'
+                '  COMPREPLY=( $(compgen -W "custom-task custom-other" -- "${COMP_WORDS[COMP_CWORD]}") )\n'
+                '}\n'
+                'complete -F _comp_myrun myrun\n'
+            )
+        exec_plugin = os.path.join(custom_dir, "exectool")
+        with open(exec_plugin, "w") as f:
+            f.write(
+                "#!/bin/sh\n"
+                "printf '%s\\n' deploy-staging deploy-prod\n"
+            )
+        os.chmod(exec_plugin, 0o755)
+
+        env = make_env(td)
+        env["BSH_COMPLETION_DIRS"] = custom_dir
+
+        # 1. Bundled make.sh plugin from project root
+        p, m = spawn_pty([BSH, "--norc", "-i"], env, cwd=proj)
+        read_all(m, 0.35)
+        os.write(m, b"make dep\t")
+        o_make = read_all(m, 0.4)
+        assert b"make deploy-prod " in o_make, f"make target completion failed: {o_make!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
+
+        # 2. Bundled npm.sh & pnpm.sh walking up from nested subdirectory
+        os.write(m, b"cd src/app\r")
+        read_all(m, 0.25)
+        os.write(m, b"npm run lin\t")
+        o_npm = read_all(m, 0.4)
+        assert b"npm run lint:fix " in o_npm, f"npm run completion failed: {o_npm!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
+
+        os.write(m, b"pnpm de\t")
+        o_pnpm = read_all(m, 0.4)
+        assert b"pnpm dev " in o_pnpm, f"pnpm script completion failed: {o_pnpm!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
+
+        # 3. Custom .sh plugin from BSH_COMPLETION_DIRS
+        os.write(m, b"myrun custom-t\t")
+        o_sh = read_all(m, 0.4)
+        assert b"myrun custom-task " in o_sh, f"custom .sh plugin failed: {o_sh!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
+
+        # 4. Custom executable plugin from BSH_COMPLETION_DIRS
+        os.write(m, b"exectool deploy-s\t")
+        o_ex = read_all(m, 0.4)
+        assert b"exectool deploy-staging " in o_ex, f"custom executable plugin failed: {o_ex!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
+
+        close_pty(p, m)
+
+
 def main():
     print("Running PTY interactive regression tests...")
     run_test("Readline editing, Ctrl-A, and Ctrl-C", test_readline_editing_and_ctrl_c)
@@ -259,6 +346,7 @@ def main():
     run_test("bind -x shell widget with READLINE_LINE/POINT", test_bind_x_shell_widget)
     run_test("~/.inputrc case-insensitive dir/file/LCP completion", test_inputrc_case_insensitive_completion)
     run_test("Programmable completion (complete -F / COMPREPLY)", test_programmable_completion)
+    run_test("Pluggable task-runner completions (make, npm, pnpm, custom plugins)", test_pluggable_task_runner_completions)
     run_test("Dynamic PS1 preserves $? across PROMPT_COMMAND", test_dynamic_ps1_status_and_prompt_command)
     run_test("Interactive background job & wait", test_job_control_bg_and_fg)
     run_test("Live fzf Ctrl-R integration (if installed)", test_fzf_ctrl_r_if_installed)

@@ -1,0 +1,216 @@
+namespace bsh.comp_plugins
+
+/// Request context passed to external executable completion plugins.
+pub struct ExecCompRequest {
+    cmd_name: str
+    cur_word: str
+    prev_word: str
+    words: Vec<str>
+    cword: u64
+    line: str
+    point: u64
+}
+
+/// Extracts a safe command basename for plugin lookup (rejects empty, `.`, `..`, or embedded `/`).
+pub fn sanitize_cmd_name(cmd: str) -> Option<str> {
+    if cmd.len() == 0 {
+        return .None
+    }
+    let slash = cmd.rfind("/") ?? cmd.len()
+    let base = if slash < cmd.len() {
+        cmd[slash + 1..cmd.len()].clone()
+    } else {
+        cmd.clone()
+    }
+    if base.len() == 0 || base == "." || base == ".." || base.contains("/") {
+        return .None
+    }
+    .Some(move base)
+}
+
+priv fn expand_plugin_dir(raw: str, home: str) -> str {
+    if raw == "~" && home.len() > 0 {
+        return home.clone()
+    }
+    if raw.starts_with("~/") && home.len() > 0 {
+        let out = home.clone()
+        out.push(raw[1..raw.len()])
+        return out
+    }
+    raw.clone()
+}
+
+priv fn push_unique_dir(mut dirs: Vec<str>, dir: str) {
+    if dir.len() == 0 { return }
+    for existing in dirs {
+        if existing == dir { return }
+    }
+    dirs.push(dir.clone())
+}
+
+/// Resolves completion plugin search directories in priority order:
+/// 1. `$BSH_COMPLETION_DIRS` (colon-separated)
+/// 2. `$XDG_CONFIG_HOME/bsh/completions` or `$HOME/.config/bsh/completions`
+/// 3. `<bsh-binary-dir>/completions`
+pub fn plugin_dirs(st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+    let dirs = Vec.new<str>()
+    let home = st.get_var("HOME") ?? ""
+
+    if st.get_var("BSH_COMPLETION_DIRS") is .Some(custom) {
+        for seg in custom.split(":") {
+            let trimmed = seg.trim()
+            if trimmed.len() > 0 {
+                push_unique_dir(mut dirs, expand_plugin_dir(trimmed, home))
+            }
+        }
+    }
+
+    let xdg = st.get_var("XDG_CONFIG_HOME") ?? ""
+    if xdg.len() > 0 {
+        let p = xdg.clone()
+        if !p.ends_with("/") { p.push("/") }
+        p.push("bsh/completions")
+        push_unique_dir(mut dirs, p)
+    } else if home.len() > 0 {
+        let p = home.clone()
+        if !p.ends_with("/") { p.push("/") }
+        p.push(".config/bsh/completions")
+        push_unique_dir(mut dirs, p)
+    }
+
+    let bin_dir = bsh.sys.exe_dir()
+    if bin_dir.len() > 0 {
+        let p = bin_dir.clone()
+        if !p.ends_with("/") { p.push("/") }
+        p.push("completions")
+        push_unique_dir(mut dirs, p)
+    }
+
+    dirs
+}
+
+priv fn join_path(dir: str, file: str) -> str {
+    let p = dir.clone()
+    if !p.ends_with("/") { p.push("/") }
+    p.push(file)
+    p
+}
+
+/// Lazily loads a `<cmd>.sh` completion plugin on first Tab completion for `cmd_name`.
+/// Existing user-registered `complete` specs always take precedence.
+pub fn ensure_loaded(cmd_name: str, mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    let .Some(base) = sanitize_cmd_name(cmd_name) else { return }
+    if st.completions.contains(base) || st.loaded_comp_plugins.contains(base) {
+        return
+    }
+    let dirs = plugin_dirs(st)
+    let sh_name = "$base.sh"
+    for dir in dirs {
+        let candidate = join_path(dir, sh_name)
+        // Regular readable file (`stat_test`: 1 = -f, 3 = -r)
+        if bsh.sys.Native.stat_test(candidate, 1) != 0 && bsh.sys.Native.stat_test(candidate, 3) != 0 {
+            let _ = st.loaded_comp_plugins.insert(base.clone())
+            let saved_status = st.last_status
+            let _ = bsh.exec.source_file(candidate, mut st)
+            st.last_status = saved_status
+            return
+        }
+    }
+}
+
+/// Looks up and executes an external executable completion plugin `<dir>/<cmd>` (chmod +x).
+/// The plugin receives `COMP_LINE`, `COMP_POINT`, `COMP_CWORD`, `COMP_CMD` in env and
+/// `[plugin_path, cmd_name, cur_word, prev_word, words...]` as argv, and prints one candidate per line.
+pub fn run_exec_plugin(req: ExecCompRequest, st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+    let .Some(base) = sanitize_cmd_name(req.cmd_name) else { return .None }
+    let dirs = plugin_dirs(st)
+    let found_path: Option<str> = .None
+    for dir in dirs {
+        let candidate = join_path(dir, base)
+        // Regular executable file (`stat_test`: 1 = -f, 5 = -x)
+        if bsh.sys.Native.stat_test(candidate, 1) != 0 && bsh.sys.Native.stat_test(candidate, 5) != 0 {
+            found_path = .Some(move candidate)
+            break
+        }
+    }
+    let .Some(plugin_path) = found_path else { return .None }
+
+    let fds: [i32; 2] = [0, 0]
+    if bsh.sys.Native.pipe(mut fds) != 0 {
+        return .None
+    }
+    let pid = bsh.sys.Native.fork()
+    if pid < 0 {
+        let _ = bsh.sys.Native.close(fds[0])
+        let _ = bsh.sys.Native.close(fds[1])
+        return .None
+    }
+    if pid == 0 {
+        let _ = bsh.sys.Native.close(fds[0])
+        let _ = bsh.sys.Native.dup2(fds[1], 1)
+        let _ = bsh.sys.Native.close(fds[1])
+        let devnull = bsh.sys.Native.open_redir("/dev/null", 1)
+        if devnull >= 0 {
+            let _ = bsh.sys.Native.dup2(devnull, 2)
+            let _ = bsh.sys.Native.close(devnull)
+        }
+        bsh.sys.Native.reset_child_signals()
+        bsh.sys.Native.close_saved_fds()
+        let _ = bsh.sys.Native.setenv("COMP_LINE", req.line)
+        let pt_s = ""
+        std.text.push_u64(mut pt_s, req.point)
+        let _ = bsh.sys.Native.setenv("COMP_POINT", pt_s)
+        let cw_s = ""
+        std.text.push_u64(mut cw_s, req.cword)
+        let _ = bsh.sys.Native.setenv("COMP_CWORD", cw_s)
+        let _ = bsh.sys.Native.setenv("COMP_CMD", base)
+        let argv = Vec.new<str>()
+        argv.push(plugin_path)
+        argv.push(base)
+        argv.push(req.cur_word.clone())
+        argv.push(req.prev_word.clone())
+        for w in req.words {
+            argv.push(w.clone())
+        }
+        let ec = bsh.sys.exec_argv(argv)
+        bsh.sys.Native.exit_now(ec)
+        return .None
+    }
+
+    let _ = bsh.sys.Native.close(fds[1])
+    let raw = bsh.sys.read_all_fd(fds[0])
+    let _ = bsh.sys.Native.close(fds[0])
+    let _ = bsh.sys.Native.waitpid(pid)
+
+    let out = Vec.new<str>()
+    for line in raw.split("\n") {
+        let clean = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+        if clean.len() > 0 {
+            out.push(move clean)
+        }
+    }
+    .Some(move out)
+}
+
+test "sanitize_cmd_name strips path and blocks traversal" {
+    assert (sanitize_cmd_name("make") ?? "") == "make"
+    assert (sanitize_cmd_name("/usr/bin/npm") ?? "") == "npm"
+    assert sanitize_cmd_name("").is_none()
+    assert sanitize_cmd_name(".").is_none()
+    assert sanitize_cmd_name("..").is_none()
+    assert sanitize_cmd_name("foo/..").is_none()
+}
+
+test "plugin_dirs prioritizes BSH_COMPLETION_DIRS over user config and bundled dir" {
+    provide { bsh.sys.Native } {
+        let st = bsh.state.ShellState.new("bsh")
+        st.set_var("HOME", "/tmp/bsh_test_home")
+        st.set_var("XDG_CONFIG_HOME", "")
+        st.set_var("BSH_COMPLETION_DIRS", "/custom/one:~/custom_two")
+        let dirs = plugin_dirs(st)
+        assert dirs.len() >= 3
+        assert dirs[0] == "/custom/one"
+        assert dirs[1] == "/tmp/bsh_test_home/custom_two"
+        assert dirs[2] == "/tmp/bsh_test_home/.config/bsh/completions"
+    }
+}

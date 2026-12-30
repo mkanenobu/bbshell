@@ -1244,11 +1244,16 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
     let out = Vec.new<str>()
     let nospace = false
 
-    // 2. Programmable completion registered via `complete`
+    // 2. Programmable completion registered via `complete` (with lazy pluggable loader)
     if !is_cmd_pos && cmd_name.len() > 0 {
+        bsh.comp_plugins.ensure_loaded(cmd_name, mut st)
+        let lookup_name = bsh.comp_plugins.sanitize_cmd_name(cmd_name) ?? cmd_name.clone()
         let spec_opt: Option<bsh.state.CompSpec> = match st.completions.get_cloned(cmd_name) {
             .Some(sp) => .Some(move sp),
-            .None => st.completions.get_cloned(""),
+            .None => match st.completions.get_cloned(lookup_name) {
+                .Some(sp) => .Some(move sp),
+                .None => st.completions.get_cloned(""),
+            },
         }
         if spec_opt is .Some(spec) {
             nospace = spec.nospace
@@ -1293,6 +1298,27 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
             if out.len() > 0 || !spec.default_fallback {
                 out.sort()
                 return (move out, nospace)
+            }
+        } else {
+            let ereq = bsh.comp_plugins.ExecCompRequest {
+                cmd_name: cmd_name.clone(),
+                cur_word: word.clone(),
+                prev_word: prev_word.clone(),
+                words: words.clone(),
+                cword,
+                line: line.clone(),
+                point: cursor,
+            }
+            if bsh.comp_plugins.run_exec_plugin(ereq, st) is .Some(cands) {
+                for r in cands {
+                    if starts_with_mode(r, word, mode) && seen.insert(r.clone()) {
+                        out.push(r.clone())
+                    }
+                }
+                if out.len() > 0 {
+                    out.sort()
+                    return (move out, false)
+                }
             }
         }
     }
