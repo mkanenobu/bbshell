@@ -52,6 +52,8 @@ pub struct CompSpec {
     func_name: Option<str> = .None
     files: bool = false
     dirs: bool = false
+    nospace: bool = false
+    default_fallback: bool = false
 }
 
 pub struct ShellState {
@@ -95,6 +97,7 @@ pub struct ShellState {
     opt_extglob: bool
     opt_failglob: bool
     glob_failed: bool
+    comp_nospace: bool
     shopt_extra: Map<str, bool>
     lineno: u64
     opt_char_pos: u64
@@ -200,6 +203,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         opt_extglob: false,
         opt_failglob: false,
         glob_failed: false,
+        comp_nospace: false,
         shopt_extra: default_shopt_extra(),
         lineno: 1,
         opt_char_pos: 0,

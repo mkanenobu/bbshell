@@ -217,6 +217,16 @@ fn expand_heredoc(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sy
     out
 }
 
+/// Evaluates a bash arithmetic expression after performing parameter/command expansion when `$` is present.
+fn eval_arith_expanded(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { bsh.arith.ArithError } {
+    let expanded = if expr.contains("$") {
+        expand_prompt_vars(expr, mut st)
+    } else {
+        expr.clone()
+    }
+    bsh.arith.eval(expanded, mut st)?
+}
+
 /// Expands `$VAR`, `${...}`, `$(...)`, and `$((...))` inside a prompt string (when `promptvars` is enabled).
 pub fn expand_prompt_vars(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
     let parts = try {
@@ -348,9 +358,9 @@ fn expand_param(name: str, subscript: Option<str>, op: bsh.ast.ParamOp, mut st: 
                     return join_with_space(st.array_keys(name))
                 },
                 .Slice { offset, length } => {
-                    let off = bsh.arith.eval(offset, mut st) ?? 0i64
+                    let off = eval_arith_expanded(offset, mut st) ?? 0i64
                     let len_opt: Option<i64> = match length {
-                        .Some(ls) => .Some(bsh.arith.eval(ls, mut st) ?? 0i64),
+                        .Some(ls) => .Some(eval_arith_expanded(ls, mut st) ?? 0i64),
                         .None => .None,
                     }
                     return join_with_space(slice_vec(st.array_values(name), off, len_opt))
@@ -376,7 +386,7 @@ fn expand_param(name: str, subscript: Option<str>, op: bsh.ast.ParamOp, mut st: 
             let key = expand_assoc_key(sub, mut st)
             st.get_assoc_elem(name, key)
         } else {
-            let idx = bsh.arith.eval(sub, mut st) ?? 0i64
+            let idx = eval_arith_expanded(sub, mut st) ?? 0i64
             st.get_indexed_elem(name, idx)
         }
         return expand_scalar_op(name, move elem_opt, op, mut st)
@@ -524,9 +534,9 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
         },
         .Slice { offset, length } => {
             let v = val_opt ?? ""
-            let off = bsh.arith.eval(offset, mut st) ?? 0i64
+            let off = eval_arith_expanded(offset, mut st) ?? 0i64
             let len_opt: Option<i64> = match length {
-                .Some(ls) => .Some(bsh.arith.eval(ls, mut st) ?? 0i64),
+                .Some(ls) => .Some(eval_arith_expanded(ls, mut st) ?? 0i64),
                 .None => .None,
             }
             slice_str(v, off, len_opt)
@@ -703,7 +713,7 @@ fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str need
         .Param { name, subscript, op } => expand_param(name, subscript, op, mut st),
         .CmdSubst(body) => capture_cmd_subst(body, mut st),
         .ArithSubst(expr) => {
-            let n = try { bsh.arith.eval(expr, mut st)? } catch {
+            let n = try { eval_arith_expanded(expr, mut st)? } catch {
                 e => {
                     bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
                     0i64
@@ -821,9 +831,9 @@ fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Optio
                         .Plain => return .Some(st.array_values(name)),
                         .Keys => return .Some(st.array_keys(name)),
                         .Slice { offset, length } => {
-                            let off = bsh.arith.eval(offset, mut st) ?? 0i64
+                            let off = eval_arith_expanded(offset, mut st) ?? 0i64
                             let len_opt: Option<i64> = match length {
-                                .Some(ls) => .Some(bsh.arith.eval(ls, mut st) ?? 0i64),
+                                .Some(ls) => .Some(eval_arith_expanded(ls, mut st) ?? 0i64),
                                 .None => .None,
                             }
                             return .Some(slice_vec(st.array_values(name), off, len_opt))
@@ -1511,6 +1521,8 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
     let flag_lower = false
     let flag_upper = false
     let flag_print = false
+    let flag_func_names = false
+    let flag_func_defs = false
 
     let i: u64 = 1
     while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
@@ -1529,9 +1541,42 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             else if c == 'l' { flag_lower = true; flag_upper = false }
             else if c == 'u' { flag_upper = true; flag_lower = false }
             else if c == 'p' { flag_print = true }
+            else if c == 'F' { flag_func_names = true }
+            else if c == 'f' { flag_func_defs = true }
             k = k + 1
         }
         i = i + 1
+    }
+
+    if flag_func_names || flag_func_defs {
+        let rc: i32 = 0
+        if i >= args.len() {
+            let names = Vec.new<str>()
+            st.funcs.for_each { k, _ => names.push(k.clone()) }
+            names.sort()
+            for n in names {
+                if flag_func_names {
+                    bsh.sys.write_stdout("declare -f $n\n")
+                } else {
+                    bsh.sys.write_stdout("$n ()\n{\n    :\n}\n")
+                }
+            }
+            return 0
+        }
+        while i < args.len() {
+            let fn_name = args[i]
+            if st.funcs.contains(fn_name) {
+                if flag_func_names {
+                    bsh.sys.write_stdout("$fn_name\n")
+                } else {
+                    bsh.sys.write_stdout("$fn_name ()\n{\n    :\n}\n")
+                }
+            } else {
+                rc = 1
+            }
+            i = i + 1
+        }
+        return rc
     }
 
     if flag_print {
@@ -1701,7 +1746,7 @@ fn is_builtin_name(name: str) -> bool {
         || name == "typeset" || name == "local" || name == "readonly"
         || name == "shopt" || name == "mapfile" || name == "readarray"
         || name == "command" || name == "builtin" || name == "type"
-        || name == "compgen" || name == "complete" || name == "getopts"
+        || name == "compgen" || name == "complete" || name == "compopt" || name == "getopts"
         || name == "exec" || name == "bind" || name == "pushd"
         || name == "popd" || name == "dirs" || name == "kill"
         || name == "umask" || name == "hash"
@@ -2256,11 +2301,16 @@ fn builtin_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
 
 fn builtin_compgen(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     let wordlist: Option<str> = .None
+    let pre_str = ""
+    let suf_str = ""
     let want_files = false
     let want_dirs = false
     let want_builtins = false
     let want_vars = false
     let want_aliases = false
+    let want_funcs = false
+    let want_cmds = false
+    let want_keywords = false
     let i: u64 = 1
     while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
         let fl = args[i]
@@ -2269,11 +2319,23 @@ fn builtin_compgen(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.
             i = i + 1
             wordlist = .Some(args[i].clone())
             i = i + 1
+        } else if fl == "-P" && i + 1 < args.len() {
+            i = i + 1
+            pre_str = args[i].clone()
+            i = i + 1
+        } else if fl == "-S" && i + 1 < args.len() {
+            i = i + 1
+            suf_str = args[i].clone()
+            i = i + 1
+        } else if (fl == "-o" || fl == "-G" || fl == "-X" || fl == "-F" || fl == "-C") && i + 1 < args.len() {
+            i = i + 2
         } else if fl == "-f" { want_files = true; i = i + 1 }
         else if fl == "-d" { want_dirs = true; i = i + 1 }
         else if fl == "-b" { want_builtins = true; i = i + 1 }
         else if fl == "-v" { want_vars = true; i = i + 1 }
         else if fl == "-a" { want_aliases = true; i = i + 1 }
+        else if fl == "-c" { want_cmds = true; i = i + 1 }
+        else if fl == "-k" { want_keywords = true; i = i + 1 }
         else if fl == "-A" && i + 1 < args.len() {
             i = i + 1
             let act = args[i]
@@ -2282,6 +2344,9 @@ fn builtin_compgen(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.
             else if act == "builtin" { want_builtins = true }
             else if act == "variable" { want_vars = true }
             else if act == "alias" { want_aliases = true }
+            else if act == "function" { want_funcs = true }
+            else if act == "command" { want_cmds = true }
+            else if act == "keyword" { want_keywords = true }
             i = i + 1
         } else {
             i = i + 1
@@ -2295,15 +2360,39 @@ fn builtin_compgen(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.
             if w.starts_with(prefix) { out.push(w.clone()) }
         }
     }
-    if want_builtins {
+    if want_builtins || want_cmds {
         let bnames = bsh.readline.builtin_names()
         for b in bnames {
             if b.starts_with(prefix) { out.push(b.clone()) }
         }
     }
-    if want_aliases {
+    if want_aliases || want_cmds {
         st.aliases.for_each { k, _ =>
             if k.starts_with(prefix) { out.push(k.clone()) }
+        }
+    }
+    if want_funcs || want_cmds {
+        st.funcs.for_each { k, _ =>
+            if k.starts_with(prefix) { out.push(k.clone()) }
+        }
+    }
+    if want_keywords || want_cmds {
+        let kws = Vec.new<str>()
+        kws.push("if"); kws.push("then"); kws.push("else"); kws.push("elif"); kws.push("fi")
+        kws.push("for"); kws.push("while"); kws.push("until"); kws.push("do"); kws.push("done")
+        kws.push("case"); kws.push("esac"); kws.push("in"); kws.push("function"); kws.push("coproc")
+        for kw in kws {
+            if kw.starts_with(prefix) { out.push(kw.clone()) }
+        }
+    }
+    if want_cmds {
+        let path_env = st.get_var("PATH") ?? ""
+        for dir in path_env.split(":") {
+            if dir.len() == 0 { continue }
+            for ent in bsh.sys.list_dir_entries(dir) {
+                if ent.ends_with("/") { continue }
+                if ent.starts_with(prefix) { out.push(ent.clone()) }
+            }
         }
     }
     if want_vars {
@@ -2312,18 +2401,27 @@ fn builtin_compgen(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.
         }
     }
     if want_files || want_dirs {
-        for ent in bsh.sys.list_dir_entries(".") {
+        let slash = prefix.rfind("/") ?? prefix.len()
+        let dir_pre = if slash < prefix.len() { prefix[0..slash + 1].clone() } else { "" }
+        let base_pre = if slash < prefix.len() { prefix[slash + 1..prefix.len()].clone() } else { prefix.clone() }
+        let lookup = if dir_pre.len() == 0 { "." } else { dir_pre.clone() }
+        for ent in bsh.sys.list_dir_entries(lookup) {
             let is_d = ent.ends_with("/")
             let clean = if is_d { ent[0..ent.len() - 1].clone() } else { ent.clone() }
             if want_dirs && !is_d { continue }
-            if clean.starts_with(prefix) { out.push(move clean) }
+            if !base_pre.starts_with(".") && clean.starts_with(".") { continue }
+            if clean.starts_with(base_pre) {
+                let full = dir_pre.clone()
+                full.push(clean)
+                out.push(move full)
+            }
         }
     }
     if out.len() == 0 {
         return 1
     }
     for item in out {
-        bsh.sys.write_stdout("$item\n")
+        bsh.sys.write_stdout("$pre_str$item$suf_str\n")
     }
     0
 }
@@ -2332,17 +2430,21 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
     if args.len() <= 1 {
         st.completions.for_each { k, spec =>
             let line = "complete"
+            if spec.default_fallback { line.push(" -o default") }
+            if spec.nospace { line.push(" -o nospace") }
             if spec.wordlist is .Some(w) { line.push(" -W '$w'") }
             if spec.func_name is .Some(f) { line.push(" -F $f") }
             if spec.files { line.push(" -f") }
             if spec.dirs { line.push(" -d") }
-            line.push(" $k\n")
+            if k.len() == 0 { line.push(" -D\n") } else { line.push(" $k\n") }
             bsh.sys.write_stdout(line)
         }
         return 0
     }
-    let spec = bsh.state.CompSpec { wordlist: .None, func_name: .None, files: false, dirs: false }
+    let spec = bsh.state.CompSpec { wordlist: .None, func_name: .None, files: false, dirs: false, nospace: false, default_fallback: false }
     let remove_mode = false
+    let print_mode = false
+    let is_default_spec = false
     let i: u64 = 1
     while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
         let fl = args[i]
@@ -2355,17 +2457,84 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
             i = i + 1
             spec.func_name = .Some(args[i].clone())
             i = i + 1
+        } else if fl == "-o" && i + 1 < args.len() {
+            i = i + 1
+            let opt = args[i]
+            if opt == "nospace" { spec.nospace = true }
+            else if opt == "default" || opt == "bashdefault" { spec.default_fallback = true }
+            else if opt == "dirnames" { spec.dirs = true }
+            i = i + 1
+        } else if (fl == "-A" || fl == "-G" || fl == "-C" || fl == "-X" || fl == "-P" || fl == "-S") && i + 1 < args.len() {
+            i = i + 2
         } else if fl == "-f" { spec.files = true; i = i + 1 }
         else if fl == "-d" { spec.dirs = true; i = i + 1 }
         else if fl == "-r" { remove_mode = true; i = i + 1 }
+        else if fl == "-p" { print_mode = true; i = i + 1 }
+        else if fl == "-D" { is_default_spec = true; i = i + 1 }
         else { i = i + 1 }
     }
+    if print_mode && i >= args.len() {
+        st.completions.for_each { k, sp =>
+            let line = "complete"
+            if sp.default_fallback { line.push(" -o default") }
+            if sp.nospace { line.push(" -o nospace") }
+            if sp.wordlist is .Some(w) { line.push(" -W '$w'") }
+            if sp.func_name is .Some(f) { line.push(" -F $f") }
+            if sp.files { line.push(" -f") }
+            if sp.dirs { line.push(" -d") }
+            if k.len() == 0 { line.push(" -D\n") } else { line.push(" $k\n") }
+            bsh.sys.write_stdout(line)
+        }
+        return 0
+    }
+    if is_default_spec {
+        if remove_mode {
+            let _ = st.completions.remove("")
+        } else {
+            st.completions.insert("", spec.clone())
+        }
+        return 0
+    }
+    let rc: i32 = 0
     while i < args.len() {
         let cmd = args[i]
-        if remove_mode {
+        if print_mode {
+            match st.completions.get_view(cmd) {
+                .Some(sp) => {
+                    let line = "complete"
+                    if sp.default_fallback { line.push(" -o default") }
+                    if sp.nospace { line.push(" -o nospace") }
+                    if sp.wordlist is .Some(w) { line.push(" -W '$w'") }
+                    if sp.func_name is .Some(f) { line.push(" -F $f") }
+                    if sp.files { line.push(" -f") }
+                    if sp.dirs { line.push(" -d") }
+                    line.push(" $cmd\n")
+                    bsh.sys.write_stdout(line)
+                },
+                .None => { rc = 1 },
+            }
+        } else if remove_mode {
             let _ = st.completions.remove(cmd)
         } else {
             st.completions.insert(cmd.clone(), spec.clone())
+        }
+        i = i + 1
+    }
+    rc
+}
+
+fn builtin_compopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if (a == "-o" || a == "+o") && i + 1 < args.len() {
+            let enable = a == "-o"
+            let opt = args[i + 1]
+            if opt == "nospace" {
+                st.comp_nospace = enable
+            }
+            i = i + 2
+            continue
         }
         i = i + 1
     }
@@ -2377,16 +2546,29 @@ pub struct CompRequest {
     cmd_name: str
     cur_word: str
     prev_word: str
+    words: Vec<str>
+    cword: u64
+    line: str
+    point: u64
 }
 
 /// Runs a `complete -F func` completion function and returns `COMPREPLY` elements.
 pub fn run_comp_func(req: CompRequest, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+    let saved_status = st.last_status
     let _ = st.set_indexed_array("COMPREPLY", Vec.new<str>())
-    let comp_words = Vec.new<str>()
-    comp_words.push(req.cmd_name.clone())
-    comp_words.push(req.cur_word.clone())
-    let _ = st.set_indexed_array("COMP_WORDS", comp_words)
-    st.set_var("COMP_CWORD", "1")
+    let _ = st.set_indexed_array("COMP_WORDS", req.words)
+    let cw_s = ""
+    std.text.push_u64(mut cw_s, req.cword)
+    st.set_var("COMP_CWORD", cw_s)
+    st.set_var("COMP_LINE", req.line)
+    let pt_s = ""
+    std.text.push_u64(mut pt_s, req.point)
+    st.set_var("COMP_POINT", pt_s)
+    st.set_var("COMP_TYPE", "9")
+    st.set_var("COMP_KEY", "9")
+    if st.get_var("COMP_WORDBREAKS").is_none() {
+        st.set_var("COMP_WORDBREAKS", " \t\n\"'><=;|&(:")
+    }
     if st.funcs.get_cloned(req.func_name) is .Some(fn_body) {
         st.push_scope()
         st.func_stack.push(req.func_name.clone())
@@ -2406,6 +2588,7 @@ pub fn run_comp_func(req: CompRequest, mut st: bsh.state.ShellState) -> Vec<str>
         st.sync_funcname()
         st.pop_scope()
     }
+    st.last_status = saved_status
     st.array_values("COMPREPLY")
 }
 
@@ -3727,6 +3910,7 @@ fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.st
     if name == "builtin" { return .Some(builtin_builtin(args, mut st)) }
     if name == "compgen" { return .Some(builtin_compgen(args, st)) }
     if name == "complete" { return .Some(builtin_complete(args, mut st)) }
+    if name == "compopt" { return .Some(builtin_compopt(args, mut st)) }
     if name == "getopts" { return .Some(builtin_getopts(args, mut st)) }
     if name == "bind" { return .Some(builtin_bind(args, mut st)) }
     if name == "dirs" { return .Some(builtin_dirs(args, mut st)) }
@@ -4503,7 +4687,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 1
             } else {
                 if init.trim().len() > 0 {
-                    let _ = try { bsh.arith.eval(init, mut st)? } catch {
+                    let _ = try { eval_arith_expanded(init, mut st)? } catch {
                         e => { bsh.sys.write_stderr("bsh: arithmetic error: $e\n"); 0i64 }
                     }
                 }
@@ -4513,7 +4697,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                     let keep = if cond.trim().len() == 0 {
                         true
                     } else {
-                        let cv = try { bsh.arith.eval(cond, mut st)? } catch {
+                        let cv = try { eval_arith_expanded(cond, mut st)? } catch {
                             e => { bsh.sys.write_stderr("bsh: arithmetic error: $e\n"); 0i64 }
                         }
                         cv != 0
@@ -4531,7 +4715,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                         if st.continue_count > 0 { break }
                     }
                     if step.trim().len() > 0 {
-                        let _ = try { bsh.arith.eval(step, mut st)? } catch {
+                        let _ = try { eval_arith_expanded(step, mut st)? } catch {
                             e => { bsh.sys.write_stderr("bsh: arithmetic error: $e\n"); 0i64 }
                         }
                     }
@@ -4551,7 +4735,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 1
             } else {
                 let c = try {
-                    let v = bsh.arith.eval(expr, mut st)?
+                    let v = eval_arith_expanded(expr, mut st)?
                     if v != 0 { 0 } else { 1 }
                 } catch {
                     e => {

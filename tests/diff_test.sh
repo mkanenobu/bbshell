@@ -197,6 +197,9 @@ run_bash_case "sparse indexed array literals and += append" 'a=([2]=two [5]=five
 run_bash_case "associative array += append and [k]+=v" 'declare -A m=([k1]=v1); m+=([k2]=v2 [k1]+=_x); echo "${m[k1]}:${m[k2]}"'
 run_bash_case "read -t timeout and -u fd" 'read -t 0.05 x < <(sleep 0.25); echo "to=$?"; exec 3<<<"from_fd3"; read -r -u 3 v; exec 3<&-; echo "u=$v"'
 run_bash_case "coproc default COPROC and named coproc" 'coproc { read -r a; echo "def:$a"; }; echo "hi" >&${COPROC[1]}; read -r -u ${COPROC[0]} r1; wait "$COPROC_PID"; coproc MYCP { read -r b; echo "named:$b"; }; echo "yo" >&${MYCP[1]}; read -r -u ${MYCP[0]} r2; wait "$MYCP_PID"; echo "$r1|$r2"'
+run_bash_case "declare -F checks and lists functions" 'my_fn_a() { :; }; my_fn_b() { :; }; declare -F my_fn_a; declare -F no_such_fn_xyz; echo rc=$?; declare -F | grep -E "my_fn_[ab]$" | sort'
+run_bash_case "compgen -P -S -A function and complete -o" 'my_c_fn() { :; }; compgen -P "pre_" -S "_suf" -W "alpha beta" -- a; compgen -A function my_c_; complete -o default -o nospace -F my_c_fn mycmd; complete -p mycmd | grep -q "my_c_fn" && echo comp_ok; compopt -o nospace 2>/dev/null || true'
+run_bash_case "param expansion inside for (( )) and (( ))" 'arr=(x y z); out=""; for ((i=0; i < ${#arr[@]}; i++)); do out+="${arr[i]}"; done; (( ${#arr[@]} == 3 )) && echo "$out:${#arr[@]}"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

@@ -21,6 +21,7 @@ pub enum Key {
     WordLeft,
     WordRight,
     AltY,
+    AltDot,
     CtrlA,
     CtrlB,
     CtrlC,
@@ -33,6 +34,7 @@ pub enum Key {
     CtrlN,
     CtrlP,
     CtrlR,
+    CtrlS,
     CtrlT,
     CtrlU,
     CtrlW,
@@ -343,6 +345,10 @@ pub struct Editor {
     yank_start: u64
     yank_end: u64
     last_was_yank: bool
+    yank_arg_active: bool
+    yank_arg_hist_idx: u64
+    yank_arg_start: u64
+    yank_arg_end: u64
     undo_stack: Vec<UndoSnapshot>
     hist_idx: u64
     draft: str
@@ -364,6 +370,10 @@ pub fn Editor.new() -> Editor {
         yank_start: 0,
         yank_end: 0,
         last_was_yank: false,
+        yank_arg_active: false,
+        yank_arg_hist_idx: 0,
+        yank_arg_start: 0,
+        yank_arg_end: 0,
         undo_stack: Vec.new<UndoSnapshot>(),
         hist_idx: 0,
         draft: "",
@@ -559,6 +569,52 @@ fn Editor.find_history_match(ed: Editor, query: str, from_idx: u64) -> Option<u6
     .None
 }
 
+fn last_word_of_line(line: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 { return "" }
+    let i = trimmed.len()
+    while i > 0 {
+        let c = trimmed.byte(i - 1)
+        if c == ' ' || c == '\t' {
+            break
+        }
+        i = i - 1
+    }
+    trimmed[i..trimmed.len()].clone()
+}
+
+fn Editor.do_yank_last_arg(mut ed: Editor) {
+    if ed.history.len() == 0 { return }
+    if ed.yank_arg_active {
+        if ed.yank_arg_hist_idx == 0 { return }
+        ed.yank_arg_hist_idx = ed.yank_arg_hist_idx - 1
+        let arg = last_word_of_line(ed.history[ed.yank_arg_hist_idx])
+        ed.buf.replace_range(ed.yank_arg_start, ed.yank_arg_end, arg)
+        ed.yank_arg_end = ed.yank_arg_start + arg.len()
+        return
+    }
+    ed.push_undo()
+    let hidx = ed.history.len() - 1
+    let arg = last_word_of_line(ed.history[hidx])
+    let start = ed.buf.cursor
+    ed.buf.insert(arg)
+    ed.yank_arg_active = true
+    ed.yank_arg_hist_idx = hidx
+    ed.yank_arg_start = start
+    ed.yank_arg_end = start + arg.len()
+}
+
+fn Editor.find_history_match_forward(ed: Editor, query: str, from_idx: u64) -> Option<u64> {
+    let i = from_idx
+    while i < ed.history.len() {
+        if query.len() == 0 || ed.history[i].contains(query) {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    .None
+}
+
 fn Editor.update_search(mut ed: Editor, from_idx: u64) {
     ed.search_match = ed.find_history_match(ed.search_query, from_idx)
     if ed.search_match is .Some(idx) {
@@ -589,12 +645,14 @@ fn key_canonical_name(key: Key) -> Option<str> {
         .CtrlN => .Some("\\C-n"),
         .CtrlP => .Some("\\C-p"),
         .CtrlR => .Some("\\C-r"),
+        .CtrlS => .Some("\\C-s"),
         .CtrlT => .Some("\\C-t"),
         .CtrlU => .Some("\\C-u"),
         .CtrlW => .Some("\\C-w"),
         .CtrlY => .Some("\\C-y"),
         .CtrlUnderscore => .Some("\\C-_"),
         .AltY => .Some("\\ey"),
+        .AltDot => .Some("\\e."),
         .WordLeft => .Some("\\eb"),
         .WordRight => .Some("\\ef"),
         _ => .None,
@@ -633,6 +691,7 @@ fn Editor.run_named_action(mut ed: Editor, action: str) -> StepAction {
     }
     if action == "yank" { ed.do_yank(); return .Continue }
     if action == "yank-pop" { ed.do_yank_pop(); return .Continue }
+    if action == "yank-last-arg" { ed.do_yank_last_arg(); return .Continue }
     if action == "undo" { ed.do_undo(); return .Continue }
     if action == "transpose-chars" { ed.push_undo(); ed.buf.transpose_chars(); return .Continue }
     if action == "clear-screen" { return .ClearScreen }
@@ -657,6 +716,17 @@ fn Editor.handle_search_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
                 _ => ed.history.len(),
             }
             ed.update_search(next_from)
+            .Continue
+        },
+        .CtrlS => {
+            let next_from = match ed.search_match {
+                .Some(idx) if idx + 1 < ed.history.len() => idx + 1,
+                _ => 0u64,
+            }
+            ed.search_match = ed.find_history_match_forward(ed.search_query, next_from)
+            if ed.search_match is .Some(idx) {
+                ed.buf.set(ed.history[idx])
+            }
             .Continue
         },
         .Backspace => {
@@ -699,6 +769,9 @@ fn Editor.handle_normal_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
     }
     if !(key is .AltY | .CtrlY | .Resize) {
         ed.last_was_yank = false
+    }
+    if !(key is .AltDot | .Resize) {
+        ed.yank_arg_active = false
     }
     // Check user `bind` keymap first
     if bindings.len() > 0 {
@@ -772,10 +845,11 @@ fn Editor.handle_normal_key(mut ed: Editor, key: Key, bindings: Map<str, str>) -
         },
         .CtrlY => { ed.do_yank(); .Continue },
         .AltY => { ed.do_yank_pop(); .Continue },
+        .AltDot => { ed.do_yank_last_arg(); .Continue },
         .CtrlUnderscore => { ed.do_undo(); .Continue },
         .CtrlT => { ed.push_undo(); ed.buf.transpose_chars(); .Continue },
         .CtrlL => .ClearScreen,
-        .CtrlR => {
+        .CtrlR | .CtrlS => {
             ed.search_mode = true
             ed.search_query = ""
             ed.search_saved_text = ed.buf.text.clone()
@@ -855,7 +929,7 @@ pub fn builtin_names() -> Vec<str> {
     let v = Vec.new<str>()
     v.push("alias"); v.push("bg"); v.push("bind"); v.push("break")
     v.push("builtin"); v.push("cd"); v.push("command"); v.push("compgen")
-    v.push("complete"); v.push("continue"); v.push("declare"); v.push("dirs")
+    v.push("complete"); v.push("compopt"); v.push("continue"); v.push("declare"); v.push("dirs")
     v.push("echo"); v.push("eval"); v.push("exec"); v.push("exit")
     v.push("export"); v.push("false"); v.push("fg"); v.push("getopts")
     v.push("hash"); v.push("history"); v.push("jobs"); v.push("kill")
@@ -885,17 +959,6 @@ fn find_word_start(text: str, cursor: u64) -> u64 {
         i = i - 1
     }
     i
-}
-
-fn first_word_of_command(text: str, up_to: u64) -> str {
-    let trimmed = text[0..up_to].trim()
-    let i: u64 = 0
-    while i < trimmed.len() {
-        let b = trimmed.byte(i)
-        if b == ' ' || b == '\t' { break }
-        i = i + 1
-    }
-    trimmed[0..i].clone()
 }
 
 fn collect_var_completions(word: str, st: bsh.state.ShellState) -> Vec<str> {
@@ -928,18 +991,116 @@ fn collect_var_completions(word: str, st: bsh.state.ShellState) -> Vec<str> {
     out
 }
 
-fn collect_completions(word: str, is_cmd_pos: bool, cmd_name: str, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+/// Splits the active command segment of `line` (up to `cursor`) into `(COMP_WORDS, COMP_CWORD)`.
+fn tokenize_comp_words(line: str, cursor: u64) -> (Vec<str>, u64) {
+    let lim = if cursor <= line.len() { cursor } else { line.len() }
+    let seg_start: u64 = 0
+    let k: u64 = 0
+    let in_sq = false
+    let in_dq = false
+    while k < lim {
+        let c = line.byte(k)
+        if in_sq {
+            if c == '\'' { in_sq = false }
+        } else if in_dq {
+            if c == '\\' && k + 1 < lim { k = k + 2; continue }
+            if c == '"' { in_dq = false }
+        } else {
+            if c == '\\' && k + 1 < lim { k = k + 2; continue }
+            if c == '\'' { in_sq = true }
+            else if c == '"' { in_dq = true }
+            else if c == ';' || c == '|' || c == '&' {
+                seg_start = k + 1
+            }
+        }
+        k = k + 1
+    }
+
+    let words = Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    let has_word = false
+    let i = seg_start
+    in_sq = false
+    in_dq = false
+    while i < lim {
+        let c = line.byte(i)
+        if in_sq {
+            if c == '\'' { in_sq = false }
+            else { cur.push_byte(c) }
+            has_word = true
+            i = i + 1
+        } else if in_dq {
+            if c == '\\' && i + 1 < lim {
+                cur.push_byte(line.byte(i + 1))
+                i = i + 2
+            } else if c == '"' {
+                in_dq = false
+                i = i + 1
+            } else {
+                cur.push_byte(c)
+                i = i + 1
+            }
+            has_word = true
+        } else if c == ' ' || c == '\t' {
+            if has_word {
+                words.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur = std.bytes.Bytes.new()
+                has_word = false
+            }
+            i = i + 1
+        } else if c == '\'' {
+            in_sq = true
+            has_word = true
+            i = i + 1
+        } else if c == '"' {
+            in_dq = true
+            has_word = true
+            i = i + 1
+        } else if c == '\\' && i + 1 < lim {
+            cur.push_byte(line.byte(i + 1))
+            has_word = true
+            i = i + 2
+        } else {
+            cur.push_byte(c)
+            has_word = true
+            i = i + 1
+        }
+    }
+    if has_word {
+        words.push(std.text.from_utf8_lossy(cur.view_of()))
+    } else {
+        words.push("")
+    }
+    let cword = if words.len() > 0 { words.len() - 1 } else { 0u64 }
+    (move words, cword)
+}
+
+fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.ShellState) -> (Vec<str>, bool) needs { bsh.sys.Native } {
     // 1. Variable name completion ($VAR or ${VAR)
     if word.starts_with("$$") && !word.contains("/") {
-        return collect_var_completions(word, st)
+        return (collect_var_completions(word, st), false)
     }
+
+    let tok = tokenize_comp_words(line, cursor)
+    let words = tok.0
+    let cword = tok.1
+    let is_cmd_pos = cword == 0
+    let cmd_name = if words.len() > 0 { words[0].clone() } else { "" }
+    let prev_word = if cword > 0 && cword - 1 < words.len() { words[cword - 1].clone() } else { "" }
 
     let seen = Set.new<str>()
     let out = Vec.new<str>()
+    let nospace = false
 
     // 2. Programmable completion registered via `complete`
     if !is_cmd_pos && cmd_name.len() > 0 {
-        if st.completions.get_cloned(cmd_name) is .Some(spec) {
+        let spec_opt: Option<bsh.state.CompSpec> = match st.completions.get_cloned(cmd_name) {
+            .Some(sp) => .Some(move sp),
+            .None => st.completions.get_cloned(""),
+        }
+        if spec_opt is .Some(spec) {
+            nospace = spec.nospace
+            st.comp_nospace = spec.nospace
             if spec.wordlist is .Some(wl) {
                 for w in wl.split(" ") {
                     let tw = w.trim()
@@ -953,12 +1114,19 @@ fn collect_completions(word: str, is_cmd_pos: bool, cmd_name: str, mut st: bsh.s
                     func_name: fname.clone(),
                     cmd_name: cmd_name.clone(),
                     cur_word: word.clone(),
-                    prev_word: cmd_name.clone(),
+                    prev_word: prev_word.clone(),
+                    words: words.clone(),
+                    cword,
+                    line: line.clone(),
+                    point: cursor,
                 }
                 for r in bsh.exec.run_comp_func(req, mut st) {
-                    if r.starts_with(word) && seen.insert(r.clone()) {
+                    if seen.insert(r.clone()) {
                         out.push(r.clone())
                     }
+                }
+                if st.comp_nospace {
+                    nospace = true
                 }
             }
             if spec.files || spec.dirs {
@@ -970,8 +1138,10 @@ fn collect_completions(word: str, is_cmd_pos: bool, cmd_name: str, mut st: bsh.s
                     }
                 }
             }
-            out.sort()
-            return out
+            if out.len() > 0 || !spec.default_fallback {
+                out.sort()
+                return (move out, nospace)
+            }
         }
     }
 
@@ -1005,7 +1175,7 @@ fn collect_completions(word: str, is_cmd_pos: bool, cmd_name: str, mut st: bsh.s
             }
         }
         out.sort()
-        return out
+        return (move out, false)
     }
 
     // 4. Path completion with shell-escaping for spaces & metacharacters
@@ -1047,22 +1217,22 @@ fn collect_completions(word: str, is_cmd_pos: bool, cmd_name: str, mut st: bsh.s
         }
     }
     out.sort()
-    out
+    (move out, false)
 }
 
 fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
     let ws = find_word_start(ed.buf.text, ed.buf.cursor)
     let word = ed.buf.text[ws..ed.buf.cursor].clone()
-    let is_cmd_pos = ed.buf.text[0..ws].trim().len() == 0
-    let cmd_name = if is_cmd_pos { "" } else { first_word_of_command(ed.buf.text, ws) }
-    let cands = collect_completions(word, is_cmd_pos, cmd_name, mut st)
+    let comp = collect_completions(ed.buf.text, ed.buf.cursor, word, mut st)
+    let cands = comp.0
+    let nospace = comp.1
     if cands.len() == 0 {
         return false
     }
     if cands.len() == 1 {
         ed.push_undo()
         let repl = cands[0].clone()
-        if !repl.ends_with("/") {
+        if !nospace && !repl.ends_with("/") && !repl.ends_with(" ") && !repl.ends_with("=") {
             repl.push(" ")
         }
         ed.buf.replace_range(ws, ed.buf.cursor, repl)
@@ -1169,6 +1339,7 @@ fn read_escape_key() -> Key needs { bsh.sys.Native } {
     if b1 == 'b' || b1 == 'B' { return .WordLeft }
     if b1 == 'f' || b1 == 'F' { return .WordRight }
     if b1 == 'y' || b1 == 'Y' { return .AltY }
+    if b1 == '.' || b1 == '_' { return .AltDot }
     if b1 == 127u8 || b1 == 8u8 { return .CtrlW }
     .Esc
 }
@@ -1193,6 +1364,7 @@ fn read_tty_key() -> Key needs { bsh.sys.Native } {
     if b == 14u8 { return .CtrlN }
     if b == 16u8 { return .CtrlP }
     if b == 18u8 { return .CtrlR }
+    if b == 19u8 { return .CtrlS }
     if b == 20u8 { return .CtrlT }
     if b == 21u8 { return .CtrlU }
     if b == 23u8 { return .CtrlW }
@@ -1435,10 +1607,29 @@ test "readline history navigation and Ctrl-R reverse search" {
     assert ed.buf.text == "dr"
 
     let _ = ed.handle_key(.CtrlR, empty_bind)
-    let _ = ed.handle_key(.Char("f"), empty_bind)
-    let _ = ed.handle_key(.Char("i"), empty_bind)
-    let _ = ed.handle_key(.Char("r"), empty_bind)
+    let _ = ed.handle_key(.Char("e"), empty_bind)
+    let _ = ed.handle_key(.Char("c"), empty_bind)
+    assert ed.buf.text == "echo second"
+    // Repeated Ctrl-R steps to older match; Ctrl-S steps forward again!
+    let _ = ed.handle_key(.CtrlR, empty_bind)
     assert ed.buf.text == "echo first"
+    let _ = ed.handle_key(.CtrlS, empty_bind)
+    assert ed.buf.text == "echo second"
     let act = ed.handle_key(.Enter, empty_bind)
     assert act is .Accept(_)
+
+    // Alt-. (yank-last-arg) inserts last word and cycles backwards through history
+    ed.buf.set("cat ")
+    let _ = ed.handle_key(.AltDot, empty_bind)
+    assert ed.buf.text == "cat second"
+    let _ = ed.handle_key(.AltDot, empty_bind)
+    assert ed.buf.text == "cat status"
+    let _ = ed.handle_key(.AltDot, empty_bind)
+    assert ed.buf.text == "cat first"
+
+    // Multi-word completion tokenizer (COMP_WORDS / COMP_CWORD)
+    let t1 = tokenize_comp_words("git checkout ma", 15)
+    assert t1.0.len() == 3 && t1.0[0] == "git" && t1.0[1] == "checkout" && t1.0[2] == "ma" && t1.1 == 2
+    let t2 = tokenize_comp_words("echo ok && git log ", 19)
+    assert t2.0.len() == 3 && t2.0[0] == "git" && t2.0[1] == "log" && t2.0[2] == "" && t2.1 == 2
 }
