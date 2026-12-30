@@ -276,6 +276,9 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
         } else {
             st.get_var("PS2") ?? "> "
         }
+        if st.shell_pgid > 0 {
+            let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+        }
         let prompt = expand_prompt(raw_prompt, mut st)
         let line = match ed.readline(prompt, mut st) {
             .Line(s) => s,
