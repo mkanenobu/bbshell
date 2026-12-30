@@ -44,6 +44,11 @@ def read_all(fd, timeout=0.45):
 def spawn_pty(args, env, cwd=None, rows=24, cols=80):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def _setup_ctty():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
     proc = subprocess.Popen(
         args,
         stdin=slave,
@@ -51,7 +56,7 @@ def spawn_pty(args, env, cwd=None, rows=24, cols=80):
         stderr=slave,
         cwd=cwd,
         env=env,
-        start_new_session=True,
+        preexec_fn=_setup_ctty,
         close_fds=True,
     )
     os.close(slave)
@@ -339,6 +344,44 @@ def test_pluggable_task_runner_completions():
         close_pty(p, m)
 
 
+def test_interactive_pipeline_job_control():
+    with tempfile.TemporaryDirectory() as td:
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td))
+        read_all(m, 0.35)
+
+        # 1. Ctrl-Z suspends foreground pipeline and returns prompt
+        os.write(m, b"sleep 10 | cat\r")
+        read_all(m, 0.25)
+        os.write(m, b"\x1a")
+        o_stop = read_all(m, 0.45)
+        assert b"Stopped" in o_stop, f"pipeline Ctrl-Z did not stop job: {o_stop!r}"
+        assert b"BBSHELL$ " in o_stop, f"prompt did not return after pipeline Ctrl-Z: {o_stop!r}"
+
+        # 2. jobs lists the stopped pipeline
+        os.write(m, b"jobs\r")
+        o_jobs = read_all(m, 0.35)
+        assert b"[1]" in o_jobs and b"Stopped" in o_jobs, f"jobs missing stopped pipeline: {o_jobs!r}"
+
+        # 3. fg resumes the pipeline, and Ctrl-C cleanly kills all stages and returns prompt
+        os.write(m, b"fg\r")
+        read_all(m, 0.25)
+        os.write(m, b"\x03")
+        o_int = read_all(m, 0.45)
+        assert b"BBSHELL$ " in o_int, f"prompt did not return after fg + Ctrl-C: {o_int!r}"
+
+        # 4. Direct Ctrl-C on foreground pipeline terminates immediately
+        os.write(m, b"sleep 10 | cat\r")
+        read_all(m, 0.25)
+        os.write(m, b"\x03")
+        o_int2 = read_all(m, 0.45)
+        assert b"BBSHELL$ " in o_int2, f"prompt did not return after direct pipeline Ctrl-C: {o_int2!r}"
+
+        os.write(m, b"echo pipe_jc_ok\r")
+        o_ok = read_all(m, 0.35)
+        assert b"pipe_jc_ok" in o_ok, f"shell unresponsive after pipeline job control: {o_ok!r}"
+        close_pty(p, m)
+
+
 def main():
     print("Running PTY interactive regression tests...")
     run_test("Readline editing, Ctrl-A, and Ctrl-C", test_readline_editing_and_ctrl_c)
@@ -349,6 +392,7 @@ def main():
     run_test("Pluggable task-runner completions (make, npm, pnpm, custom plugins)", test_pluggable_task_runner_completions)
     run_test("Dynamic PS1 preserves $? across PROMPT_COMMAND", test_dynamic_ps1_status_and_prompt_command)
     run_test("Interactive background job & wait", test_job_control_bg_and_fg)
+    run_test("Interactive pipeline job control (Ctrl-Z, jobs, fg, Ctrl-C)", test_interactive_pipeline_job_control)
     run_test("Live fzf Ctrl-R integration (if installed)", test_fzf_ctrl_r_if_installed)
     print(f"\nPTY Summary: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

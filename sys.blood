@@ -35,6 +35,7 @@ pub extern service Native {
     fn waitpid(pid: i32) -> i32 = "bbshell_waitpid"
 
     fn pipe(mut fds: [i32]) -> i32 = "bbshell_pipe"
+    fn open_heredoc_fd(data: [u8]) -> i32 = "bbshell_open_heredoc_fd"
     fn dup(oldfd: i32) -> i32 = "bbshell_dup"
     fn close_saved_fds() = "bbshell_close_saved_fds"
     fn dup2(oldfd: i32, newfd: i32) -> i32 = "bbshell_dup2"

@@ -479,6 +479,64 @@ int32_t bbshell_pipe(int32_t *fds, size_t len) {
     return 0;
 }
 
+static int write_all_loop(int fd, const uint8_t *data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+/*
+ * Returns a readable FD containing `data[0..len]`.
+ * Uses an in-memory pipe for small payloads (<= 4096 bytes) and an immediately
+ * unlinked temporary file for larger payloads to prevent OS pipe-buffer deadlocks.
+ */
+int32_t bbshell_open_heredoc_fd(const uint8_t *data, size_t len) {
+    if (len <= 4096) {
+        int p[2];
+        if (pipe(p) != 0) return -1;
+        if (len > 0 && write_all_loop(p[1], data, len) != 0) {
+            close(p[0]);
+            close(p[1]);
+            return -1;
+        }
+        close(p[1]);
+        return (int32_t)p[0];
+    }
+
+    const char *tmpdir = getenv("TMPDIR");
+    if (!tmpdir || tmpdir[0] == '\0') tmpdir = "/tmp";
+    size_t tlen = strlen(tmpdir);
+    while (tlen > 1 && tmpdir[tlen - 1] == '/') tlen--;
+
+    const char *suffix = "/bbshell_hd_XXXXXX";
+    size_t slen = strlen(suffix);
+    char *path = (char *)malloc(tlen + slen + 1);
+    if (!path) return -1;
+    memcpy(path, tmpdir, tlen);
+    memcpy(path + tlen, suffix, slen + 1);
+
+    int fd = mkstemp(path);
+    if (fd >= 0) {
+        unlink(path);
+    }
+    free(path);
+    if (fd < 0) return -1;
+
+    if (write_all_loop(fd, data, len) != 0 || lseek(fd, 0, SEEK_SET) < 0) {
+        close(fd);
+        return -1;
+    }
+    return (int32_t)fd;
+}
+
 static int32_t g_saved_fds[64];
 static size_t g_saved_fd_count = 0;
 

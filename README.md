@@ -39,7 +39,7 @@ Tab 補完時に対象コマンドの補完仕様が未登録の場合、以下�
 
 ### テストスイート
 - `Makefile` — ビルド・検査・全テスト実行のタスクランナー
-- `tests/diff_test.sh` — POSIX + Bash 拡張 + CLI の差分テスト（172 ケース、GNU Bash & セルフホスト `./bbshell` 両対応）
+- `tests/diff_test.sh` — POSIX + Bash 拡張 + CLI の差分テスト（173 ケース、GNU Bash & セルフホスト `./bbshell` 両対応）
 - `tests/pty_test.py` — 対話 PTY 回帰テスト（Readline、`Ctrl-R` 23 行プレビュー、`bind -x` / `fzf`、`~/.inputrc` 大文字小文字無視補完、`complete -F`、`PROMPT_COMMAND`、ジョブ制御）
 - `tests/fuzz_diff.py` — GNU Bash 5.x と出力・終了コードを比較する文法ベース Differential Fuzzer
 - `tests/spec_runner.py` & `tests/spec/*.test.sh` — Oils (OSH) 仕様テスト 17 ファイル（516 ケース）の比較ランナー
@@ -68,8 +68,8 @@ make clean                   # ビルド成果物 (./bbshell) を削除
 ## 互換性テスト結果
 
 - `make lint`: **0 findings** / `make unit`: **15/15 PASS**
-- `tests/diff_test.sh`: **172/172 PASS**（GNU Bash 5.3・セルフホスト `./bbshell` 双方）
-- `tests/pty_test.py`: **9/9 PASS**
+- `tests/diff_test.sh`: **173/173 PASS**（GNU Bash 5.3・セルフホスト `./bbshell` 双方）
+- `tests/pty_test.py`: **10/10 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
 - `tests/spec_runner.py`（Oils Spec 17 ファイル）: **472/516 (91.5%)**
 - `tests/bash_tests_runner.py`（GNU Bash 5.3 公式 67 スイート）: 9 スイート完全一致（`shopt`, `ifs`, `parser`, `extglob2`, `extglob3`, `glob-bracket`, `invert`, `precedence`, `strip`）
