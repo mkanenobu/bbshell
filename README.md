@@ -8,15 +8,15 @@
 - `csrc/bsh_shim.c` — POSIX (`termios` rawモード / `fork` / `execvp` / `waitpid` / `pipe` / `dup2` / `open` / `glob` / `regex` 等) の薄い C シム
 - `sys.blood` — Blood `extern service Native` バインディング
 - `readline.blood` — 純 Blood 製 Readline（UTF-8/全角幅対応・Emacs キーバインド・kill/yank・履歴・`Ctrl-R` 逆検索・Tab 補完）
-- `pattern.blood` — POSIX シェルパターンマッチ (`*`, `?`, `[...]`) と前方/後方マッチ削除
+- `pattern.blood` — POSIX シェルパターンマッチ (`*`, `?`, `[...]`)、前方/後方削除、置換、bash `extglob` (`?`/`*`/`+`/`@`/`!`)
 - `brace.blood` — bash ブレース展開 (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, ネスト対応)
 - `alias.blood` — コマンド位置・再帰防止・末尾スペース連鎖対応のエイリアス展開器
 - `ast.blood` — `Word = Vec<WordPart>` を採用した拡張しやすい AST
-- `lexer.blood` — クォート・ANSI-C `$'...'`・展開・IO番号・ヒアドキュメント・`((...))`・`<(...)`・`=~` 正規表現モード・未完了入力検出対応の字句解析器
-- `parser.blood` — 再帰下降パーサ（パイプ・リダイレクト・`&`・`if`/`while`/`for`/`for ((...))`/`case`/`[[ ... ]]`/`(( ... ))`・関数定義）
-- `state.blood` — スカラー・配列・連想配列・nameref (`declare -n`)・`readonly`・動的スコープ (`local`)・`shopt`・`FUNCNAME`/`PIPESTATUS`・補完仕様 (`complete`)・trap・alias・ジョブテーブル管理
+- `lexer.blood` — クォート・ANSI-C `$'...'`・展開・IO番号・`&>`/`&>>`/`|&`・ヒアドキュメント・`((...))`・`<(...)`・`=~` 正規表現・`extglob`・行番号・未完了入力検出対応の字句解析器
+- `parser.blood` — 再帰下降パーサ（パイプ/`|&`・リダイレクト・`&`・`if`/`while`/`for`/`for ((...))`/`case`/`[[ ... ]]`/`(( ... ))`・`function` 定義）
+- `state.blood` — スカラー・配列・連想配列・nameref (`declare -n`)・`readonly`・動的スコープ (`local`)・`shopt`・`LINENO`/`FUNCNAME`/`BASH_SOURCE`/`PIPESTATUS`・補完仕様 (`complete`)・trap・alias・ジョブテーブル管理
 - `arith.blood` — `$((...))` / `((...))` 算術式評価器（配列要素・`++`/`--`・ビット演算・カンマ・16進/8進対応）
-- `exec.blood` — 展開エンジン（ブレース・配列/連想配列・スライス・置換・大小文字・間接参照・プロセス置換・IFS・glob）・`[[ ... ]]`（`=~` + `BASH_REMATCH`）・`pipefail`/`lastpipe`・`shopt`/`source`/`mapfile`/`command`/`builtin`/`type`/`compgen`/`complete` 実行器
+- `exec.blood` — 展開エンジン・`[[ ... ]]`（`=~` + `BASH_REMATCH`）・`pipefail`/`lastpipe`・`trap EXIT/ERR/DEBUG/RETURN`・`shopt`/`source`/`mapfile`/`getopts`/`exec`/`command`/`builtin`/`type`/`compgen`/`complete` 実行器
 - `main.blood` — `PS1`/`PS2` 複数行継続対応の Readline 対話 REPL / `-c` / スクリプトファイル / stdin 実行エントリ
 - `tests/diff_test.sh` — 本家 `bash --posix` との差分テスト
 

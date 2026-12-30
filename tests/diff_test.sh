@@ -147,6 +147,19 @@ run_bash_case "type -t classifies alias/keyword/function/builtin/file" 'shopt -s
 run_bash_case "FUNCNAME call stack" 'inner() { echo "${FUNCNAME[0]}<-${FUNCNAME[1]}"; }; outer() { inner; }; outer'
 run_bash_case "compgen -W word completion" 'compgen -W "start stop status restart" st | sort | tr "\n" ","'
 
+# Step 5: Deep bash compatibility
+run_bash_case "&> and &>> redirect stdout and stderr" 'f=/tmp/bsh_both_$$; { echo out1; echo err1 >&2; } &> "$f"; { echo out2; echo err2 >&2; } &>> "$f"; sort "$f"; rm -f "$f"'
+run_bash_case "|& pipes stdout and stderr" '{ echo out; echo err >&2; } |& sort'
+run_bash_case "function keyword syntax" 'function f1 { echo "a:$1"; }; function f2() { echo "b:$1"; }; f1 hi; f2 bye'
+run_bash_case "extglob in [[ == ]], case, and param replace" $'shopt -s extglob\n[[ "foo.c" == @(foo|bar).c ]] && echo eq1; [[ "hello.tmp" == !(*.tmp) ]] || echo eq2; case "abbaz" in +(a|b)z) echo case_ok ;; esac; s="xaaaby"; echo "${s//+(a|b)/_}"'
+run_bash_case "trap ERR and set -E errtrace" 'trap "echo err_caught" ERR; if false; then :; fi; false; echo after; set -E; f() { false; }; f'
+run_bash_case "trap RETURN on sourced script and set -T func" 'set -T; trap "echo ret_hit" RETURN; f() { echo in_f; }; f; echo done'
+run_bash_case "trap DEBUG runs before each command" 'n=0; trap "((n++))" DEBUG; echo a; echo b; echo "count=$n"'
+run_bash_case "getopts bundled flags, args, and silent errors" 'set -- -ab -f hello -fworld -x -- rest; while getopts ":abf:" opt; do echo "$opt:${OPTARG:-}"; done; shift $((OPTIND - 1)); echo "rem:$*"'
+run_bash_case "LINENO tracks source line numbers" $'echo $LINENO\necho $LINENO\necho $LINENO'
+run_bash_case "BASH_SOURCE inside sourced script" 'f=/tmp/bsh_src2_test.sh; echo "echo \${BASH_SOURCE[0]}" > "$f"; source "$f"; rm -f "$f"'
+run_bash_case "exec permanent fd redirection" 'f=/tmp/bsh_execfd_$$; exec 3>"$f"; echo line1 >&3; echo line2 >&3; exec 3>&-; cat "$f"; rm -f "$f"'
+
 echo ""
 echo "Summary: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

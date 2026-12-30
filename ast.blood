@@ -78,6 +78,8 @@ pub enum RedirKind {
     DupIn,
     HereDoc,
     HereString,
+    WriteBoth,
+    AppendBoth,
 }
 
 pub struct Redir {
@@ -134,10 +136,12 @@ pub enum Cmd {
         words: Vec<Word>,
         decl_assigns: Vec<Assign>,
         redirs: Vec<Redir>,
+        line: u64,
     },
     Pipeline {
         negated: bool,
         cmds: Vec<Cmd>,
+        merge_stderr: Vec<bool>,
     },
     List {
         first: Box<Cmd>,
@@ -181,10 +185,12 @@ pub enum Cmd {
     ArithCmd {
         expr: str,
         redirs: Vec<Redir>,
+        line: u64,
     },
     CondCmd {
         expr: Box<CondExpr>,
         redirs: Vec<Redir>,
+        line: u64,
     },
     Case {
         word: Word,

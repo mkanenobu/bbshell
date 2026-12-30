@@ -8,11 +8,16 @@ pub struct ParseError {
 
 struct Parser {
     tokens: Vec<bsh.lexer.Token>
+    lines: Vec<u64>
     pos: u64
 }
 
-fn Parser.new(move tokens: Vec<bsh.lexer.Token>) -> Parser {
-    Parser { tokens, pos: 0 }
+fn Parser.new(move tokens: Vec<bsh.lexer.Token>, move lines: Vec<u64>) -> Parser {
+    Parser { tokens, lines, pos: 0 }
+}
+
+fn Parser.cur_line(p: Parser) -> u64 {
+    if p.pos < p.lines.len() { p.lines[p.pos] } else { 1u64 }
 }
 
 fn Parser.peek_is_eof(p: Parser) -> bool {
@@ -191,7 +196,7 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
 }
 
 fn is_redir_op(t: bsh.lexer.Token) -> bool {
-    t is .Less | .Great | .DGreat | .LessGreat | .GreatAnd | .LessAnd | .TLess | .HereDoc { .. }
+    t is .Less | .Great | .DGreat | .LessGreat | .GreatAnd | .LessAnd | .AndGreat | .AndDGreat | .TLess | .HereDoc { .. }
 }
 
 fn token_to_redir_kind(t: bsh.lexer.Token) -> Option<bsh.ast.RedirKind> {
@@ -202,6 +207,8 @@ fn token_to_redir_kind(t: bsh.lexer.Token) -> Option<bsh.ast.RedirKind> {
         .LessGreat => .Some(.ReadWrite),
         .GreatAnd => .Some(.DupOut),
         .LessAnd => .Some(.DupIn),
+        .AndGreat => .Some(.WriteBoth),
+        .AndDGreat => .Some(.AppendBoth),
         .TLess => .Some(.HereString),
         _ => .None,
     }
@@ -366,8 +373,11 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     }
     let first = p.parse_command()?
     let cmds = Vec.new<bsh.ast.Cmd>()
+    let merge_stderr = Vec.new<bool>()
     cmds.push(move first)
-    while p.pos < p.tokens.len() && (p.tokens[p.pos] is .Pipe) {
+    while p.pos < p.tokens.len() && (p.tokens[p.pos] is .Pipe | .PipeAmp) {
+        let is_merge = p.tokens[p.pos] is .PipeAmp
+        merge_stderr.push(is_merge)
         p.pos = p.pos + 1
         p.skip_newlines()
         if p.peek_is_eof() {
@@ -375,10 +385,11 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         }
         cmds.push(p.parse_command()?)
     }
+    merge_stderr.push(false)
     if cmds.len() == 1 && !negated {
         return cmds.pop() ?? .Empty
     }
-    .Pipeline { negated, cmds }
+    .Pipeline { negated, cmds, merge_stderr }
 }
 
 fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
@@ -389,13 +400,30 @@ fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         return p.parse_subshell()?
     }
     if p.tokens[p.pos] is .ArithCmd(expr) {
+        let line = p.cur_line()
         let e = expr.clone()
         p.pos = p.pos + 1
         let redirs = p.parse_trailing_redirs()?
-        return .ArithCmd { expr: e, redirs }
+        return .ArithCmd { expr: e, redirs, line }
     }
     if p.peek_is_kw("[[") {
         return p.parse_cond_cmd()?
+    }
+    if p.peek_is_kw("function") {
+        p.pos = p.pos + 1
+        let .Some(name) = p.peek_word_text() else {
+            fail ParseError { msg: "expected function name after 'function'", incomplete: p.peek_is_eof() }
+        }
+        if !is_valid_var_name(name) {
+            fail ParseError { msg: "invalid function name '$name'" }
+        }
+        p.pos = p.pos + 1
+        if p.pos + 1 < p.tokens.len() && (p.tokens[p.pos] is .LParen) && (p.tokens[p.pos + 1] is .RParen) {
+            p.pos = p.pos + 2
+        }
+        p.skip_newlines()
+        let body = p.parse_command()?
+        return .FuncDef { name, body: Box.new(move body) }
     }
     if p.peek_is_kw("{") {
         return p.parse_group()?
@@ -657,13 +685,14 @@ fn Parser.peek_cond_binary_op(p: Parser) -> Option<str> {
 }
 
 fn Parser.parse_cond_cmd(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    let line = p.cur_line()
     p.expect_kw("[[")?
     p.skip_newlines()
     let expr = p.parse_cond_or()?
     p.skip_newlines()
     p.expect_kw("]]")?
     let redirs = p.parse_trailing_redirs()?
-    .CondCmd { expr: Box.new(move expr), redirs }
+    .CondCmd { expr: Box.new(move expr), redirs, line }
 }
 
 fn Parser.parse_cond_or(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
@@ -801,6 +830,7 @@ fn Parser.parse_array_literal(mut p: Parser) -> Vec<bsh.ast.Word> fails { ParseE
 }
 
 fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+    let line = p.cur_line()
     let assigns = Vec.new<bsh.ast.Assign>()
     let words = Vec.new<bsh.ast.Word>()
     let decl_assigns = Vec.new<bsh.ast.Assign>()
@@ -846,16 +876,12 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     if assigns.len() == 0 && words.len() == 0 && decl_assigns.len() == 0 && redirs.len() == 0 {
         fail ParseError { msg: "unexpected token" }
     }
-    .Simple { assigns, words, decl_assigns, redirs }
+    .Simple { assigns, words, decl_assigns, redirs, line }
 }
 
 pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
-    let toks = if require_heredoc_delim {
-        bsh.lexer.tokenize_with_mode(src, true)?
-    } else {
-        bsh.lexer.tokenize(src)?
-    }
-    let p = Parser.new(move toks)
+    let lexed = bsh.lexer.tokenize_with_lines(src, require_heredoc_delim)?
+    let p = Parser.new(move lexed.0, move lexed.1)
     let cmd = p.parse_compound_list()?
     p.skip_newlines()
     if !p.peek_is_eof() {

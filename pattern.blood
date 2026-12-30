@@ -1,8 +1,8 @@
 namespace bsh.pattern
 
 /// Matches a POSIX shell glob pattern (`*`, `?`, `[...]`, `\x`) against `text`.
-pub fn match_pattern(pat: str, text: str) -> bool {
-    match_at(pat, 0, text, 0)
+priv fn match_pattern(pat: str, text: str) -> bool {
+    match_at(pat, 0, text, 0, false)
 }
 
 fn ascii_lower(s: str) -> str {
@@ -16,12 +16,19 @@ fn ascii_lower(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Case-insensitive (ASCII) variant of `match_pattern` (for `shopt -s nocasematch`).
-pub fn match_pattern_opt(pat: str, text: str, nocase: bool) -> bool {
-    if !nocase {
-        return match_pattern(pat, text)
+@derive(Copy)
+pub struct MatchOpts {
+    nocase: bool = false
+    extglob: bool = false
+}
+
+/// Configurable pattern match supporting `nocasematch` and bash `extglob`.
+pub fn match_pattern_with(pat: str, text: str, opts: MatchOpts) -> bool {
+    if opts.nocase {
+        match_at(ascii_lower(pat), 0, ascii_lower(text), 0, opts.extglob)
+    } else {
+        match_at(pat, 0, text, 0, opts.extglob)
     }
-    match_pattern(ascii_lower(pat), ascii_lower(text))
 }
 
 fn match_bracket(pat: str, start: u64, ch: u8) -> Option<u64> {
@@ -60,7 +67,6 @@ fn match_bracket(pat: str, start: u64, ch: u8) -> Option<u64> {
             i = i + 1
         }
     }
-    // Unclosed '[': treat as no bracket match (caller falls back to literal '[')
     .None
 }
 
@@ -86,7 +92,105 @@ fn bracket_close(pat: str, start: u64) -> Option<u64> {
     .None
 }
 
-fn match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
+fn is_extglob_prefix(b: u8) -> bool {
+    b == '?' || b == '*' || b == '+' || b == '@' || b == '!'
+}
+
+/// Finds the matching `)` for an extglob `op(` where `open_paren` is the index of `(`.
+fn find_extglob_close(pat: str, open_paren: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = open_paren
+    let n = pat.len()
+    while i < n {
+        let c = pat.byte(i)
+        if c == '\\' && i + 1 < n {
+            i = i + 2
+            continue
+        }
+        if c == '[' {
+            if bracket_close(pat, i) is .Some(next_i) {
+                i = next_i
+                continue
+            }
+        }
+        if c == '(' {
+            depth = depth + 1
+        } else if c == ')' {
+            depth = depth - 1
+            if depth == 0 {
+                return .Some(i)
+            }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Splits top-level `|` alternatives inside an extglob `(...)`.
+fn split_extglob_alts(inner: str) -> Vec<str> {
+    let alts = Vec.new<str>()
+    let depth: u64 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = inner.len()
+    while i < n {
+        let c = inner.byte(i)
+        if c == '\\' && i + 1 < n {
+            i = i + 2
+            continue
+        }
+        if c == '[' {
+            if bracket_close(inner, i) is .Some(next_i) {
+                i = next_i
+                continue
+            }
+        }
+        if c == '(' {
+            depth = depth + 1
+        } else if c == ')' && depth > 0 {
+            depth = depth - 1
+        } else if c == '|' && depth == 0 {
+            alts.push(inner[start..i].clone())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    alts.push(inner[start..n].clone())
+    alts
+}
+
+fn match_any_alt(alts: Vec<str>, seg: str, extglob: bool) -> bool {
+    for alt in alts {
+        if match_at(alt, 0, seg, 0, extglob) {
+            return true
+        }
+    }
+    false
+}
+
+/// Matches 1 or more repetitions of `alts` starting at `t`, then continues matching `pat[after..]`.
+fn match_extglob_plus(alts: Vec<str>, pat: str, after: u64, text: str, t: u64) -> bool {
+    let tlen = text.len()
+    // Try empty match once only if an alt matches "" and then continue directly to `after` (avoid infinite recursion!)
+    if match_any_alt(alts, "", true) && match_at(pat, after, text, t, true) {
+        return true
+    }
+    let k = t + 1
+    while k <= tlen {
+        if text.is_char_boundary(k) && match_any_alt(alts, text[t..k], true) {
+            if match_at(pat, after, text, k, true) {
+                return true
+            }
+            if match_extglob_plus(alts, pat, after, text, k) {
+                return true
+            }
+        }
+        k = k + 1
+    }
+    false
+}
+
+fn match_at(pat: str, pi: u64, text: str, ti: u64, extglob: bool) -> bool {
     let plen = pat.len()
     let tlen = text.len()
     let p = pi
@@ -96,8 +200,67 @@ fn match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
             return t == tlen
         }
         let pc = pat.byte(p)
+
+        // Bash extglob: ?(...), *(...), +(...), @(...), !(...)
+        if extglob && is_extglob_prefix(pc) && p + 1 < plen && pat.byte(p + 1) == '(' {
+            if find_extglob_close(pat, p + 1) is .Some(close_idx) {
+                let inner = pat[p + 2..close_idx]
+                let alts = split_extglob_alts(inner)
+                let after = close_idx + 1
+                if pc == '?' {
+                    // 0 or 1 occurrence
+                    if match_at(pat, after, text, t, true) {
+                        return true
+                    }
+                    let k = t
+                    while k <= tlen {
+                        if text.is_char_boundary(k) && match_any_alt(alts, text[t..k], true)
+                            && match_at(pat, after, text, k, true) {
+                            return true
+                        }
+                        k = k + 1
+                    }
+                    return false
+                }
+                if pc == '@' {
+                    // Exactly 1 occurrence
+                    let k = t
+                    while k <= tlen {
+                        if text.is_char_boundary(k) && match_any_alt(alts, text[t..k], true)
+                            && match_at(pat, after, text, k, true) {
+                            return true
+                        }
+                        k = k + 1
+                    }
+                    return false
+                }
+                if pc == '*' {
+                    // 0 or more occurrences
+                    if match_at(pat, after, text, t, true) {
+                        return true
+                    }
+                    return match_extglob_plus(alts, pat, after, text, t)
+                }
+                if pc == '+' {
+                    // 1 or more occurrences
+                    return match_extglob_plus(alts, pat, after, text, t)
+                }
+                if pc == '!' {
+                    // Anything NOT matching any alternative
+                    let k = t
+                    while k <= tlen {
+                        if text.is_char_boundary(k) && !match_any_alt(alts, text[t..k], true)
+                            && match_at(pat, after, text, k, true) {
+                            return true
+                        }
+                        k = k + 1
+                    }
+                    return false
+                }
+            }
+        }
+
         if pc == '*' {
-            // Collapse consecutive '*'
             while p + 1 < plen && pat.byte(p + 1) == '*' {
                 p = p + 1
             }
@@ -106,7 +269,7 @@ fn match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
             }
             let k = t
             while k <= tlen {
-                if match_at(pat, p + 1, text, k) {
+                if match_at(pat, p + 1, text, k, extglob) {
                     return true
                 }
                 k = k + 1
@@ -130,7 +293,6 @@ fn match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
                 }
                 return false
             }
-            // Unclosed '[' matches literal '['
             if text.byte(t) != '[' { return false }
             p = p + 1
             t = t + 1
@@ -151,10 +313,10 @@ fn match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
 }
 
 /// `${var#pat}` — remove shortest matching prefix
-pub fn strip_prefix_short(text: str, pat: str) -> str {
+pub fn strip_prefix_short(text: str, pat: str, extglob: bool) -> str {
     let i: u64 = 0
     while i <= text.len() {
-        if text.is_char_boundary(i) && match_pattern(pat, text[0..i]) {
+        if text.is_char_boundary(i) && match_at(pat, 0, text[0..i], 0, extglob) {
             return text[i..text.len()].clone()
         }
         i = i + 1
@@ -163,10 +325,10 @@ pub fn strip_prefix_short(text: str, pat: str) -> str {
 }
 
 /// `${var##pat}` — remove longest matching prefix
-pub fn strip_prefix_long(text: str, pat: str) -> str {
+pub fn strip_prefix_long(text: str, pat: str, extglob: bool) -> str {
     let i = text.len()
     loop {
-        if text.is_char_boundary(i) && match_pattern(pat, text[0..i]) {
+        if text.is_char_boundary(i) && match_at(pat, 0, text[0..i], 0, extglob) {
             return text[i..text.len()].clone()
         }
         if i == 0 { break }
@@ -176,10 +338,10 @@ pub fn strip_prefix_long(text: str, pat: str) -> str {
 }
 
 /// `${var%pat}` — remove shortest matching suffix
-pub fn strip_suffix_short(text: str, pat: str) -> str {
+pub fn strip_suffix_short(text: str, pat: str, extglob: bool) -> str {
     let i = text.len()
     loop {
-        if text.is_char_boundary(i) && match_pattern(pat, text[i..text.len()]) {
+        if text.is_char_boundary(i) && match_at(pat, 0, text[i..text.len()], 0, extglob) {
             return text[0..i].clone()
         }
         if i == 0 { break }
@@ -189,10 +351,10 @@ pub fn strip_suffix_short(text: str, pat: str) -> str {
 }
 
 /// `${var%%pat}` — remove longest matching suffix
-pub fn strip_suffix_long(text: str, pat: str) -> str {
+pub fn strip_suffix_long(text: str, pat: str, extglob: bool) -> str {
     let i: u64 = 0
     while i <= text.len() {
-        if text.is_char_boundary(i) && match_pattern(pat, text[i..text.len()]) {
+        if text.is_char_boundary(i) && match_at(pat, 0, text[i..text.len()], 0, extglob) {
             return text[0..i].clone()
         }
         i = i + 1
@@ -200,17 +362,23 @@ pub fn strip_suffix_long(text: str, pat: str) -> str {
     text.clone()
 }
 
+@derive(Copy)
+pub struct ReplaceOpts {
+    all: bool = false
+    extglob: bool = false
+}
+
 /// `${var/pat/rep}` and `${var//pat/rep}` (including `/#pat` prefix and `/%pat` suffix anchors).
-pub fn replace_pattern(text: str, pat: str, rep: str, all: bool) -> str {
+pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str {
     if pat.len() == 0 {
         return text.clone()
     }
     // Prefix-anchored: ${var/#pat/rep}
-    if !all && pat.byte(0) == '#' {
+    if !opts.all && pat.byte(0) == '#' {
         let p = pat[1..pat.len()]
         let end = text.len()
         loop {
-            if text.is_char_boundary(end) && match_pattern(p, text[0..end]) {
+            if text.is_char_boundary(end) && match_at(p, 0, text[0..end], 0, opts.extglob) {
                 let out = rep.clone()
                 out.push(text[end..text.len()])
                 return out
@@ -221,11 +389,11 @@ pub fn replace_pattern(text: str, pat: str, rep: str, all: bool) -> str {
         return text.clone()
     }
     // Suffix-anchored: ${var/%pat/rep}
-    if !all && pat.byte(0) == '%' {
+    if !opts.all && pat.byte(0) == '%' {
         let p = pat[1..pat.len()]
         let start: u64 = 0
         while start <= text.len() {
-            if text.is_char_boundary(start) && match_pattern(p, text[start..text.len()]) {
+            if text.is_char_boundary(start) && match_at(p, 0, text[start..text.len()], 0, opts.extglob) {
                 let out = text[0..start].clone()
                 out.push(rep)
                 return out
@@ -243,11 +411,10 @@ pub fn replace_pattern(text: str, pat: str, rep: str, all: bool) -> str {
             pos = pos + 1
             continue
         }
-        // Longest match starting at `pos`
         let end = n
         let matched = false
         while end > pos {
-            if text.is_char_boundary(end) && match_pattern(pat, text[pos..end]) {
+            if text.is_char_boundary(end) && match_at(pat, 0, text[pos..end], 0, opts.extglob) {
                 out.push(rep)
                 pos = end
                 matched = true
@@ -256,7 +423,7 @@ pub fn replace_pattern(text: str, pat: str, rep: str, all: bool) -> str {
             end = end - 1
         }
         if matched {
-            if !all {
+            if !opts.all {
                 out.push(text[pos..n])
                 return out
             }
@@ -272,7 +439,7 @@ pub fn replace_pattern(text: str, pat: str, rep: str, all: bool) -> str {
     out
 }
 
-test "shell pattern matching and prefix/suffix stripping" {
+test "shell pattern matching, prefix/suffix stripping, and bash extglob" {
     assert match_pattern("*.tar.gz", "archive.tar.gz")
     assert !match_pattern("*.tar.gz", "archive.zip")
     assert match_pattern("foo?bar", "fooXbar")
@@ -281,13 +448,26 @@ test "shell pattern matching and prefix/suffix stripping" {
     assert match_pattern("[!0-9]", "a")
 
     let path = "/usr/local/bin/bsh"
-    assert strip_prefix_short(path, "*/") == "usr/local/bin/bsh"
-    assert strip_prefix_long(path, "*/") == "bsh"
-    assert strip_suffix_short(path, "/*") == "/usr/local/bin"
-    assert strip_suffix_long(path, "/*") == ""
+    assert strip_prefix_short(path, "*/", false) == "usr/local/bin/bsh"
+    assert strip_prefix_long(path, "*/", false) == "bsh"
+    assert strip_suffix_short(path, "/*", false) == "/usr/local/bin"
+    assert strip_suffix_long(path, "/*", false) == ""
 
-    assert replace_pattern("foo-bar-foo", "foo", "baz", false) == "baz-bar-foo"
-    assert replace_pattern("foo-bar-foo", "foo", "baz", true) == "baz-bar-baz"
-    assert replace_pattern("abc123", "#abc", "XYZ", false) == "XYZ123"
-    assert replace_pattern("abc123", "%123", "999", false) == "abc999"
+    assert replace_pattern("foo-bar-foo", "foo", "baz", ReplaceOpts { all: false }) == "baz-bar-foo"
+    assert replace_pattern("foo-bar-foo", "foo", "baz", ReplaceOpts { all: true }) == "baz-bar-baz"
+    assert replace_pattern("abc123", "#abc", "XYZ", ReplaceOpts { all: false }) == "XYZ123"
+    assert replace_pattern("abc123", "%123", "999", ReplaceOpts { all: false }) == "abc999"
+
+    let ext = MatchOpts { extglob: true }
+    assert match_pattern_with("@(foo|bar).c", "foo.c", ext)
+    assert match_pattern_with("@(foo|bar).c", "bar.c", ext)
+    assert !match_pattern_with("@(foo|bar).c", "baz.c", ext)
+    assert match_pattern_with("+(a|b)z", "abbaz", ext)
+    assert !match_pattern_with("+(a|b)z", "z", ext)
+    assert match_pattern_with("*(a|b)z", "z", ext)
+    assert match_pattern_with("a?(bc)d", "ad", ext)
+    assert match_pattern_with("a?(bc)d", "abcd", ext)
+    assert !match_pattern_with("a?(bc)d", "abcbcd", ext)
+    assert match_pattern_with("!(*.tmp)", "hello.blood", ext)
+    assert !match_pattern_with("!(*.tmp)", "hello.tmp", ext)
 }

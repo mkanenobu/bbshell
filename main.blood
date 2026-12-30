@@ -128,6 +128,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         if args.len() >= 1 && args[0] != "-" {
             let path = args[0]
             st.arg0 = path.clone()
+            st.source_stack.push(path.clone())
+            st.sync_bash_source()
             let i: u64 = 1
             while i < args.len() {
                 st.positional.push(args[i].clone())

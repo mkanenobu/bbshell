@@ -43,7 +43,7 @@ fn RedirGuard.restore(mut g: RedirGuard) needs { bsh.sys.Native } {
 fn default_redir_fd(kind: bsh.ast.RedirKind) -> i32 {
     match kind {
         .Read | .ReadWrite | .DupIn | .HereDoc | .HereString => 0,
-        .Write | .Append | .DupOut => 1,
+        .Write | .Append | .DupOut | .WriteBoth | .AppendBoth => 1,
     }
 }
 
@@ -127,6 +127,26 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
                 if fds[0] != fd {
                     let _ = bsh.sys.Native.dup2(fds[0], fd)
                     let _ = bsh.sys.Native.close(fds[0])
+                }
+            },
+            .WriteBoth => {
+                if do_save { guard.save_fd(2) }
+                let opened = bsh.sys.Native.open_redir(target, 1)
+                if opened < 0 { return false }
+                let _ = bsh.sys.Native.dup2(opened, 1)
+                let _ = bsh.sys.Native.dup2(opened, 2)
+                if opened != 1 && opened != 2 {
+                    let _ = bsh.sys.Native.close(opened)
+                }
+            },
+            .AppendBoth => {
+                if do_save { guard.save_fd(2) }
+                let opened = bsh.sys.Native.open_redir(target, 2)
+                if opened < 0 { return false }
+                let _ = bsh.sys.Native.dup2(opened, 1)
+                let _ = bsh.sys.Native.dup2(opened, 2)
+                if opened != 1 && opened != 2 {
+                    let _ = bsh.sys.Native.close(opened)
                 }
             },
         }
@@ -404,22 +424,22 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
         .TrimPrefixShort(pat_w) => {
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_prefix_short(v, pat)
+            bsh.pattern.strip_prefix_short(v, pat, st.opt_extglob)
         },
         .TrimPrefixLong(pat_w) => {
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_prefix_long(v, pat)
+            bsh.pattern.strip_prefix_long(v, pat, st.opt_extglob)
         },
         .TrimSuffixShort(pat_w) => {
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_suffix_short(v, pat)
+            bsh.pattern.strip_suffix_short(v, pat, st.opt_extglob)
         },
         .TrimSuffixLong(pat_w) => {
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_suffix_long(v, pat)
+            bsh.pattern.strip_suffix_long(v, pat, st.opt_extglob)
         },
         .Slice { offset, length } => {
             let v = val_opt ?? ""
@@ -434,7 +454,7 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
             let v = val_opt ?? ""
             let p = expand_word_pattern(pat, mut st)
             let r = expand_word_single(rep, mut st)
-            bsh.pattern.replace_pattern(v, p, r, all)
+            bsh.pattern.replace_pattern(v, p, r, bsh.pattern.ReplaceOpts { all, extglob: st.opt_extglob })
         },
         .CaseMod { upper, all } => {
             let v = val_opt ?? ""
@@ -1008,6 +1028,14 @@ fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
             st.xtrace = true
         } else if a == "+x" {
             st.xtrace = false
+        } else if a == "-E" {
+            st.errtrace = true
+        } else if a == "+E" {
+            st.errtrace = false
+        } else if a == "-T" {
+            st.functrace = true
+        } else if a == "+T" {
+            st.functrace = false
         } else if (a == "-o" || a == "+o") && i + 1 < args.len() {
             let enable = a == "-o"
             i = i + 1
@@ -1016,6 +1044,8 @@ fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
             else if opt == "errexit" { st.errexit = enable }
             else if opt == "nounset" { st.nounset = enable }
             else if opt == "xtrace" { st.xtrace = enable }
+            else if opt == "errtrace" { st.errtrace = enable }
+            else if opt == "functrace" { st.functrace = enable }
         }
         i = i + 1
     }
@@ -1031,7 +1061,8 @@ fn is_builtin_name(name: str) -> bool {
         || name == "typeset" || name == "local" || name == "readonly"
         || name == "shopt" || name == "mapfile" || name == "readarray"
         || name == "command" || name == "builtin" || name == "type"
-        || name == "compgen" || name == "complete"
+        || name == "compgen" || name == "complete" || name == "getopts"
+        || name == "exec"
         || name == "pwd" || name == "cd" || name == "export"
         || name == "unset" || name == "set" || name == "shift"
         || name == "test" || name == "[" || name == "exit"
@@ -1072,6 +1103,7 @@ fn get_shopt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
     if name == "nocasematch" { return .Some(st.opt_nocasematch) }
     if name == "lastpipe" { return .Some(st.opt_lastpipe) }
     if name == "expand_aliases" { return .Some(st.opt_expand_aliases) }
+    if name == "extglob" { return .Some(st.opt_extglob) }
     .None
 }
 
@@ -1082,6 +1114,7 @@ fn set_shopt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool {
     if name == "nocasematch" { st.opt_nocasematch = val; return true }
     if name == "lastpipe" { st.opt_lastpipe = val; return true }
     if name == "expand_aliases" { st.opt_expand_aliases = val; return true }
+    if name == "extglob" { st.opt_extglob = val; return true }
     false
 }
 
@@ -1107,8 +1140,9 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
     }
     if i >= args.len() {
         let names = Vec.new<str>()
-        names.push("dotglob"); names.push("expand_aliases"); names.push("lastpipe")
-        names.push("nocaseglob"); names.push("nocasematch"); names.push("nullglob")
+        names.push("dotglob"); names.push("expand_aliases"); names.push("extglob")
+        names.push("lastpipe"); names.push("nocaseglob"); names.push("nocasematch")
+        names.push("nullglob")
         for n in names {
             let on = get_shopt_val(st, n) ?? false
             if mode_print {
@@ -1191,12 +1225,159 @@ fn builtin_source(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
         }
         st.positional = move new_pos
     }
+    st.source_stack.push(resolved.clone())
+    st.sync_bash_source()
     let code = eval_str(mut st, content)
+    run_return_trap(mut st)
     st.should_return = false
+    if st.source_stack.len() > 0 {
+        st.source_stack.truncate(st.source_stack.len() - 1)
+    }
+    st.sync_bash_source()
     if has_extra {
         st.positional = move saved_pos
     }
     code
+}
+
+fn builtin_getopts(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+    if args.len() < 3 {
+        bsh.sys.write_stderr("bsh: getopts: usage: getopts optstring name [arg ...]\n")
+        return 2
+    }
+    let optspec = args[1]
+    let var_name = args[2]
+    let silent = optspec.len() > 0 && optspec.byte(0) == ':'
+
+    let argv = if args.len() > 3 {
+        let v = Vec.new<str>()
+        let k: u64 = 3
+        while k < args.len() {
+            v.push(args[k].clone())
+            k = k + 1
+        }
+        v
+    } else {
+        st.positional.clone()
+    }
+
+    let optind_s = st.get_var("OPTIND") ?? "1"
+    let optind = std.num.parse_u64(optind_s.trim()) ?? 1u64
+    if optind == 0 { optind = 1 }
+    let idx = optind - 1
+
+    if idx >= argv.len() {
+        st.set_var(var_name, "?")
+        st.unset_var("OPTARG")
+        return 1
+    }
+    let cur = argv[idx]
+    if cur == "--" {
+        let next_s = ""
+        std.text.push_u64(mut next_s, optind + 1)
+        st.set_var("OPTIND", next_s)
+        st.opt_char_pos = 0
+        st.set_var(var_name, "?")
+        st.unset_var("OPTARG")
+        return 1
+    }
+    if cur.len() < 2 || cur.byte(0) != '-' {
+        st.set_var(var_name, "?")
+        st.unset_var("OPTARG")
+        return 1
+    }
+
+    let cpos = if st.opt_char_pos == 0 { 1u64 } else { st.opt_char_pos }
+    if cpos >= cur.len() {
+        st.set_var(var_name, "?")
+        st.unset_var("OPTARG")
+        return 1
+    }
+    let ch = cur.byte(cpos)
+    let ch_str = cur[cpos..cpos + 1].clone()
+
+    // Search ch in optspec (skipping leading ':')
+    let spec_start: u64 = if silent { 1u64 } else { 0u64 }
+    let found_pos: Option<u64> = .None
+    let si = spec_start
+    while si < optspec.len() {
+        if optspec.byte(si) != ':' && optspec.byte(si) == ch {
+            found_pos = .Some(si)
+            break
+        }
+        si = si + 1
+    }
+
+    let .Some(fp) = found_pos else {
+        // Unknown option
+        if cpos + 1 < cur.len() {
+            st.opt_char_pos = cpos + 1
+        } else {
+            let next_s = ""
+            std.text.push_u64(mut next_s, optind + 1)
+            st.set_var("OPTIND", next_s)
+            st.opt_char_pos = 0
+        }
+        st.set_var(var_name, "?")
+        if silent {
+            st.set_var("OPTARG", ch_str)
+        } else {
+            st.unset_var("OPTARG")
+            bsh.sys.write_stderr("bsh: illegal option -- $ch_str\n")
+        }
+        return 0
+    }
+
+    let takes_arg = fp + 1 < optspec.len() && optspec.byte(fp + 1) == ':'
+    if takes_arg {
+        if cpos + 1 < cur.len() {
+            let arg_val = cur[cpos + 1..cur.len()].clone()
+            let next_s = ""
+            std.text.push_u64(mut next_s, optind + 1)
+            st.set_var("OPTIND", next_s)
+            st.opt_char_pos = 0
+            st.set_var(var_name, ch_str)
+            st.set_var("OPTARG", arg_val)
+            return 0
+        }
+        if idx + 1 < argv.len() {
+            let arg_val = argv[idx + 1].clone()
+            let next_s = ""
+            std.text.push_u64(mut next_s, optind + 2)
+            st.set_var("OPTIND", next_s)
+            st.opt_char_pos = 0
+            st.set_var(var_name, ch_str)
+            st.set_var("OPTARG", arg_val)
+            return 0
+        }
+        // Missing required argument
+        let next_s = ""
+        std.text.push_u64(mut next_s, optind + 1)
+        st.set_var("OPTIND", next_s)
+        st.opt_char_pos = 0
+        if silent {
+            st.set_var(var_name, ":")
+            st.set_var("OPTARG", ch_str)
+        } else {
+            st.set_var(var_name, "?")
+            st.unset_var("OPTARG")
+            bsh.sys.write_stderr("bsh: option requires an argument -- $ch_str\n")
+        }
+        return 0
+    }
+
+    // Flag option without argument
+    if cpos + 1 < cur.len() {
+        st.opt_char_pos = cpos + 1
+    } else {
+        let next_s = ""
+        std.text.push_u64(mut next_s, optind + 1)
+        st.set_var("OPTIND", next_s)
+        st.opt_char_pos = 0
+    }
+    st.set_var(var_name, ch_str)
+    st.unset_var("OPTARG")
+    0
 }
 
 fn builtin_mapfile(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
@@ -1604,6 +1785,9 @@ fn builtin_test(args: Vec<str>, bracket: bool) -> i32 needs { bsh.sys.Native } {
 fn normalize_sig_name(raw: str) -> Option<(str, i32)> {
     let s = if raw.starts_with("SIG") { raw[3..raw.len()].clone() } else { raw.clone() }
     if s == "0" || s == "EXIT" { return .Some(("EXIT", 0)) }
+    if s == "ERR" { return .Some(("ERR", 0)) }
+    if s == "DEBUG" { return .Some(("DEBUG", 0)) }
+    if s == "RETURN" { return .Some(("RETURN", 0)) }
     if s == "1" || s == "HUP" { return .Some(("HUP", 1)) }
     if s == "2" || s == "INT" { return .Some(("INT", 2)) }
     if s == "3" || s == "QUIT" { return .Some(("QUIT", 3)) }
@@ -1640,6 +1824,51 @@ pub fn run_exit_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
             st.exit_code = saved_code
             st.last_status = saved_last
             st.in_exit_trap = false
+        }
+    }
+}
+
+fn run_err_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    if st.in_err_trap || st.in_exit_trap { return }
+    if st.func_stack.len() > 0 && !st.errtrace { return }
+    if st.traps.get_cloned("ERR") is .Some(action) {
+        if action.len() > 0 {
+            st.in_err_trap = true
+            let saved_last = st.last_status
+            let _ = eval_str(mut st, action)
+            st.last_status = saved_last
+            st.in_err_trap = false
+        }
+    }
+}
+
+fn run_debug_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    if st.in_debug_trap || st.in_exit_trap || st.in_err_trap || st.in_return_trap { return }
+    if st.func_stack.len() > 0 && !st.functrace { return }
+    if st.traps.get_cloned("DEBUG") is .Some(action) {
+        if action.len() > 0 {
+            st.in_debug_trap = true
+            let saved_last = st.last_status
+            let _ = eval_str(mut st, action)
+            st.last_status = saved_last
+            st.in_debug_trap = false
+        }
+    }
+}
+
+fn run_return_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+    if st.in_return_trap || st.in_exit_trap { return }
+    if st.func_stack.len() > 0 && !st.functrace { return }
+    if st.traps.get_cloned("RETURN") is .Some(action) {
+        if action.len() > 0 {
+            st.in_return_trap = true
+            let saved_ret = st.should_return
+            let saved_last = st.last_status
+            st.should_return = false
+            let _ = eval_str(mut st, action)
+            st.should_return = saved_ret
+            st.last_status = saved_last
+            st.in_return_trap = false
         }
     }
 }
@@ -2227,6 +2456,7 @@ fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.st
     if name == "builtin" { return .Some(builtin_builtin(args, mut st)) }
     if name == "compgen" { return .Some(builtin_compgen(args, st)) }
     if name == "complete" { return .Some(builtin_complete(args, mut st)) }
+    if name == "getopts" { return .Some(builtin_getopts(args, mut st)) }
     if name == "declare" || name == "typeset" || name == "local" || name == "readonly" {
         return .Some(builtin_declare(args, decl_assigns, mut st))
     }
@@ -2354,6 +2584,27 @@ fn exec_simple_inner(
         bsh.sys.write_stderr(line)
     }
 
+    // `exec`: apply redirections permanently to current shell, and optionally replace process
+    if args[0] == "exec" {
+        let dummy = RedirGuard.new()
+        if !apply_redirs(redirs, mut st, mut dummy, false) {
+            return 1
+        }
+        if args.len() <= 1 {
+            return 0
+        }
+        let sub = Vec.new<str>()
+        let k: u64 = 1
+        while k < args.len() {
+            sub.push(args[k].clone())
+            k = k + 1
+        }
+        let ec = bsh.sys.exec_argv(sub)
+        st.should_exit = true
+        st.exit_code = ec
+        return ec
+    }
+
     // Check shell function first
     let fn_body_opt = st.funcs.get_cloned(args[0])
     if fn_body_opt is .Some(fn_body) {
@@ -2374,6 +2625,7 @@ fn exec_simple_inner(
         }
         st.positional = move new_pos
         let code = exec_cmd(mut st, fn_body)
+        run_return_trap(mut st)
         st.should_return = false
         st.positional = move saved_pos
         if st.func_stack.len() > 0 {
@@ -2471,7 +2723,7 @@ fn exec_simple_inner(
     if status < 0 { 1 } else { status }
 }
 
-fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, merge_stderr: Vec<bool>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     let n = cmds.len()
     if n == 0 { return 0 }
     if n == 1 {
@@ -2514,6 +2766,9 @@ fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, mut st: bsh.state.ShellS
             if !is_last {
                 let _ = bsh.sys.Native.close(pipe_fds[0])
                 let _ = bsh.sys.Native.dup2(pipe_fds[1], 1)
+                if i < merge_stderr.len() && merge_stderr[i] {
+                    let _ = bsh.sys.Native.dup2(pipe_fds[1], 2)
+                }
                 let _ = bsh.sys.Native.close(pipe_fds[1])
             }
             let code = exec_cmd(mut st, cmds[i])
@@ -2641,11 +2896,13 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
             let lv = expand_word_single(lhs, mut st)
             if op == "==" || op == "=" {
                 let pat = expand_word_pattern(rhs, mut st)
-                return if bsh.pattern.match_pattern_opt(pat, lv, st.opt_nocasematch) { 0 } else { 1 }
+                let mopts = bsh.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: true }
+                return if bsh.pattern.match_pattern_with(pat, lv, mopts) { 0 } else { 1 }
             }
             if op == "!=" {
                 let pat = expand_word_pattern(rhs, mut st)
-                return if bsh.pattern.match_pattern_opt(pat, lv, st.opt_nocasematch) { 1 } else { 0 }
+                let mopts = bsh.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: true }
+                return if bsh.pattern.match_pattern_with(pat, lv, mopts) { 1 } else { 0 }
             }
             if op == "=~" {
                 let pat = expand_word_regex(rhs, mut st)
@@ -2693,19 +2950,21 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
     let check_errexit = false
     let code = match cmd {
         .Empty => 0,
-        .Simple { assigns, words, decl_assigns, redirs } => {
+        .Simple { assigns, words, decl_assigns, redirs, line } => {
+            st.lineno = line
+            run_debug_trap(mut st)
             check_errexit = true
             exec_simple(assigns, words, decl_assigns, redirs, mut st)
         },
-        .Pipeline { negated, cmds } => {
+        .Pipeline { negated, cmds, merge_stderr } => {
             if negated {
                 st.in_cond_depth = st.in_cond_depth + 1
-                let c = exec_pipeline(negated, cmds, mut st)
+                let c = exec_pipeline(negated, cmds, merge_stderr, mut st)
                 st.in_cond_depth = st.in_cond_depth - 1
                 c
             } else {
                 check_errexit = true
-                exec_pipeline(negated, cmds, mut st)
+                exec_pipeline(negated, cmds, merge_stderr, mut st)
             }
         },
         .List { first, rest } => {
@@ -2952,7 +3211,9 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 res
             }
         },
-        .ArithCmd { expr, redirs } => {
+        .ArithCmd { expr, redirs, line } => {
+            st.lineno = line
+            run_debug_trap(mut st)
             check_errexit = true
             let guard = RedirGuard.new()
             if !apply_redirs(redirs, mut st, mut guard, true) {
@@ -2972,7 +3233,9 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 c
             }
         },
-        .CondCmd { expr, redirs } => {
+        .CondCmd { expr, redirs, line } => {
+            st.lineno = line
+            run_debug_trap(mut st)
             check_errexit = true
             let guard = RedirGuard.new()
             if !apply_redirs(redirs, mut st, mut guard, true) {
@@ -2993,10 +3256,11 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 let subject = expand_word_single(word, mut st)
                 let res: i32 = 0
                 let matched = false
+                let mopts = bsh.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: st.opt_extglob }
                 for arm in arms {
                     for pat_w in arm.patterns {
                         let pat = expand_word_pattern(pat_w, mut st)
-                        if bsh.pattern.match_pattern_opt(pat, subject, st.opt_nocasematch) {
+                        if bsh.pattern.match_pattern_with(pat, subject, mopts) {
                             res = exec_cmd(mut st, arm.body.view())
                             matched = true
                             break
@@ -3014,9 +3278,12 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
         },
     }
     st.last_status = code
-    if check_errexit && st.errexit && st.in_cond_depth == 0 && code != 0 && !st.should_exit {
-        st.should_exit = true
-        st.exit_code = code
+    if check_errexit && code != 0 && st.in_cond_depth == 0 {
+        run_err_trap(mut st)
+        if st.errexit && !st.should_exit {
+            st.should_exit = true
+            st.exit_code = code
+        }
     }
     check_pending_traps(mut st)
     code

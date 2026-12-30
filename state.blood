@@ -57,6 +57,7 @@ pub struct ShellState {
     scope_stack: Vec<Map<str, Option<VarCell>>>
     funcs: Map<str, bsh.ast.Cmd>
     func_stack: Vec<str>
+    source_stack: Vec<str>
     traps: Map<str, str>
     aliases: Map<str, str>
     completions: Map<str, CompSpec>
@@ -75,16 +76,24 @@ pub struct ShellState {
     nounset: bool
     xtrace: bool
     pipefail: bool
+    errtrace: bool
+    functrace: bool
     opt_nullglob: bool
     opt_dotglob: bool
     opt_nocaseglob: bool
     opt_nocasematch: bool
     opt_lastpipe: bool
     opt_expand_aliases: bool
+    opt_extglob: bool
+    lineno: u64
+    opt_char_pos: u64
     rng_state: u64
     start_sec: i64
     in_cond_depth: u64
     in_exit_trap: bool
+    in_err_trap: bool
+    in_debug_trap: bool
+    in_return_trap: bool
     should_exit: bool
     exit_code: i32
     should_return: bool
@@ -100,6 +109,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         scope_stack: Vec.new<Map<str, Option<VarCell>>>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
         func_stack: Vec.new<str>(),
+        source_stack: Vec.new<str>(),
         traps: Map.new<str, str>(),
         aliases: Map.new<str, str>(),
         completions: Map.new<str, CompSpec>(),
@@ -118,16 +128,24 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         nounset: false,
         xtrace: false,
         pipefail: false,
+        errtrace: false,
+        functrace: false,
         opt_nullglob: false,
         opt_dotglob: false,
         opt_nocaseglob: false,
         opt_nocasematch: false,
         opt_lastpipe: false,
         opt_expand_aliases: true,
+        opt_extglob: false,
+        lineno: 1,
+        opt_char_pos: 0,
         rng_state: 0x5DEECE66Du64,
         start_sec: 0,
         in_cond_depth: 0,
         in_exit_trap: false,
+        in_err_trap: false,
+        in_debug_trap: false,
+        in_return_trap: false,
         should_exit: false,
         exit_code: 0,
         should_return: false,
@@ -179,6 +197,24 @@ pub fn ShellState.sync_funcname(mut st: ShellState) needs { bsh.sys.Native } {
     }
     arr.max_key = idx - 1
     st.vars.insert("FUNCNAME", VarCell { val: .Indexed(move arr), readonly: false, exported: false })
+}
+
+pub fn ShellState.sync_bash_source(mut st: ShellState) {
+    let n = st.source_stack.len()
+    if n == 0 {
+        let _ = st.vars.remove("BASH_SOURCE")
+        return
+    }
+    let arr = IndexedArray.new()
+    let idx: i64 = 0
+    let i = n
+    while i > 0 {
+        i = i - 1
+        arr.elems.insert(idx, st.source_stack[i].clone())
+        idx = idx + 1
+    }
+    arr.max_key = idx - 1
+    st.vars.insert("BASH_SOURCE", VarCell { val: .Indexed(move arr), readonly: false, exported: false })
 }
 
 pub fn ShellState.set_pipestatus(mut st: ShellState, codes: Vec<i32>) {
@@ -306,6 +342,11 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
     if resolved == "BASH_VERSION" {
         return .Some("5.2.0(1)-bsh")
     }
+    if resolved == "LINENO" {
+        let s = ""
+        std.text.push_u64(mut s, st.lineno)
+        return .Some(move s)
+    }
     if resolved == "SECONDS" {
         let now = bsh.sys.Native.time_sec()
         let base = if st.start_sec == 0 { now } else { st.start_sec }
@@ -350,6 +391,9 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
         let offset = std.num.parse_i64(val.trim()) ?? 0i64
         st.start_sec = bsh.sys.Native.time_sec() - offset
         return true
+    }
+    if resolved == "OPTIND" {
+        st.opt_char_pos = 0
     }
     let exp = false
     if st.vars.get_view(resolved) is .Some(existing) {
