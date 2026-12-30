@@ -471,11 +471,11 @@ fn int_pow(base: i64, exp: i64) -> i64 fails { ArithError } {
     let e = exp
     while e > 0 {
         if (e & 1i64) != 0 {
-            result = result * b
+            result = result.wrapping_mul(b)
         }
         e = e >> 1i64
         if e > 0 {
-            b = b * b
+            b = b.wrapping_mul(b)
         }
     }
     result

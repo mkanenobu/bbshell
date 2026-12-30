@@ -75,6 +75,7 @@ pub struct ShellState {
     exported: Set<str>
     scope_stack: Vec<Map<str, Option<VarCell>>>
     saved_opts_stack: Vec<Option<SavedOpts>>
+    saved_opt_pos_stack: Vec<u64>
     funcs: Map<str, bsh.ast.Cmd>
     func_stack: Vec<str>
     call_lines: Vec<u64>
@@ -194,6 +195,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         exported: Set.new<str>(),
         scope_stack: Vec.new<Map<str, Option<VarCell>>>(),
         saved_opts_stack: Vec.new<Option<SavedOpts>>(),
+        saved_opt_pos_stack: Vec.new<u64>(),
         funcs: Map.new<str, bsh.ast.Cmd>(),
         func_stack: Vec.new<str>(),
         call_lines: Vec.new<u64>(),
@@ -391,6 +393,7 @@ pub fn ShellState.add_job(mut st: ShellState, pgid: i32, cmd_text: str, status: 
 pub fn ShellState.push_scope(mut st: ShellState) {
     st.scope_stack.push(Map.new<str, Option<VarCell>>())
     st.saved_opts_stack.push(.None)
+    st.saved_opt_pos_stack.push(st.opt_char_pos)
 }
 
 pub fn ShellState.save_local_opts(mut st: ShellState) {
@@ -434,12 +437,22 @@ pub fn ShellState.pop_scope(mut st: ShellState) needs { bsh.sys.Native } {
             st.allexport = o.allexport
         }
     }
+    let saved_opt_pos: Option<u64> = try {
+        .Some(st.saved_opt_pos_stack.pop()?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
     let frame_opt: Option<Map<str, Option<VarCell>>> = try {
         .Some(st.scope_stack.pop()?)
     } catch {
         std.NotFound { .. } => .None,
     }
     let .Some(frame) = frame_opt else { return }
+    if frame.contains("OPTIND") {
+        if saved_opt_pos is .Some(prev_pos) {
+            st.opt_char_pos = prev_pos
+        }
+    }
     frame.for_each { k, prev_opt =>
         match prev_opt {
             .Some(cell) => {

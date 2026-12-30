@@ -299,7 +299,7 @@ fn slice_str(s: str, off: i64, len_opt: Option<i64>) -> str {
     if start_i < 0 || start_i >= slen {
         return ""
     }
-    let start = start_i.to_u64()
+    let start = s.floor_char_boundary(start_i.to_u64())
     match len_opt {
         .None => s[start..s.len()].clone(),
         .Some(l) => {
@@ -308,7 +308,9 @@ fn slice_str(s: str, off: i64, len_opt: Option<i64>) -> str {
                 return ""
             }
             let clamped = if end_i > slen { slen } else { end_i }
-            s[start..clamped.to_u64()].clone()
+            let end = s.floor_char_boundary(clamped.to_u64())
+            if end <= start { return "" }
+            s[start..end].clone()
         },
     }
 }
@@ -4307,11 +4309,14 @@ fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
                     else { break }
                 }
                 let width: u64 = 0
+                let width_overflow = false
                 if i < fmt.len() && fmt.byte(i) == '*' {
                     i = i + 1
                     let wa = if arg_idx < args.len() { let v = args[arg_idx].clone(); arg_idx = arg_idx + 1; v } else { "0" }
                     let wn = parse_printf_int(wa)
-                    if wn < 0 {
+                    if wn > 2147483647i64 || wn < -2147483647i64 {
+                        width_overflow = true
+                    } else if wn < 0 {
                         left_align = true
                         width = (0 - wn).to_u64()
                     } else {
@@ -4319,26 +4324,47 @@ fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
                     }
                 } else {
                     while i < fmt.len() && fmt.byte(i) >= '0' && fmt.byte(i) <= '9' {
-                        width = width * 10 + (fmt.byte(i) - '0').to_u64()
+                        let d = (fmt.byte(i) - '0').to_u64()
+                        if width > 214748364u64 || width * 10u64 + d > 2147483647u64 {
+                            width_overflow = true
+                        } else {
+                            width = width * 10u64 + d
+                        }
                         i = i + 1
                     }
                 }
                 let prec: i32 = -1
+                let prec_overflow = false
                 if i < fmt.len() && fmt.byte(i) == '.' {
                     i = i + 1
                     if i < fmt.len() && fmt.byte(i) == '*' {
                         i = i + 1
                         let pa = if arg_idx < args.len() { let v = args[arg_idx].clone(); arg_idx = arg_idx + 1; v } else { "0" }
                         let pn = parse_printf_int(pa)
-                        prec = if pn < 0 { -1 } else { pn.to_i32() }
+                        if pn > 2147483647i64 {
+                            prec_overflow = true
+                        } else {
+                            prec = if pn < 0 { -1 } else { pn.to_i32() }
+                        }
                     } else {
-                        let pv: i32 = 0
+                        let pv: u64 = 0
                         while i < fmt.len() && fmt.byte(i) >= '0' && fmt.byte(i) <= '9' {
-                            pv = pv * 10 + (fmt.byte(i) - '0').to_i32()
+                            let d = (fmt.byte(i) - '0').to_u64()
+                            if pv > 214748364u64 || pv * 10u64 + d > 2147483647u64 {
+                                prec_overflow = true
+                            } else {
+                                pv = pv * 10u64 + d
+                            }
                             i = i + 1
                         }
-                        prec = pv
+                        if !prec_overflow {
+                            prec = pv.to_i32()
+                        }
                     }
+                }
+                if width_overflow || prec_overflow {
+                    bsh.sys.write_stderr("bsh: printf: field width or precision out of range\n")
+                    return 1
                 }
                 if i >= fmt.len() { break }
                 let spec = fmt.byte(i)

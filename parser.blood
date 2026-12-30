@@ -666,9 +666,17 @@ fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
                 p.pos = p.pos + 1
             }
             p.skip_newlines()
-            p.expect_kw("do")?
-            let body = p.parse_compound_list()?
-            p.expect_kw("done")?
+            let body = if p.peek_is_kw("{") {
+                p.pos = p.pos + 1
+                let b = p.parse_compound_list()?
+                p.expect_kw("}")?
+                b
+            } else {
+                p.expect_kw("do")?
+                let b = p.parse_compound_list()?
+                p.expect_kw("done")?
+                b
+            }
             let redirs = p.parse_trailing_redirs()?
             return .ForArith { init: parts.0, cond: parts.1, step: parts.2, body: Box.new(move body), redirs }
         }
