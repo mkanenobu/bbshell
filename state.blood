@@ -454,7 +454,10 @@ pub fn ShellState.var_names_with_prefix(st: ShellState, prefix: str) -> Vec<str>
 pub fn ShellState.var_is_set(st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
     let resolved = st.resolve_nameref(name)
     if resolved == "BASH_VERSION" || resolved == "LINENO" || resolved == "SECONDS"
-        || resolved == "RANDOM" || resolved == "UID" || resolved == "EUID" {
+        || resolved == "RANDOM" || resolved == "UID" || resolved == "EUID"
+        || resolved == "BASHPID" || resolved == "BASH_SUBSHELL"
+        || resolved == "OSTYPE" || resolved == "HOSTNAME"
+        || resolved == "EPOCHSECONDS" || resolved == "EPOCHREALTIME" {
         return true
     }
     if st.vars.get_view(resolved) is .Some(cell) {
@@ -570,6 +573,30 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
     if resolved == "BASH_SUBSHELL" {
         let s = ""
         std.text.push_u64(mut s, st.subshell_level)
+        return .Some(move s)
+    }
+    if resolved == "OSTYPE" {
+        return .Some(bsh.sys.ostype_str())
+    }
+    if resolved == "HOSTNAME" {
+        return .Some(bsh.sys.gethostname_str())
+    }
+    if resolved == "EPOCHSECONDS" {
+        let s = ""
+        std.text.push_i64(mut s, bsh.sys.Native.time_sec())
+        return .Some(move s)
+    }
+    if resolved == "EPOCHREALTIME" {
+        let ms = bsh.sys.Native.time_ms()
+        let sec = ms / 1000
+        let rem = ms % 1000
+        let s = ""
+        std.text.push_i64(mut s, sec)
+        s.push(".")
+        if rem < 100 { s.push("0") }
+        if rem < 10 { s.push("0") }
+        std.text.push_i64(mut s, rem)
+        s.push("000")
         return .Some(move s)
     }
     if resolved == "LINENO" {

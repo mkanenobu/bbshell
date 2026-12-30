@@ -208,6 +208,14 @@ run_bash_case "exec {fd}>file automatic FD allocation >= 10" 'f=/tmp/bsh_autofd_
 run_bash_case "select menu loop with REPLY and break" 'printf "2\n" | { select opt in alpha beta gamma; do echo "picked:$opt:$REPLY"; break; done; } 2>/dev/null'
 run_bash_case "caller and BASH_LINENO inside nested functions" $'inner() { read -r ln fn _ <<< "$(caller 0)"; echo "c0:$ln:$fn"; caller 1 >/dev/null; echo "c1rc:$?:bl:${#BASH_LINENO[@]}"; }\nouter() { inner; }\nouter'
 run_bash_case "ulimit -n queries open file limit" 'n=$(ulimit -n); [ -n "$n" ] && echo "ulimit_ok"'
+run_bash_case "tilde ~+ and ~- expansion" 'orig=$(pwd); cd /tmp >/dev/null; [ ~+ = "$(pwd)" ] && [ ~- = "$orig" ] && echo tilde_ok'
+run_bash_case "arith base#num, ** power, bitwise compound, and let" 'echo $((16#ff + 2#1010 + 8#10 + 0x10 + 010)) $((2**10)) $((2**3**2)); a=1; ((a <<= 3, a |= 2, a ^= 1, a &= 15)); let "b=3+4" "c=b*2"; echo "$a:$b:$c"'
+run_bash_case "\${arr[*]} joins with first char of IFS" 'IFS=:; a=(x y z); echo "${a[*]}"; IFS=""; echo "${a[*]}"'
+run_bash_case "[[ -v arr[1] ]] and [[ -v map[k] ]]" 'a=(x y); declare -A m=([k]=v); [[ -v a[1] && ! -v a[9] && -v m[k] && ! -v m[z] ]] && [ -v "a[0]" ] && echo elem_v_ok'
+run_bash_case "printf precision, float, charcode, *, and %o" 'printf "%.3s|%.2f|%d|%*s|%o|\n" abcdef 3.14159 "\"A" 5 hi 64; printf "%d\n" "'"'"'A"'
+run_bash_case "test -nt, -ot, -ef file comparisons" 'f1=/tmp/bsh_nt1_$$; f2=/tmp/bsh_nt2_$$; touch -t 202001010000 "$f1"; touch -t 202101010000 "$f2"; [ "$f2" -nt "$f1" ] && [ "$f1" -ot "$f2" ] && [[ "$f1" -ef "$f1" ]] && echo filecmp_ok; rm -f "$f1" "$f2"'
+run_bash_case "special vars OSTYPE, HOSTNAME, EPOCHSECONDS, EPOCHREALTIME" '[ -n "$OSTYPE" ] && [ -n "$HOSTNAME" ] && [ "$EPOCHSECONDS" -gt 1700000000 ] && [[ "$EPOCHREALTIME" == *.* ]] && echo spec_ok'
+run_bash_case "temporary prefix assignment on shell function" 'X=orig; f() { echo "in:$X"; }; X=tmp f; echo "out:$X"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

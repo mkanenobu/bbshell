@@ -794,7 +794,8 @@ fn Parser.peek_cond_binary_op(p: Parser) -> Option<str> {
         .Word(w) => {
             if w.as_plain_literal() is .Some(s) {
                 if s == "==" || s == "=" || s == "!=" || s == "=~"
-                    || s == "-eq" || s == "-ne" || s == "-lt" || s == "-le" || s == "-gt" || s == "-ge" {
+                    || s == "-eq" || s == "-ne" || s == "-lt" || s == "-le" || s == "-gt" || s == "-ge"
+                    || s == "-nt" || s == "-ot" || s == "-ef" {
                     return .Some(s)
                 }
             }

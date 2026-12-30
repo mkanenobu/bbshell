@@ -56,6 +56,9 @@ pub extern service Native {
     fn glob_begin(pat: [u8], mut out_bytes: u64) -> i32 = "bsh_glob_begin"
     fn glob_take(mut dst: [u8]) = "bsh_glob_take"
     fn stat_test(path: [u8], kind: i32) -> i32 = "bsh_stat_test"
+    fn stat_cmp(p1: [u8], p2: [u8], kind: i32) -> i32 = "bsh_stat_cmp"
+    fn format_float(spec: i32, width: i32, prec: i32, flags: i32, val: [u8], mut out: [u8]) -> i64 = "bsh_format_float"
+    fn ostype(mut buf: [u8]) -> i64 = "bsh_ostype"
     fn regex_match_begin(text: [u8], pat: [u8], icase: i32, mut out_bytes: u64) -> i32 = "bsh_regex_match_begin"
     fn regex_match_take(mut dst: [u8]) = "bsh_regex_match_take"
 }
@@ -98,6 +101,24 @@ pub fn gethostname_str() -> str needs { Native } {
     let n = Native.gethostname(mut buf.slice_mut(0, 256))
     if n <= 0 {
         return "localhost"
+    }
+    std.text.from_utf8_lossy(buf.view_range(0, n.to_u64()))
+}
+
+pub fn ostype_str() -> str needs { Native } {
+    let buf = std.bytes.Bytes.zeroed(64)
+    let n = Native.ostype(mut buf.slice_mut(0, 64))
+    if n <= 0 {
+        return "unix"
+    }
+    std.text.from_utf8_lossy(buf.view_range(0, n.to_u64()))
+}
+
+pub fn format_float_str(spec: u8, width: i32, prec: i32, flags: i32, val: str) -> str needs { Native } {
+    let buf = std.bytes.Bytes.zeroed(128)
+    let n = Native.format_float(spec.to_i32(), width, prec, flags, val, mut buf.slice_mut(0, 128))
+    if n <= 0 {
+        return "0.000000"
     }
     std.text.from_utf8_lossy(buf.view_range(0, n.to_u64()))
 }

@@ -718,6 +718,70 @@ int32_t bsh_stat_test(const uint8_t *path_ptr, size_t path_len, int32_t kind) {
     return res;
 }
 
+/* kind: 0=-nt (newer than), 1=-ot (older than), 2=-ef (same dev+ino) */
+int32_t bsh_stat_cmp(const uint8_t *p1_ptr, size_t p1_len, const uint8_t *p2_ptr, size_t p2_len, int32_t kind) {
+    char *p1 = dup_cstr(p1_ptr, p1_len);
+    char *p2 = dup_cstr(p2_ptr, p2_len);
+    if (!p1 || !p2) { free(p1); free(p2); return 0; }
+    struct stat s1, s2;
+    int ok1 = (stat(p1, &s1) == 0);
+    int ok2 = (stat(p2, &s2) == 0);
+    free(p1);
+    free(p2);
+    if (kind == 2) {
+        return (ok1 && ok2 && s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino) ? 1 : 0;
+    }
+    if (kind == 0) {
+        if (!ok1) return 0;
+        if (!ok2) return 1;
+        return (s1.st_mtime > s2.st_mtime) ? 1 : 0;
+    }
+    if (kind == 1) {
+        if (!ok2) return 0;
+        if (!ok1) return 1;
+        return (s1.st_mtime < s2.st_mtime) ? 1 : 0;
+    }
+    return 0;
+}
+
+int64_t bsh_format_float(int32_t spec_ch, int32_t width, int32_t prec, int32_t flags, const uint8_t *val_ptr, size_t val_len, uint8_t *out, size_t out_cap) {
+    char *vs = dup_cstr(val_ptr, val_len);
+    if (!vs) return -1;
+    double dv = strtod(vs, NULL);
+    free(vs);
+    char fmt[64];
+    int pos = 0;
+    fmt[pos++] = '%';
+    if (flags & 1) fmt[pos++] = '-';
+    if (flags & 2) fmt[pos++] = '0';
+    if (flags & 4) fmt[pos++] = '+';
+    if (flags & 8) fmt[pos++] = ' ';
+    if (width > 0) pos += snprintf(fmt + pos, sizeof(fmt) - (size_t)pos, "%d", width);
+    if (prec >= 0) pos += snprintf(fmt + pos, sizeof(fmt) - (size_t)pos, ".%d", prec);
+    char sc = (char)spec_ch;
+    if (sc != 'f' && sc != 'F' && sc != 'e' && sc != 'E' && sc != 'g' && sc != 'G') sc = 'f';
+    fmt[pos++] = sc;
+    fmt[pos] = '\0';
+    int n = snprintf((char *)out, out_cap, fmt, dv);
+    if (n < 0) return -1;
+    if ((size_t)n >= out_cap) return (int64_t)(out_cap - 1);
+    return (int64_t)n;
+}
+
+int64_t bsh_ostype(uint8_t *buf, size_t cap) {
+#ifdef __APPLE__
+    const char *s = "darwin";
+#elif defined(__linux__)
+    const char *s = "linux-gnu";
+#else
+    const char *s = "unix";
+#endif
+    size_t n = strlen(s);
+    if (n > cap) n = cap;
+    memcpy(buf, s, n);
+    return (int64_t)n;
+}
+
 /* ---- POSIX ERE Regex matching (for [[ s =~ re ]]) ---- */
 
 static char *g_re_buf = NULL;

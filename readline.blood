@@ -932,7 +932,7 @@ pub fn builtin_names() -> Vec<str> {
     v.push("complete"); v.push("compopt"); v.push("continue"); v.push("declare"); v.push("dirs")
     v.push("echo"); v.push("eval"); v.push("exec"); v.push("exit")
     v.push("export"); v.push("false"); v.push("fg"); v.push("getopts")
-    v.push("hash"); v.push("history"); v.push("jobs"); v.push("kill")
+    v.push("hash"); v.push("history"); v.push("jobs"); v.push("kill"); v.push("let")
     v.push("local"); v.push("mapfile"); v.push("popd"); v.push("printf")
     v.push("pushd"); v.push("pwd"); v.push("read"); v.push("readarray")
     v.push("readonly"); v.push("return"); v.push("set"); v.push("shift")
