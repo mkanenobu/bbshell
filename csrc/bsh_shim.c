@@ -7,12 +7,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <glob.h>
 #include <poll.h>
-#include <regex.h>
 #include <signal.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -359,9 +356,26 @@ int32_t bsh_getpid(void) {
     return (int32_t)getpid();
 }
 
+static void write_stderr_cstr(const char *s) {
+    if (!s) return;
+    size_t n = strlen(s);
+    while (n > 0) {
+        ssize_t w = write(STDERR_FILENO, s, n);
+        if (w <= 0) break;
+        s += (size_t)w;
+        n -= (size_t)w;
+    }
+}
+
+static void write_err_msg(const char *subject, const char *detail) {
+    write_stderr_cstr("bsh: ");
+    write_stderr_cstr(subject);
+    write_stderr_cstr(": ");
+    write_stderr_cstr(detail);
+    write_stderr_cstr("\n");
+}
+
 int32_t bsh_fork(void) {
-    fflush(stdout);
-    fflush(stderr);
     pid_t p = fork();
     return (int32_t)p;
 }
@@ -403,7 +417,7 @@ int32_t bsh_execvp_packed(const uint8_t *packed, size_t packed_len) {
 
     execvp(argv[0], argv);
     int err = errno;
-    fprintf(stderr, "bsh: %s: %s\n", argv[0], strerror(err));
+    write_err_msg(argv[0], strerror(err));
     free(argv);
     free(buf);
     return (err == ENOENT) ? 127 : 126;
@@ -496,7 +510,7 @@ int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
         struct stat st;
         if (stat(path, &st) == 0) {
             if (S_ISREG(st.st_mode)) {
-                fprintf(stderr, "bsh: %s: cannot overwrite existing file\n", path);
+                write_err_msg(path, "cannot overwrite existing file");
                 free(path);
                 return -1;
             }
@@ -507,7 +521,7 @@ int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
     }
     int fd = open(path, flags, 0666);
     if (fd < 0) {
-        fprintf(stderr, "bsh: %s: %s\n", path, strerror(errno));
+        write_err_msg(path, strerror(errno));
     }
     free(path);
     return (int32_t)fd;
@@ -669,67 +683,6 @@ int32_t bsh_unsetenv(const uint8_t *name_ptr, size_t name_len) {
     return (int32_t)r;
 }
 
-/* ---- Globbing ---- */
-
-static char *g_glob_buf = NULL;
-static size_t g_glob_len = 0;
-
-/* Returns number of matches (>= 0); total packed bytes (NUL-separated) in *out_bytes. */
-int32_t bsh_glob_begin(const uint8_t *pat_ptr, size_t pat_len, uint64_t *out_bytes) {
-    if (g_glob_buf) {
-        free(g_glob_buf);
-        g_glob_buf = NULL;
-        g_glob_len = 0;
-    }
-    char *pat = dup_cstr(pat_ptr, pat_len);
-    if (!pat) return 0;
-
-    glob_t g;
-    memset(&g, 0, sizeof(g));
-    int rc = glob(pat, 0, NULL, &g);
-    free(pat);
-    if (rc != 0 || g.gl_pathc == 0) {
-        globfree(&g);
-        if (out_bytes) *out_bytes = 0;
-        return 0;
-    }
-
-    size_t total = 0;
-    for (size_t i = 0; i < g.gl_pathc; i++) {
-        total += strlen(g.gl_pathv[i]) + 1;
-    }
-    g_glob_buf = (char *)malloc(total);
-    if (!g_glob_buf) {
-        globfree(&g);
-        if (out_bytes) *out_bytes = 0;
-        return 0;
-    }
-    size_t pos = 0;
-    for (size_t i = 0; i < g.gl_pathc; i++) {
-        size_t l = strlen(g.gl_pathv[i]);
-        memcpy(g_glob_buf + pos, g.gl_pathv[i], l);
-        pos += l;
-        g_glob_buf[pos++] = '\0';
-    }
-    int32_t count = (int32_t)g.gl_pathc;
-    g_glob_len = total;
-    globfree(&g);
-    if (out_bytes) *out_bytes = (uint64_t)total;
-    return count;
-}
-
-void bsh_glob_take(uint8_t *dst_ptr, size_t dst_len) {
-    if (g_glob_buf) {
-        size_t n = g_glob_len < dst_len ? g_glob_len : dst_len;
-        if (n > 0 && dst_ptr) {
-            memcpy(dst_ptr, g_glob_buf, n);
-        }
-        free(g_glob_buf);
-        g_glob_buf = NULL;
-        g_glob_len = 0;
-    }
-}
-
 /* ---- File tests (for test/[ and [[ ]]) ---- */
 /* kind: 0=-e, 1=-f, 2=-d, 3=-r, 4=-w, 5=-x, 6=-s, 7=-L */
 int32_t bsh_stat_test(const uint8_t *path_ptr, size_t path_len, int32_t kind) {
@@ -781,30 +734,6 @@ int32_t bsh_stat_cmp(const uint8_t *p1_ptr, size_t p1_len, const uint8_t *p2_ptr
     return 0;
 }
 
-int64_t bsh_format_float(int32_t spec_ch, int32_t width, int32_t prec, int32_t flags, const uint8_t *val_ptr, size_t val_len, uint8_t *out, size_t out_cap) {
-    char *vs = dup_cstr(val_ptr, val_len);
-    if (!vs) return -1;
-    double dv = strtod(vs, NULL);
-    free(vs);
-    char fmt[64];
-    int pos = 0;
-    fmt[pos++] = '%';
-    if (flags & 1) fmt[pos++] = '-';
-    if (flags & 2) fmt[pos++] = '0';
-    if (flags & 4) fmt[pos++] = '+';
-    if (flags & 8) fmt[pos++] = ' ';
-    if (width > 0) pos += snprintf(fmt + pos, sizeof(fmt) - (size_t)pos, "%d", width);
-    if (prec >= 0) pos += snprintf(fmt + pos, sizeof(fmt) - (size_t)pos, ".%d", prec);
-    char sc = (char)spec_ch;
-    if (sc != 'f' && sc != 'F' && sc != 'e' && sc != 'E' && sc != 'g' && sc != 'G') sc = 'f';
-    fmt[pos++] = sc;
-    fmt[pos] = '\0';
-    int n = snprintf((char *)out, out_cap, fmt, dv);
-    if (n < 0) return -1;
-    if ((size_t)n >= out_cap) return (int64_t)(out_cap - 1);
-    return (int64_t)n;
-}
-
 int64_t bsh_ostype(uint8_t *buf, size_t cap) {
 #ifdef __APPLE__
     const char *s = "darwin";
@@ -817,79 +746,4 @@ int64_t bsh_ostype(uint8_t *buf, size_t cap) {
     if (n > cap) n = cap;
     memcpy(buf, s, n);
     return (int64_t)n;
-}
-
-/* ---- POSIX ERE Regex matching (for [[ s =~ re ]]) ---- */
-
-static char *g_re_buf = NULL;
-static size_t g_re_len = 0;
-
-/* Returns: 1=match (groups packed NUL-separated in g_re_buf, total bytes in *out_bytes), 0=no match, 2=invalid regex */
-int32_t bsh_regex_match_begin(const uint8_t *text_ptr, size_t text_len,
-                              const uint8_t *pat_ptr, size_t pat_len,
-                              int32_t icase, uint64_t *out_bytes) {
-    if (g_re_buf) {
-        free(g_re_buf);
-        g_re_buf = NULL;
-        g_re_len = 0;
-    }
-    if (out_bytes) *out_bytes = 0;
-    char *text = dup_cstr(text_ptr, text_len);
-    char *pat = dup_cstr(pat_ptr, pat_len);
-    if (!text || !pat) {
-        free(text);
-        free(pat);
-        return 2;
-    }
-    regex_t re;
-    int flags = REG_EXTENDED | (icase ? REG_ICASE : 0);
-    int rc = regcomp(&re, pat, flags);
-    free(pat);
-    if (rc != 0) {
-        free(text);
-        return 2;
-    }
-    size_t nmatch = re.re_nsub + 1;
-    if (nmatch > 32) nmatch = 32;
-    regmatch_t matches[32];
-    int mrc = regexec(&re, text, nmatch, matches, 0);
-    regfree(&re);
-    if (mrc != 0) {
-        free(text);
-        return 0;
-    }
-    size_t total = 0;
-    for (size_t i = 0; i < nmatch; i++) {
-        if (matches[i].rm_so >= 0 && matches[i].rm_eo >= matches[i].rm_so) {
-            total += (size_t)(matches[i].rm_eo - matches[i].rm_so) + 1;
-        } else {
-            total += 1;
-        }
-    }
-    g_re_buf = (char *)malloc(total);
-    if (g_re_buf) {
-        size_t pos = 0;
-        for (size_t i = 0; i < nmatch; i++) {
-            if (matches[i].rm_so >= 0 && matches[i].rm_eo >= matches[i].rm_so) {
-                size_t l = (size_t)(matches[i].rm_eo - matches[i].rm_so);
-                if (l > 0) memcpy(g_re_buf + pos, text + matches[i].rm_so, l);
-                pos += l;
-            }
-            g_re_buf[pos++] = '\0';
-        }
-        g_re_len = total;
-        if (out_bytes) *out_bytes = (uint64_t)total;
-    }
-    free(text);
-    return 1;
-}
-
-void bsh_regex_match_take(uint8_t *dst_ptr, size_t dst_len) {
-    if (g_re_buf) {
-        size_t n = g_re_len < dst_len ? g_re_len : dst_len;
-        if (n > 0 && dst_ptr) memcpy(dst_ptr, g_re_buf, n);
-        free(g_re_buf);
-        g_re_buf = NULL;
-        g_re_len = 0;
-    }
 }

@@ -1147,6 +1147,38 @@ fn emit_glob_match(path: str, dir_only: bool, mut seen: Set<str>, mut out: Vec<s
     }
 }
 
+fn seg_has_unescaped_glob(seg: str) -> bool {
+    let i: u64 = 0
+    while i < seg.len() {
+        let c = seg.byte(i)
+        if c == '\\' && i + 1 < seg.len() {
+            i = i + 2
+            continue
+        }
+        if c == '*' || c == '?' || c == '[' {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn unescape_glob_literal(seg: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < seg.len() {
+        let c = seg.byte(i)
+        if c == '\\' && i + 1 < seg.len() {
+            out.push_byte(seg.byte(i + 1))
+            i = i + 2
+        } else {
+            out.push_byte(c)
+            i = i + 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, mut out: Vec<str>) needs { bsh.sys.Native } {
     if idx >= ctx.segs.len() {
         if prefix.len() > 0 {
@@ -1176,12 +1208,17 @@ fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, 
         return
     }
 
-    if !has_glob_meta(seg) && !ctx.nocase && !ctx.extglob {
-        let child_dir = join_glob_path(dir, seg)
-        let child_prefix = join_glob_path(prefix, seg)
+    if !seg_has_unescaped_glob(seg) && !ctx.nocase && !ctx.extglob {
+        let lit = unescape_glob_literal(seg)
+        let child_dir = join_glob_path(dir, lit)
+        let child_prefix = join_glob_path(prefix, lit)
         if idx + 1 == ctx.segs.len() {
-            let kind = if ctx.dir_only { 2 } else { 0 }
-            if bsh.sys.Native.stat_test(child_dir, kind) != 0 {
+            let exists = if ctx.dir_only {
+                bsh.sys.Native.stat_test(child_dir, 2) != 0
+            } else {
+                bsh.sys.Native.stat_test(child_dir, 0) != 0 || bsh.sys.Native.stat_test(child_dir, 7) != 0
+            }
+            if exists {
                 emit_glob_match(child_prefix, ctx.dir_only, mut seen, mut out)
             }
         } else if bsh.sys.Native.stat_test(child_dir, 2) != 0 {
@@ -1191,7 +1228,7 @@ fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, 
     }
 
     let mopts = bsh.pattern.MatchOpts { nocase: ctx.nocase, extglob: ctx.extglob }
-    let allow_dot = ctx.dotglob || seg.starts_with(".")
+    let allow_dot = ctx.dotglob || seg.starts_with(".") || seg.starts_with("\\.")
     for ent in bsh.sys.list_dir_entries(dir) {
         let is_dir = ent.ends_with("/")
         let name = if is_dir { ent[0..ent.len() - 1].clone() } else { ent.clone() }
@@ -1210,13 +1247,9 @@ fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, 
     }
 }
 
-/// Custom glob expansion supporting `shopt -s globstar`, `dotglob`, `nocaseglob`, and `extglob`.
+/// Pure-Blood glob expansion supporting POSIX globs plus `globstar`, `dotglob`, `nocaseglob`, and `extglob`.
 fn expand_glob_with_opts(pat: str, st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
     let globstar = st.shopt_extra.get_cloned("globstar") ?? false
-    let use_custom = st.opt_dotglob || st.opt_nocaseglob || st.opt_extglob || (globstar && pat.contains("**"))
-    if !use_custom {
-        return bsh.sys.glob_expand(pat)
-    }
     let abs = pat.starts_with("/")
     let dir_only = pat.ends_with("/") && pat.len() > 1
     let segs = Vec.new<str>()
@@ -4030,7 +4063,7 @@ fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
                         | (if zero_pad { 2 } else { 0 })
                         | (if plus_sign { 4 } else { 0 })
                         | (if space_sign { 8 } else { 0 })
-                    let fs = bsh.sys.format_float_str(spec, width.to_i32(), prec, fl_bits, a)
+                    let fs = bsh.floatfmt.format_float(spec, width.to_i32(), prec, fl_bits, a)
                     out.push_str(fs)
                 } else if spec == 'd' || spec == 'i' {
                     let n = parse_printf_int(a)
@@ -5446,7 +5479,7 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
             }
             if op == "=~" {
                 let pat = expand_word_regex(rhs, mut st)
-                let m = bsh.sys.regex_match(lv, pat, st.opt_nocasematch)
+                let m = bsh.regex.match_ere(lv, pat, st.opt_nocasematch)
                 if m.0 == 1 {
                     let _ = st.set_indexed_array("BASH_REMATCH", m.1)
                     return 0

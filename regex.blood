@@ -1,0 +1,740 @@
+namespace bsh.regex
+
+// Pure-Blood POSIX Extended Regular Expression (ERE) engine using a PikeVM NFA.
+// Guarantees linear time per start position (no catastrophic backtracking),
+// POSIX leftmost-longest matching, UTF-8 awareness, POSIX character classes,
+// capture groups (for BASH_REMATCH), and case-insensitive mode (nocasematch).
+
+priv fn decode_utf8(s: str, pos: u64) -> (u32, u64) {
+    if pos >= s.len() {
+        return (0u32, pos)
+    }
+    let b0 = s.byte(pos)
+    if (b0 & 0x80u8) == 0u8 {
+        return (b0.to_u32(), pos + 1)
+    }
+    if (b0 & 0xE0u8) == 0xC0u8 && pos + 1 < s.len() {
+        let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (s.byte(pos + 1) & 0x3Fu8).to_u32()
+        return (cp, pos + 2)
+    }
+    if (b0 & 0xF0u8) == 0xE0u8 && pos + 2 < s.len() {
+        let cp = ((b0 & 0x0Fu8).to_u32() << 12u32)
+            | ((s.byte(pos + 1) & 0x3Fu8).to_u32() << 6u32)
+            | (s.byte(pos + 2) & 0x3Fu8).to_u32()
+        return (cp, pos + 3)
+    }
+    if (b0 & 0xF8u8) == 0xF0u8 && pos + 3 < s.len() {
+        let cp = ((b0 & 0x07u8).to_u32() << 18u32)
+            | ((s.byte(pos + 1) & 0x3Fu8).to_u32() << 12u32)
+            | ((s.byte(pos + 2) & 0x3Fu8).to_u32() << 6u32)
+            | (s.byte(pos + 3) & 0x3Fu8).to_u32()
+        return (cp, pos + 4)
+    }
+    (b0.to_u32(), pos + 1)
+}
+
+priv fn fold_cp(cp: u32, icase: bool) -> u32 {
+    if icase && cp >= 65u32 && cp <= 90u32 {
+        cp + 32u32
+    } else {
+        cp
+    }
+}
+
+@derive(Copy)
+struct CpRange {
+    lo: u32
+    hi: u32
+}
+
+struct CharClass {
+    negated: bool
+    ranges: Vec<CpRange>
+}
+
+priv fn CharClass.matches(cls: CharClass, raw_cp: u32, icase: bool) -> bool {
+    let cp = fold_cp(raw_cp, icase)
+    let hit = for r in cls.ranges {
+        if icase {
+            let lo = r.lo
+            let hi = r.hi
+            if (raw_cp >= lo && raw_cp <= hi)
+                || (cp >= fold_cp(lo, true) && cp <= fold_cp(hi, true) && lo <= 127u32 && hi <= 127u32)
+            {
+                break true
+            }
+            if raw_cp >= 97u32 && raw_cp <= 122u32 {
+                let up = raw_cp - 32u32
+                if up >= lo && up <= hi {
+                    break true
+                }
+            } else if raw_cp >= 65u32 && raw_cp <= 90u32 {
+                let dn = raw_cp + 32u32
+                if dn >= lo && dn <= hi {
+                    break true
+                }
+            }
+        } else if raw_cp >= r.lo && raw_cp <= r.hi {
+            break true
+        }
+    } else {
+        false
+    }
+    if cls.negated { !hit } else { hit }
+}
+
+priv fn add_posix_class_ranges(name: str, mut ranges: Vec<CpRange>) -> bool {
+    if name == "digit" {
+        ranges.push(CpRange { lo: 48u32, hi: 57u32 })
+        return true
+    }
+    if name == "lower" {
+        ranges.push(CpRange { lo: 97u32, hi: 122u32 })
+        return true
+    }
+    if name == "upper" {
+        ranges.push(CpRange { lo: 65u32, hi: 90u32 })
+        return true
+    }
+    if name == "alpha" {
+        ranges.push(CpRange { lo: 65u32, hi: 90u32 })
+        ranges.push(CpRange { lo: 97u32, hi: 122u32 })
+        return true
+    }
+    if name == "alnum" {
+        ranges.push(CpRange { lo: 48u32, hi: 57u32 })
+        ranges.push(CpRange { lo: 65u32, hi: 90u32 })
+        ranges.push(CpRange { lo: 97u32, hi: 122u32 })
+        return true
+    }
+    if name == "xdigit" {
+        ranges.push(CpRange { lo: 48u32, hi: 57u32 })
+        ranges.push(CpRange { lo: 65u32, hi: 70u32 })
+        ranges.push(CpRange { lo: 97u32, hi: 102u32 })
+        return true
+    }
+    if name == "blank" {
+        ranges.push(CpRange { lo: 9u32, hi: 9u32 })
+        ranges.push(CpRange { lo: 32u32, hi: 32u32 })
+        return true
+    }
+    if name == "space" {
+        ranges.push(CpRange { lo: 9u32, hi: 13u32 })
+        ranges.push(CpRange { lo: 32u32, hi: 32u32 })
+        return true
+    }
+    if name == "cntrl" {
+        ranges.push(CpRange { lo: 0u32, hi: 31u32 })
+        ranges.push(CpRange { lo: 127u32, hi: 127u32 })
+        return true
+    }
+    if name == "graph" {
+        ranges.push(CpRange { lo: 33u32, hi: 126u32 })
+        return true
+    }
+    if name == "print" {
+        ranges.push(CpRange { lo: 32u32, hi: 126u32 })
+        return true
+    }
+    if name == "punct" {
+        ranges.push(CpRange { lo: 33u32, hi: 47u32 })
+        ranges.push(CpRange { lo: 58u32, hi: 64u32 })
+        ranges.push(CpRange { lo: 91u32, hi: 96u32 })
+        ranges.push(CpRange { lo: 123u32, hi: 126u32 })
+        return true
+    }
+    false
+}
+
+// ---- AST ----
+
+enum ReNode {
+    Empty,
+    Lit(u32),
+    Any,
+    Bol,
+    Eol,
+    Class(u64),
+    Seq(Vec<ReNode>),
+    Alt(Vec<ReNode>),
+    Repeat {
+        inner: Box<ReNode>
+        min: u64
+        max: Option<u64>
+    },
+    Group {
+        id: u64
+        inner: Box<ReNode>
+    },
+}
+
+struct Parser {
+    src: str
+    pos: u64
+    num_groups: u64
+    classes: Vec<CharClass>
+    failed: bool
+}
+
+priv fn Parser.new(src: str) -> Parser {
+    Parser {
+        src: src.clone(),
+        pos: 0,
+        num_groups: 1,
+        classes: Vec.new<CharClass>(),
+        failed: false,
+    }
+}
+
+priv fn Parser.parse_class(mut p: Parser) -> ReNode {
+    // Opening '[' already consumed
+    let negated = false
+    if p.pos < p.src.len() && p.src.byte(p.pos) == '^' {
+        negated = true
+        p.pos = p.pos + 1
+    }
+    let ranges = Vec.new<CpRange>()
+    let first = true
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if b == ']' && !first {
+            p.pos = p.pos + 1
+            let cid = p.classes.len()
+            p.classes.push(CharClass { negated, ranges })
+            return .Class(cid)
+        }
+        first = false
+        // Check POSIX character class [:name:]
+        if b == '[' && p.pos + 1 < p.src.len() && p.src.byte(p.pos + 1) == ':' {
+            let start = p.pos + 2
+            let end = start
+            while end + 1 < p.src.len() && !(p.src.byte(end) == ':' && p.src.byte(end + 1) == ']') {
+                end = end + 1
+            }
+            if end + 1 < p.src.len() {
+                let cname = p.src[start..end].clone()
+                if !add_posix_class_ranges(cname, mut ranges) {
+                    p.failed = true
+                    return .Empty
+                }
+                p.pos = end + 2
+                continue
+            }
+        }
+        let d1 = decode_utf8(p.src, p.pos)
+        let lo = d1.0
+        p.pos = d1.1
+        if p.pos + 1 < p.src.len() && p.src.byte(p.pos) == '-' && p.src.byte(p.pos + 1) != ']' {
+            p.pos = p.pos + 1
+            let d2 = decode_utf8(p.src, p.pos)
+            let hi = d2.0
+            p.pos = d2.1
+            if hi < lo {
+                p.failed = true
+                return .Empty
+            }
+            ranges.push(CpRange { lo, hi })
+        } else {
+            ranges.push(CpRange { lo, hi: lo })
+        }
+    }
+    // Unclosed '['
+    p.failed = true
+    .Empty
+}
+
+priv fn Parser.try_parse_bound(mut p: Parser) -> Option<(u64, Option<u64>)> {
+    // Current byte is '{'
+    let save = p.pos
+    let i = p.pos + 1
+    let n = p.src.len()
+    if i >= n || p.src.byte(i) < '0' || p.src.byte(i) > '9' {
+        return .None
+    }
+    let min_v: u64 = 0
+    while i < n && p.src.byte(i) >= '0' && p.src.byte(i) <= '9' {
+        min_v = min_v * 10u64 + (p.src.byte(i) - '0').to_u64()
+        if min_v > 512u64 {
+            p.failed = true
+            return .None
+        }
+        i = i + 1
+    }
+    if i < n && p.src.byte(i) == '}' {
+        p.pos = i + 1
+        return .Some((min_v, .Some(min_v)))
+    }
+    if i < n && p.src.byte(i) == ',' {
+        i = i + 1
+        if i < n && p.src.byte(i) == '}' {
+            p.pos = i + 1
+            return .Some((min_v, .None))
+        }
+        if i >= n || p.src.byte(i) < '0' || p.src.byte(i) > '9' {
+            p.pos = save
+            return .None
+        }
+        let max_v: u64 = 0
+        while i < n && p.src.byte(i) >= '0' && p.src.byte(i) <= '9' {
+            max_v = max_v * 10u64 + (p.src.byte(i) - '0').to_u64()
+            if max_v > 512u64 {
+                p.failed = true
+                return .None
+            }
+            i = i + 1
+        }
+        if i < n && p.src.byte(i) == '}' {
+            if max_v < min_v {
+                p.failed = true
+                return .None
+            }
+            p.pos = i + 1
+            return .Some((min_v, .Some(max_v)))
+        }
+    }
+    p.pos = save
+    .None
+}
+
+priv fn Parser.parse_atom(mut p: Parser) -> ReNode {
+    if p.pos >= p.src.len() {
+        return .Empty
+    }
+    let b = p.src.byte(p.pos)
+    if b == '^' {
+        p.pos = p.pos + 1
+        return .Bol
+    }
+    if b == '$' {
+        p.pos = p.pos + 1
+        return .Eol
+    }
+    if b == '.' {
+        p.pos = p.pos + 1
+        return .Any
+    }
+    if b == '[' {
+        p.pos = p.pos + 1
+        return p.parse_class()
+    }
+    if b == '(' {
+        p.pos = p.pos + 1
+        let gid = p.num_groups
+        if p.num_groups < 32u64 {
+            p.num_groups = p.num_groups + 1
+        }
+        let inner = p.parse_alt(true)
+        if p.failed {
+            return .Empty
+        }
+        if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' {
+            p.failed = true
+            return .Empty
+        }
+        p.pos = p.pos + 1
+        if gid < 32u64 {
+            return .Group { id: gid, inner: Box.new(move inner) }
+        }
+        return inner
+    }
+    if b == '\\' {
+        p.pos = p.pos + 1
+        if p.pos >= p.src.len() {
+            p.failed = true
+            return .Empty
+        }
+        let d = decode_utf8(p.src, p.pos)
+        p.pos = d.1
+        return .Lit(d.0)
+    }
+    if b == '*' || b == '+' || b == '?' {
+        p.failed = true
+        return .Empty
+    }
+    let d = decode_utf8(p.src, p.pos)
+    p.pos = d.1
+    .Lit(d.0)
+}
+
+priv fn Parser.parse_piece(mut p: Parser) -> ReNode {
+    let node = p.parse_atom()
+    if p.failed { return .Empty }
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if b == '*' {
+            p.pos = p.pos + 1
+            node = .Repeat { inner: Box.new(move node), min: 0u64, max: .None }
+        } else if b == '+' {
+            p.pos = p.pos + 1
+            node = .Repeat { inner: Box.new(move node), min: 1u64, max: .None }
+        } else if b == '?' {
+            p.pos = p.pos + 1
+            node = .Repeat { inner: Box.new(move node), min: 0u64, max: .Some(1u64) }
+        } else if b == '{' {
+            if p.try_parse_bound() is .Some(bnd) {
+                node = .Repeat { inner: Box.new(move node), min: bnd.0, max: bnd.1 }
+            } else {
+                if p.failed { return .Empty }
+                break
+            }
+        } else {
+            break
+        }
+    }
+    node
+}
+
+priv fn Parser.parse_branch(mut p: Parser, stop_rparen: bool) -> ReNode {
+    let items = Vec.new<ReNode>()
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if b == '|' { break }
+        if stop_rparen && b == ')' { break }
+        let piece = p.parse_piece()
+        if p.failed { return .Empty }
+        items.push(move piece)
+    }
+    if items.len() == 0 {
+        return .Empty
+    }
+    if items.len() == 1 {
+        return try { items.pop()? } catch { std.NotFound { .. } => .Empty }
+    }
+    .Seq(move items)
+}
+
+priv fn Parser.parse_alt(mut p: Parser, stop_rparen: bool) -> ReNode {
+    let branches = Vec.new<ReNode>()
+    let first = p.parse_branch(stop_rparen)
+    if p.failed { return .Empty }
+    branches.push(move first)
+    while p.pos < p.src.len() && p.src.byte(p.pos) == '|' {
+        p.pos = p.pos + 1
+        let next = p.parse_branch(stop_rparen)
+        if p.failed { return .Empty }
+        branches.push(move next)
+    }
+    if branches.len() == 1 {
+        return try { branches.pop()? } catch { std.NotFound { .. } => .Empty }
+    }
+    .Alt(move branches)
+}
+
+// ---- Bytecode Compiler (PikeVM) ----
+
+@derive(Copy)
+enum Inst {
+    Match,
+    Lit(u32),
+    Any,
+    Class(u64),
+    Bol,
+    Eol,
+    Jmp(u64),
+    Split(u64, u64),
+    Save(u64),
+}
+
+struct Prog {
+    insts: Vec<Inst>
+    classes: Vec<CharClass>
+    num_groups: u64
+    overflow: bool
+}
+
+priv fn compile_node(node: ReNode, mut prog: Prog) {
+    if prog.overflow || prog.insts.len() > 16384u64 {
+        prog.overflow = true
+        return
+    }
+    match node {
+        .Empty => {},
+        .Lit(cp) => prog.insts.push(.Lit(cp)),
+        .Any => prog.insts.push(.Any),
+        .Bol => prog.insts.push(.Bol),
+        .Eol => prog.insts.push(.Eol),
+        .Class(cid) => prog.insts.push(.Class(cid)),
+        .Seq(items) => {
+            for it in items {
+                compile_node(it, mut prog)
+            }
+        },
+        .Alt(branches) => {
+            if branches.len() == 0 { return }
+            let end_jmps = Vec.new<u64>()
+            let i: u64 = 0
+            while i < branches.len() {
+                if i + 1 < branches.len() {
+                    let split_pc = prog.insts.len()
+                    prog.insts.push(.Split(0u64, 0u64))
+                    let a_start = prog.insts.len()
+                    compile_node(branches[i], mut prog)
+                    let jmp_pc = prog.insts.len()
+                    prog.insts.push(.Jmp(0u64))
+                    end_jmps.push(jmp_pc)
+                    let b_start = prog.insts.len()
+                    prog.insts[split_pc] = .Split(a_start, b_start)
+                } else {
+                    compile_node(branches[i], mut prog)
+                }
+                i = i + 1
+            }
+            let after = prog.insts.len()
+            for jpc in end_jmps {
+                prog.insts[jpc] = .Jmp(after)
+            }
+        },
+        .Group { id, inner } => {
+            prog.insts.push(.Save(id * 2u64))
+            compile_node(inner.get(), mut prog)
+            prog.insts.push(.Save(id * 2u64 + 1u64))
+        },
+        .Repeat { inner, min, max } => {
+            let k: u64 = 0
+            while k < min {
+                compile_node(inner.get(), mut prog)
+                if prog.overflow { return }
+                k = k + 1
+            }
+            match max {
+                .None => {
+                    // Emit 0-or-more greedy loop
+                    let l1 = prog.insts.len()
+                    prog.insts.push(.Split(0u64, 0u64))
+                    let body = prog.insts.len()
+                    compile_node(inner.get(), mut prog)
+                    prog.insts.push(.Jmp(l1))
+                    let after = prog.insts.len()
+                    prog.insts[l1] = .Split(body, after)
+                },
+                .Some(mx) => {
+                    let opt = mx - min
+                    let j: u64 = 0
+                    while j < opt {
+                        let split_pc = prog.insts.len()
+                        prog.insts.push(.Split(0u64, 0u64))
+                        let body = prog.insts.len()
+                        compile_node(inner.get(), mut prog)
+                        let after = prog.insts.len()
+                        prog.insts[split_pc] = .Split(body, after)
+                        if prog.overflow { return }
+                        j = j + 1
+                    }
+                },
+            }
+        },
+    }
+}
+
+priv fn compile_ere(pat: str) -> Option<Prog> {
+    let parser = Parser.new(pat)
+    let root = parser.parse_alt(false)
+    if parser.failed || parser.pos != pat.len() {
+        return .None
+    }
+    let prog = Prog {
+        insts: Vec.new<Inst>(),
+        classes: parser.classes,
+        num_groups: parser.num_groups,
+        overflow: false,
+    }
+    prog.insts.push(.Save(0u64))
+    compile_node(root, mut prog)
+    prog.insts.push(.Save(1u64))
+    prog.insts.push(.Match)
+    if prog.overflow {
+        return .None
+    }
+    .Some(move prog)
+}
+
+// ---- PikeVM Execution ----
+
+struct Thread {
+    pc: u64
+    slots: Vec<i64>
+}
+
+priv fn add_thread(
+    prog: Prog,
+    text_len: u64,
+    pos: u64,
+    pc: u64,
+    move slots: Vec<i64>,
+    gen: u64,
+    mut visited: Vec<u64>,
+    mut out: Vec<Thread>,
+) {
+    if pc >= prog.insts.len() || visited[pc] == gen {
+        return
+    }
+    visited[pc] = gen
+    match prog.insts[pc] {
+        .Jmp(t) => add_thread(prog, text_len, pos, t, move slots, gen, mut visited, mut out),
+        .Split(a, b) => {
+            let slots_a = slots.clone()
+            add_thread(prog, text_len, pos, a, move slots_a, gen, mut visited, mut out)
+            add_thread(prog, text_len, pos, b, move slots, gen, mut visited, mut out)
+        },
+        .Bol => {
+            if pos == 0u64 {
+                add_thread(prog, text_len, pos, pc + 1u64, move slots, gen, mut visited, mut out)
+            }
+        },
+        .Eol => {
+            if pos == text_len {
+                add_thread(prog, text_len, pos, pc + 1u64, move slots, gen, mut visited, mut out)
+            }
+        },
+        .Save(idx) => {
+            let next_slots = slots.clone()
+            if idx < next_slots.len() {
+                next_slots[idx] = pos.to_i64()
+            }
+            add_thread(prog, text_len, pos, pc + 1u64, move next_slots, gen, mut visited, mut out)
+        },
+        .Match | .Lit(_) | .Any | .Class(_) => {
+            out.push(Thread { pc, slots: move slots })
+        },
+    }
+}
+
+priv fn run_from_start(
+    prog: Prog,
+    text: str,
+    start_pos: u64,
+    icase: bool,
+    mut visited: Vec<u64>,
+    mut gen: u64,
+) -> Option<Vec<i64>> {
+    let nslots = prog.num_groups * 2u64
+    let init_slots = Vec.new<i64>()
+    let si: u64 = 0
+    while si < nslots {
+        init_slots.push(-1i64)
+        si = si + 1
+    }
+
+    gen = gen + 1
+    let cur = Vec.new<Thread>()
+    add_thread(prog, text.len(), start_pos, 0u64, move init_slots, gen, mut visited, mut cur)
+
+    let best_found = false
+    let best_end: u64 = 0
+    let best_slots = Vec.new<i64>()
+    let pos = start_pos
+
+    while cur.len() > 0 {
+        let has_char = pos < text.len()
+        let decoded = if has_char { decode_utf8(text, pos) } else { (0u32, pos) }
+        let cp = decoded.0
+        let next_pos = decoded.1
+
+        gen = gen + 1
+        let next = Vec.new<Thread>()
+        for t in cur {
+            match prog.insts[t.pc] {
+                .Match => {
+                    if !best_found || pos > best_end {
+                        best_found = true
+                        best_end = pos
+                        best_slots = t.slots.clone()
+                    }
+                },
+                .Lit(expected) => {
+                    if has_char && fold_cp(cp, icase) == fold_cp(expected, icase) {
+                        add_thread(prog, text.len(), next_pos, t.pc + 1u64, t.slots.clone(), gen, mut visited, mut next)
+                    }
+                },
+                .Any => {
+                    if has_char {
+                        add_thread(prog, text.len(), next_pos, t.pc + 1u64, t.slots.clone(), gen, mut visited, mut next)
+                    }
+                },
+                .Class(cid) => {
+                    if has_char && prog.classes[cid].matches(cp, icase) {
+                        add_thread(prog, text.len(), next_pos, t.pc + 1u64, t.slots.clone(), gen, mut visited, mut next)
+                    }
+                },
+                _ => {},
+            }
+        }
+        if !has_char {
+            break
+        }
+        cur = move next
+        pos = next_pos
+    }
+
+    if best_found { .Some(move best_slots) } else { .None }
+}
+
+/// Runs POSIX ERE match. Returns `(status, groups)` where status is 1=match, 0=no match, 2=bad regex.
+pub fn match_ere(text: str, pat: str, icase: bool) -> (i32, Vec<str>) {
+    let .Some(prog) = compile_ere(pat) else {
+        return (2, Vec.new<str>())
+    }
+    let visited = Vec.new<u64>()
+    let vi: u64 = 0
+    while vi < prog.insts.len() {
+        visited.push(0u64)
+        vi = vi + 1
+    }
+    let gen: u64 = 0
+    let start: u64 = 0
+    loop {
+        if run_from_start(prog, text, start, icase, mut visited, mut gen) is .Some(slots) {
+            let groups = Vec.new<str>()
+            let g: u64 = 0
+            while g < prog.num_groups {
+                let s0 = slots[g * 2u64]
+                let s1 = slots[g * 2u64 + 1u64]
+                if s0 >= 0 && s1 >= s0 && s1.to_u64() <= text.len() {
+                    groups.push(text[s0.to_u64()..s1.to_u64()].clone())
+                } else {
+                    groups.push("")
+                }
+                g = g + 1
+            }
+            return (1, move groups)
+        }
+        if start >= text.len() {
+            break
+        }
+        let d = decode_utf8(text, start)
+        start = d.1
+    }
+    (0, Vec.new<str>())
+}
+
+test "pure Blood POSIX ERE regex engine" {
+    // Capture groups & leftmost-longest alternation
+    let r1 = match_ere("foo123bar", "([a-z]+)([0-9]+)", false)
+    assert r1.0 == 1 && r1.1.len() == 3 && r1.1[0] == "foo123" && r1.1[1] == "foo" && r1.1[2] == "123"
+
+    let r2 = match_ere("xxfoobar", "foo|foobar", false)
+    assert r2.0 == 1 && r2.1[0] == "foobar"
+
+    // Anchors & bounded quantifiers
+    let r3 = match_ere("2026-12-30", "^([0-9]{4})-([0-9]{2})-([0-9]{2})$", false)
+    assert r3.0 == 1 && r3.1[1] == "2026" && r3.1[2] == "12" && r3.1[3] == "30"
+    assert match_ere("2026-1-30", "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", false).0 == 0
+
+    // POSIX classes & nocasematch
+    let r4 = match_ere("Hello_42", "^[[:alpha:]]+_[[:digit:]]+$", false)
+    assert r4.0 == 1
+    let r5 = match_ere("HeLLo", "^hello$", true)
+    assert r5.0 == 1 && r5.1[0] == "HeLLo"
+    assert match_ere("HeLLo", "^hello$", false).0 == 0
+
+    // Zero-width repetition safety & invalid regex status 2
+    assert match_ere("aaa", "(a*)*", false).0 == 1
+    assert match_ere("abc", "[unclosed", false).0 == 2
+    assert match_ere("abc", "(unclosed", false).0 == 2
+    assert match_ere("abc", "*bad", false).0 == 2
+    assert match_ere("abc", "a{5,2}", false).0 == 2
+
+    // UTF-8 awareness
+    assert match_ere("あ", "^.$", false).0 == 1
+    assert match_ere("あいう", "^.{3}$", false).0 == 1
+}

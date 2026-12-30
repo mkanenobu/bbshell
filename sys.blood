@@ -57,14 +57,9 @@ pub extern service Native {
     fn setenv(name: [u8], val: [u8]) -> i32 = "bsh_setenv"
     fn unsetenv(name: [u8]) -> i32 = "bsh_unsetenv"
 
-    fn glob_begin(pat: [u8], mut out_bytes: u64) -> i32 = "bsh_glob_begin"
-    fn glob_take(mut dst: [u8]) = "bsh_glob_take"
     fn stat_test(path: [u8], kind: i32) -> i32 = "bsh_stat_test"
     fn stat_cmp(p1: [u8], p2: [u8], kind: i32) -> i32 = "bsh_stat_cmp"
-    fn format_float(spec: i32, width: i32, prec: i32, flags: i32, val: [u8], mut out: [u8]) -> i64 = "bsh_format_float"
     fn ostype(mut buf: [u8]) -> i64 = "bsh_ostype"
-    fn regex_match_begin(text: [u8], pat: [u8], icase: i32, mut out_bytes: u64) -> i32 = "bsh_regex_match_begin"
-    fn regex_match_take(mut dst: [u8]) = "bsh_regex_match_take"
 }
 
 pub fn list_dir_entries(dir: str) -> Vec<str> needs { Native } {
@@ -127,15 +122,6 @@ pub fn strftime_str(fmt: str) -> str needs { Native } {
     std.text.from_utf8_lossy(buf.view_range(0, n.to_u64()))
 }
 
-pub fn format_float_str(spec: u8, width: i32, prec: i32, flags: i32, val: str) -> str needs { Native } {
-    let buf = std.bytes.Bytes.zeroed(128)
-    let n = Native.format_float(spec.to_i32(), width, prec, flags, val, mut buf.slice_mut(0, 128))
-    if n <= 0 {
-        return "0.000000"
-    }
-    std.text.from_utf8_lossy(buf.view_range(0, n.to_u64()))
-}
-
 pub fn getenv_opt(name: str) -> Option<str> needs { Native } {
     let buf = std.bytes.Bytes.zeroed(4096)
     let n = Native.getenv(name, mut buf.slice_mut(0, 4096))
@@ -172,28 +158,6 @@ pub fn read_all_fd(fd: i32) -> str needs { Native } {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn glob_expand(pattern: str) -> Vec<str> needs { Native } {
-    let total: u64 = 0
-    let count = Native.glob_begin(pattern, mut total)
-    let results = Vec.new<str>()
-    if count <= 0 || total == 0 {
-        return results
-    }
-    let buf = std.bytes.Bytes.zeroed(total)
-    Native.glob_take(mut buf.slice_mut(0, total))
-    let data = buf.view_of()
-    let start: u64 = 0
-    let i: u64 = 0
-    while i < total {
-        if data[i] == 0u8 {
-            results.push(std.text.from_utf8_lossy(data[start..i]))
-            start = i + 1
-        }
-        i = i + 1
-    }
-    results
-}
-
 pub fn exec_argv(argv: Vec<str>) -> i32 needs { Native } {
     let packed = std.bytes.Bytes.new()
     for a in argv {
@@ -201,29 +165,6 @@ pub fn exec_argv(argv: Vec<str>) -> i32 needs { Native } {
         packed.push_byte(0u8)
     }
     Native.execvp_packed(packed.view_of())
-}
-
-/// Runs POSIX ERE match. Returns `(status, groups)` where status is 1=match, 0=no match, 2=bad regex.
-pub fn regex_match(text: str, pat: str, icase: bool) -> (i32, Vec<str>) needs { Native } {
-    let total: u64 = 0
-    let rc = Native.regex_match_begin(text, pat, if icase { 1 } else { 0 }, mut total)
-    let groups = Vec.new<str>()
-    if rc != 1 || total == 0 {
-        return (rc, move groups)
-    }
-    let buf = std.bytes.Bytes.zeroed(total)
-    Native.regex_match_take(mut buf.slice_mut(0, total))
-    let data = buf.view_of()
-    let start: u64 = 0
-    let i: u64 = 0
-    while i < total {
-        if data[i] == 0u8 {
-            groups.push(std.text.from_utf8_lossy(data[start..i]))
-            start = i + 1
-        }
-        i = i + 1
-    }
-    (1, move groups)
 }
 
 test "native getcwd and env" {
