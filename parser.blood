@@ -947,9 +947,10 @@ fn is_decl_builtin(w: bsh.ast.Word) -> bool {
     }
 }
 
-fn Parser.parse_array_literal(mut p: Parser) -> Vec<bsh.ast.Word> fails { ParseError } {
+fn Parser.parse_array_literal(mut p: Parser) -> (Vec<bsh.ast.Word>, bool) fails { ParseError } {
     p.pos = p.pos + 1 // skip '('
     let items = Vec.new<bsh.ast.Word>()
+    let bad = false
     loop {
         p.skip_newlines()
         if p.pos >= p.tokens.len() || p.peek_is_eof() {
@@ -964,10 +965,24 @@ fn Parser.parse_array_literal(mut p: Parser) -> Vec<bsh.ast.Word> fails { ParseE
                 items.push(w.clone())
                 p.pos = p.pos + 1
             },
-            _ => fail ParseError { msg: "unexpected token in array literal" },
+            _ => {
+                // Recover from invalid token inside compound array assignment (e.g. `a=(x & y)`),
+                // matching Bash's runtime syntax-error recovery instead of aborting the script.
+                bad = true
+                let depth: u64 = 1
+                while p.pos < p.tokens.len() && !p.peek_is_eof() && depth > 0 {
+                    match p.tokens[p.pos] {
+                        .LParen => { depth = depth + 1; p.pos = p.pos + 1 },
+                        .RParen => { depth = depth - 1; p.pos = p.pos + 1 },
+                        .Newline => break,
+                        _ => { p.pos = p.pos + 1 },
+                    }
+                }
+                break
+            },
         }
     }
-    items
+    (move items, bad)
 }
 
 fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
@@ -990,9 +1005,11 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
                 if words.len() == 0 {
                     if split_assignment(wc) is .Some(a) {
                         let assign = a
-                        if assign.value.parts.len() == 0 && assign.subscript.is_none()
+                        if assign.value.parts.len() == 0
                             && p.pos < p.tokens.len() && (p.tokens[p.pos] is .LParen) {
-                            assign.array_items = .Some(p.parse_array_literal()?)
+                            let arr_res = p.parse_array_literal()?
+                            assign.array_items = .Some(move arr_res.0)
+                            assign.bad_syntax = arr_res.1 || assign.subscript.is_some()
                         }
                         assigns.push(move assign)
                         continue
@@ -1002,7 +1019,9 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
                         if a.value.parts.len() == 0 && a.subscript.is_none()
                             && p.pos < p.tokens.len() && (p.tokens[p.pos] is .LParen) {
                             let assign = a
-                            assign.array_items = .Some(p.parse_array_literal()?)
+                            let arr_res = p.parse_array_literal()?
+                            assign.array_items = .Some(move arr_res.0)
+                            assign.bad_syntax = arr_res.1
                             decl_assigns.push(move assign)
                             continue
                         }

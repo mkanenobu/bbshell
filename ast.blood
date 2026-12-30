@@ -104,6 +104,7 @@ pub struct Assign {
     append: bool = false
     value: Word
     array_items: Option<Vec<Word>> = .None
+    bad_syntax: bool = false
 }
 
 @derive(Copy, Eq)

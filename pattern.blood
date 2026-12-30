@@ -412,6 +412,113 @@ pub struct ReplaceOpts {
     extglob: bool = false
 }
 
+priv fn pat_is_pure_literal(pat: str, extglob: bool) -> bool {
+    let i: u64 = 0
+    let n = pat.len()
+    while i < n {
+        let c = pat.byte(i)
+        if c == '*' || c == '?' || c == '[' || c == '\\' {
+            return false
+        }
+        if extglob && (c == '+' || c == '@' || c == '!') && i + 1 < n && pat.byte(i + 1) == '(' {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn pat_required_first_byte(pat: str, extglob: bool) -> Option<u8> {
+    if pat.len() == 0 { return .None }
+    let c = pat.byte(0)
+    if c == '*' || c == '?' || c == '[' || c == '\\' {
+        return .None
+    }
+    if extglob && (c == '+' || c == '@' || c == '!') && pat.len() > 1 && pat.byte(1) == '(' {
+        return .None
+    }
+    .Some(c)
+}
+
+/// If `pat` matches only strings of an exact UTF-8 character count (no `*` and no extglob),
+/// returns that character count so `replace_pattern` checks a single slice per position in O(N).
+priv fn pat_fixed_char_len(pat: str, extglob: bool) -> Option<u64> {
+    let i: u64 = 0
+    let n = pat.len()
+    let chars: u64 = 0
+    while i < n {
+        let c = pat.byte(i)
+        if c == '*' { return .None }
+        if extglob && (c == '?' || c == '+' || c == '@' || c == '!') && i + 1 < n && pat.byte(i + 1) == '(' {
+            return .None
+        }
+        if c == '\\' {
+            i = if i + 1 < n { i + 2 } else { i + 1 }
+            chars = chars + 1
+            continue
+        }
+        if c == '?' {
+            i = i + 1
+            chars = chars + 1
+            continue
+        }
+        if c == '[' {
+            // Find matching ']' respecting leading '!'/'^'/']' and POSIX [[:class:]]
+            let j = i + 1
+            if j < n && (pat.byte(j) == '!' || pat.byte(j) == '^') { j = j + 1 }
+            if j < n && pat.byte(j) == ']' { j = j + 1 }
+            let closed = false
+            while j < n {
+                if pat.byte(j) == '[' && j + 1 < n && (pat.byte(j + 1) == ':' || pat.byte(j + 1) == '.' || pat.byte(j + 1) == '=') {
+                    let delim = pat.byte(j + 1)
+                    j = j + 2
+                    while j + 1 < n && !(pat.byte(j) == delim && pat.byte(j + 1) == ']') {
+                        j = j + 1
+                    }
+                    if j + 1 < n { j = j + 2 } else { break }
+                    continue
+                }
+                if pat.byte(j) == ']' {
+                    j = j + 1
+                    closed = true
+                    break
+                }
+                j = j + 1
+            }
+            if closed {
+                i = j
+            } else {
+                i = i + 1
+            }
+            chars = chars + 1
+            continue
+        }
+        // Advance one UTF-8 scalar
+        let next_i = i + 1
+        while next_i < n && !pat.is_char_boundary(next_i) {
+            next_i = next_i + 1
+        }
+        i = next_i
+        chars = chars + 1
+    }
+    .Some(chars)
+}
+
+priv fn advance_n_chars(text: str, start: u64, count: u64) -> Option<u64> {
+    let pos = start
+    let n = text.len()
+    let k: u64 = 0
+    while k < count {
+        if pos >= n { return .None }
+        pos = pos + 1
+        while pos < n && !text.is_char_boundary(pos) {
+            pos = pos + 1
+        }
+        k = k + 1
+    }
+    .Some(pos)
+}
+
 /// `${var/pat/rep}` and `${var//pat/rep}` (including `/#pat` prefix and `/%pat` suffix anchors).
 pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str {
     if pat.len() == 0 {
@@ -420,6 +527,24 @@ pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str 
     // Prefix-anchored: ${var/#pat/rep}
     if !opts.all && pat.byte(0) == '#' {
         let p = pat[1..pat.len()]
+        if pat_is_pure_literal(p, opts.extglob) {
+            if text.starts_with(p) {
+                let out = rep.clone()
+                out.push(text[p.len()..text.len()])
+                return out
+            }
+            return text.clone()
+        }
+        if pat_fixed_char_len(p, opts.extglob) is .Some(k) {
+            if advance_n_chars(text, 0, k) is .Some(end_k) {
+                if match_at(p, 0, text[0..end_k], 0, opts.extglob) {
+                    let out = rep.clone()
+                    out.push(text[end_k..text.len()])
+                    return out
+                }
+            }
+            return text.clone()
+        }
         let end = text.len()
         loop {
             if text.is_char_boundary(end) && match_at(p, 0, text[0..end], 0, opts.extglob) {
@@ -435,6 +560,14 @@ pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str 
     // Suffix-anchored: ${var/%pat/rep}
     if !opts.all && pat.byte(0) == '%' {
         let p = pat[1..pat.len()]
+        if pat_is_pure_literal(p, opts.extglob) {
+            if text.ends_with(p) {
+                let out = text[0..text.len() - p.len()].clone()
+                out.push(rep)
+                return out
+            }
+            return text.clone()
+        }
         let start: u64 = 0
         while start <= text.len() {
             if text.is_char_boundary(start) && match_at(p, 0, text[start..text.len()], 0, opts.extglob) {
@@ -447,7 +580,82 @@ pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str 
         return text.clone()
     }
 
-    let out = ""
+    // O(N) fast path for literal patterns (no glob metacharacters)
+    if pat_is_pure_literal(pat, opts.extglob) {
+        let plen = pat.len()
+        let out = std.bytes.Bytes.new()
+        let pos: u64 = 0
+        let n = text.len()
+        while pos < n {
+            let sub = text[pos..n]
+            let rel = sub.find(pat) ?? sub.len()
+            if rel < sub.len() {
+                out.push_str(text[pos..pos + rel])
+                out.push_str(rep)
+                pos = pos + rel + plen
+                if !opts.all {
+                    out.push_str(text[pos..n])
+                    return std.text.from_utf8_lossy(out.view_of())
+                }
+            } else {
+                out.push_str(sub)
+                break
+            }
+        }
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+
+    // O(N) fast path for `*<literal>` (longest match from pos=0 ends at last occurrence of literal)
+    if pat.len() > 1 && pat.byte(0) == '*' && pat_is_pure_literal(pat[1..pat.len()], opts.extglob) {
+        let lit = pat[1..pat.len()]
+        let last = text.rfind(lit) ?? text.len()
+        if last < text.len() {
+            let end = last + lit.len()
+            let out = rep.clone()
+            out.push(text[end..text.len()])
+            return out
+        }
+        return text.clone()
+    }
+
+    // O(N) fast path for fixed-length glob patterns (e.g. `[^;]`, `[[:alnum:]_]`, `?tr`)
+    if pat_fixed_char_len(pat, opts.extglob) is .Some(fixed_k) {
+        if fixed_k > 0 {
+            let out = std.bytes.Bytes.new()
+            let pos: u64 = 0
+            let n = text.len()
+            while pos < n {
+                if !text.is_char_boundary(pos) {
+                    pos = pos + 1
+                    continue
+                }
+                if advance_n_chars(text, pos, fixed_k) is .Some(end_k) {
+                    if match_at(pat, 0, text[pos..end_k], 0, opts.extglob) {
+                        out.push_str(rep)
+                        pos = end_k
+                        if !opts.all {
+                            out.push_str(text[pos..n])
+                            return std.text.from_utf8_lossy(out.view_of())
+                        }
+                        continue
+                    }
+                } else {
+                    out.push_str(text[pos..n])
+                    break
+                }
+                let next_pos = pos + 1
+                while next_pos < n && !text.is_char_boundary(next_pos) {
+                    next_pos = next_pos + 1
+                }
+                out.push_str(text[pos..next_pos])
+                pos = next_pos
+            }
+            return std.text.from_utf8_lossy(out.view_of())
+        }
+    }
+
+    let first_byte = pat_required_first_byte(pat, opts.extglob)
+    let out = std.bytes.Bytes.new()
     let pos: u64 = 0
     let n = text.len()
     while pos < n {
@@ -455,11 +663,22 @@ pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str 
             pos = pos + 1
             continue
         }
+        if first_byte is .Some(fb) {
+            if text.byte(pos) != fb {
+                let next_pos = pos + 1
+                while next_pos < n && !text.is_char_boundary(next_pos) {
+                    next_pos = next_pos + 1
+                }
+                out.push_str(text[pos..next_pos])
+                pos = next_pos
+                continue
+            }
+        }
         let end = n
         let matched = false
         while end > pos {
             if text.is_char_boundary(end) && match_at(pat, 0, text[pos..end], 0, opts.extglob) {
-                out.push(rep)
+                out.push_str(rep)
                 pos = end
                 matched = true
                 break
@@ -468,19 +687,19 @@ pub fn replace_pattern(text: str, pat: str, rep: str, opts: ReplaceOpts) -> str 
         }
         if matched {
             if !opts.all {
-                out.push(text[pos..n])
-                return out
+                out.push_str(text[pos..n])
+                return std.text.from_utf8_lossy(out.view_of())
             }
         } else {
             let next_pos = pos + 1
             while next_pos < n && !text.is_char_boundary(next_pos) {
                 next_pos = next_pos + 1
             }
-            out.push(text[pos..next_pos])
+            out.push_str(text[pos..next_pos])
             pos = next_pos
         }
     }
-    out
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 test "shell pattern matching, prefix/suffix stripping, and bash extglob" {

@@ -100,12 +100,12 @@ fn try_expand_sequence(inner: str) -> Option<Vec<str>> {
     // Integer range: {1..5} or {01..05} or {10..2..2}
     let a = try { std.num.parse_i64(s0)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
     let b = try { std.num.parse_i64(s1)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
-    let step: i64 = if parts.len() == 3 {
+    let step_u: u64 = if parts.len() == 3 {
         let p = try { std.num.parse_i64(parts[2])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
         if p == 0 { return .None }
-        if p < 0 { 0 - p } else { p }
+        if p < 0 { 0u64.wrapping_sub(p.to_u64()) } else { p.to_u64() }
     } else {
-        1
+        1u64
     }
 
     // Detect zero-padding width (e.g., {01..05})
@@ -118,15 +118,19 @@ fn try_expand_sequence(inner: str) -> Option<Vec<str>> {
     let limit: u64 = 10000
     if a <= b {
         let cur = a
-        while cur <= b && out.len() < limit {
+        while out.len() < limit {
             out.push(format_int_pad(cur, pad_w))
-            cur = cur + step
+            let rem = b.to_u64().wrapping_sub(cur.to_u64())
+            if rem < step_u { break }
+            cur = cur.to_u64().wrapping_add(step_u).to_i64()
         }
     } else {
         let cur = a
-        while cur >= b && out.len() < limit {
+        while out.len() < limit {
             out.push(format_int_pad(cur, pad_w))
-            cur = cur - step
+            let rem = cur.to_u64().wrapping_sub(b.to_u64())
+            if rem < step_u { break }
+            cur = cur.to_u64().wrapping_sub(step_u).to_i64()
         }
     }
     .Some(move out)

@@ -182,7 +182,17 @@ priv fn Lexer.skip_inline_heredoc_body(mut l: Lexer, hd: PendingHd) {
                 check_start = check_start + 1
             }
         }
-        if l.src[check_start..line_end] == hd.delim {
+        let lv = l.src[check_start..line_end]
+        if lv == hd.delim {
+            return
+        }
+        // Inside `$(...)`, `EOF)` or bare `)` closes both the heredoc and the command substitution
+        if lv.len() == hd.delim.len() + 1 && lv.ends_with(")") && lv[0..hd.delim.len()] == hd.delim {
+            l.pos = line_end - 1
+            return
+        }
+        if lv == ")" {
+            l.pos = line_end - 1
             return
         }
     }
@@ -449,6 +459,9 @@ priv fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool, 
         } else if c == '$' {
             push_lit(mut parts, mut lit)
             parts.push(l.read_dollar_ctx(in_dq)?)
+        } else if c == '`' {
+            push_lit(mut parts, mut lit)
+            parts.push(l.read_backtick()?)
         } else {
             lit.push_byte(c)
             l.pos = l.pos + 1
@@ -517,10 +530,19 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
     let start = l.pos
     let is_len = false
     let is_bang = false
-    if l.peek() == '#' && l.peek_at(1) != '}' && l.peek_at(1) != 0u8 {
+    let next_after_hash = l.peek_at(1)
+    if l.peek() == '#' && (is_name_start(next_after_hash) || is_special_param(next_after_hash))
+        && next_after_hash != '#'
+    {
         is_len = true
         l.pos = l.pos + 1
-    } else if l.peek() == '!' && l.peek_at(1) != '}' && l.peek_at(1) != 0u8 {
+    } else if l.peek() == '#' && next_after_hash == '#' && l.peek_at(2) == '}' {
+        // ${##}: length of $#
+        is_len = true
+        l.pos = l.pos + 1
+    } else if l.peek() == '!' && l.peek_at(1) != '}' && l.peek_at(1) != 0u8
+        && (is_name_start(l.peek_at(1)) || is_special_param(l.peek_at(1)))
+    {
         is_bang = true
         l.pos = l.pos + 1
     }
@@ -622,18 +644,49 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
             l.pos = l.pos + 1
             let off_start = l.pos
             let paren_d: u64 = 0
+            let brace_d: u64 = 0
             let found_colon = false
             let off_end = l.pos
             while !l.at_end() {
                 let ch = l.peek()
-                if ch == '(' { paren_d = paren_d + 1; l.pos = l.pos + 1 }
-                else if ch == ')' && paren_d > 0 { paren_d = paren_d - 1; l.pos = l.pos + 1 }
-                else if ch == ':' && paren_d == 0 {
+                if ch == '\\' && l.pos + 1 < l.src.len() {
+                    l.pos = l.pos + 2
+                } else if ch == '`' {
+                    l.pos = l.pos + 1
+                    while !l.at_end() && l.peek() != '`' {
+                        if l.peek() == '\\' && l.pos + 1 < l.src.len() { l.pos = l.pos + 2 }
+                        else { l.pos = l.pos + 1 }
+                    }
+                    if !l.at_end() { l.pos = l.pos + 1 }
+                } else if ch == '\'' && !in_dq {
+                    l.pos = l.pos + 1
+                    while !l.at_end() && l.peek() != '\'' { l.pos = l.pos + 1 }
+                    if !l.at_end() { l.pos = l.pos + 1 }
+                } else if ch == '"' {
+                    l.pos = l.pos + 1
+                    while !l.at_end() && l.peek() != '"' {
+                        if l.peek() == '\\' && l.pos + 1 < l.src.len() { l.pos = l.pos + 2 }
+                        else { l.pos = l.pos + 1 }
+                    }
+                    if !l.at_end() { l.pos = l.pos + 1 }
+                } else if ch == '$' && l.peek_at(1) == '{' {
+                    brace_d = brace_d + 1
+                    l.pos = l.pos + 2
+                } else if ch == '(' {
+                    paren_d = paren_d + 1
+                    l.pos = l.pos + 1
+                } else if ch == ')' && paren_d > 0 {
+                    paren_d = paren_d - 1
+                    l.pos = l.pos + 1
+                } else if ch == '}' && brace_d > 0 {
+                    brace_d = brace_d - 1
+                    l.pos = l.pos + 1
+                } else if ch == ':' && paren_d == 0 && brace_d == 0 {
                     off_end = l.pos
                     l.pos = l.pos + 1
                     found_colon = true
                     break
-                } else if ch == '}' && paren_d == 0 {
+                } else if ch == '}' && paren_d == 0 && brace_d == 0 {
                     off_end = l.pos
                     l.pos = l.pos + 1
                     break
@@ -644,8 +697,47 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
             let offset = l.src[off_start..off_end].clone()
             let length: Option<str> = if found_colon {
                 let len_start = l.pos
-                while !l.at_end() && l.peek() != '}' {
-                    l.pos = l.pos + 1
+                let lp: u64 = 0
+                let lb: u64 = 0
+                while !l.at_end() {
+                    let ch = l.peek()
+                    if ch == '\\' && l.pos + 1 < l.src.len() {
+                        l.pos = l.pos + 2
+                    } else if ch == '`' {
+                        l.pos = l.pos + 1
+                        while !l.at_end() && l.peek() != '`' {
+                            if l.peek() == '\\' && l.pos + 1 < l.src.len() { l.pos = l.pos + 2 }
+                            else { l.pos = l.pos + 1 }
+                        }
+                        if !l.at_end() { l.pos = l.pos + 1 }
+                    } else if ch == '\'' && !in_dq {
+                        l.pos = l.pos + 1
+                        while !l.at_end() && l.peek() != '\'' { l.pos = l.pos + 1 }
+                        if !l.at_end() { l.pos = l.pos + 1 }
+                    } else if ch == '"' {
+                        l.pos = l.pos + 1
+                        while !l.at_end() && l.peek() != '"' {
+                            if l.peek() == '\\' && l.pos + 1 < l.src.len() { l.pos = l.pos + 2 }
+                            else { l.pos = l.pos + 1 }
+                        }
+                        if !l.at_end() { l.pos = l.pos + 1 }
+                    } else if ch == '$' && l.peek_at(1) == '{' {
+                        lb = lb + 1
+                        l.pos = l.pos + 2
+                    } else if ch == '(' {
+                        lp = lp + 1
+                        l.pos = l.pos + 1
+                    } else if ch == ')' && lp > 0 {
+                        lp = lp - 1
+                        l.pos = l.pos + 1
+                    } else if ch == '}' && lb > 0 {
+                        lb = lb - 1
+                        l.pos = l.pos + 1
+                    } else if ch == '}' && lp == 0 && lb == 0 {
+                        break
+                    } else {
+                        l.pos = l.pos + 1
+                    }
                 }
                 if l.at_end() {
                     fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
@@ -728,6 +820,9 @@ priv fn Lexer.read_word_until_brace(mut l: Lexer, in_dq: bool) -> bsh.ast.Word f
         } else if c == '$' {
             push_lit(mut parts, mut lit)
             parts.push(l.read_dollar_ctx(in_dq)?)
+        } else if c == '`' {
+            push_lit(mut parts, mut lit)
+            parts.push(l.read_backtick()?)
         } else {
             lit.push_byte(c)
             l.pos = l.pos + 1
@@ -1271,9 +1366,20 @@ fn word_delimiter_text(w: bsh.ast.Word) -> str {
     out
 }
 
-fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> (str, bool) {
+fn ends_with_odd_backslashes(s: str) -> bool {
+    let cnt: u64 = 0
+    let i = s.len()
+    while i > 0 && s.byte(i - 1) == '\\' {
+        cnt = cnt + 1
+        i = i - 1
+    }
+    (cnt & 1u64) == 1u64
+}
+
+priv fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool, expand: bool) -> (str, bool) {
     let out = std.bytes.Bytes.new()
     let found = false
+    let prev_cont = false
     while !l.at_end() {
         let line_start = l.pos
         while !l.at_end() && l.peek() != '\n' {
@@ -1292,10 +1398,11 @@ fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool) -> (str, 
             }
         }
         let line_view = l.src[content_start..line_end]
-        if line_view == delim {
+        if !prev_cont && line_view == delim {
             found = true
             break
         }
+        prev_cont = expand && had_nl && ends_with_odd_backslashes(line_view)
         out.push_str(line_view)
         if had_nl {
             out.push_byte('\n')
@@ -1442,7 +1549,7 @@ pub fn tokenize_from_line(src: str, start_line: u64, require_heredoc_delim: bool
         lines.push(tok_line)
         if (is_nl || done) && pending.len() > 0 {
             for h in pending {
-                let res = lex.read_heredoc_body(h.delim, h.strip_tabs)
+                let res = lex.read_heredoc_body(h.delim, h.strip_tabs, h.expand)
                 if require_heredoc_delim && !res.1 {
                     fail LexError { msg: "unterminated here-document", pos: lex.pos, incomplete: true }
                 }

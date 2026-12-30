@@ -50,6 +50,14 @@ pub struct VarCell {
 pub struct CompSpec {
     wordlist: Option<str> = .None
     func_name: Option<str> = .None
+    command: Option<str> = .None
+    globpat: Option<str> = .None
+    filterpat: Option<str> = .None
+    prefix: Option<str> = .None
+    suffix: Option<str> = .None
+    actions: Vec<str>
+    short_flags: Vec<u8>
+    options: Vec<str>
     files: bool = false
     dirs: bool = false
     nospace: bool = false
