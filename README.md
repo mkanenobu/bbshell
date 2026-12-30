@@ -1,4 +1,4 @@
-# bsh
+# bbshell
 
 POSIX `sh` / GNU Bash 5.x 互換シェルです。Readline 行エディタ、POSIX ERE 正規表現エンジン、浮動小数点フォーマッタ、グロブ展開器をすべて内蔵し、外部 C ライブラリに依存しない構成になっています。
 
@@ -6,7 +6,7 @@ POSIX `sh` / GNU Bash 5.x 互換シェルです。Readline 行エディタ、POS
 
 ### シェル本体
 - `package.blood` — パッケージ & FFI 設定（外部 C ライブラリ依存なし）
-- `main.blood` — CLI (`-c`/`-s`/`-l`/`-i`/`-n`/`-euo pipefail`/`--norc`/`--noprofile`/`--rcfile`/`--version`)、スタートアップ／ログアウトファイル自動読込（`/etc/profile`, `~/.bash_profile`, `~/.bashrc`, `~/.bshrc`, `~/.bash_logout`, `$BASH_ENV`, `~/.inputrc`）、`PS1`/`PS2`（`\u`, `\h`, `\w`, `\W`, `\D{...}`, `\[...\]`, `promptvars`）・`PROMPT_COMMAND` 対応 REPL
+- `main.blood` — CLI (`-c`/`-s`/`-l`/`-i`/`-n`/`-euo pipefail`/`--norc`/`--noprofile`/`--rcfile`/`--version`)、スタートアップ／ログアウトファイル自動読込（`/etc/profile`, `~/.bash_profile`, `~/.bashrc`, `~/.bbbshellellrc`, `~/.bash_logout`, `$BASH_ENV`, `~/.inputrc`）、`PS1`/`PS2`（`\u`, `\h`, `\w`, `\W`, `\D{...}`, `\[...\]`, `promptvars`）・`PROMPT_COMMAND` 対応 REPL
 - `lexer.blood` — クォート・ANSI-C `$'...'`・`$(...)` 内ヒアドキュメント／`case`／コメント・`${ ...; }`・`((...))` vs `( (` 曖昧性解消・IO 番号・`{fd}>`・`&>`/`&>>`/`|&`・ヒアドキュメント・`<(...)`・`=~` 正規表現・行番号・未完了入力検出対応の字句解析器
 - `parser.blood` — 再帰下降パーサ（パイプ/`|&`/複数 `!`/`time`・リダイレクト・`&`・`if`/`while`/`until`/`for`/`for ((...))`/`select`/`case` (`;&`, `;;&`)・`[[ ... ]]`/`(( ... ))`・`coproc`・関数定義）
 - `ast.blood` — `Word = Vec<WordPart>` を採用した AST
@@ -24,9 +24,9 @@ POSIX `sh` / GNU Bash 5.x 互換シェルです。Readline 行エディタ、POS
 
 ### プラガブル補完プラグイン (`completions/`)
 Tab 補完時に対象コマンドの補完仕様が未登録の場合、以下の優先順でプラグインディレクトリを検索し遅延ロードします。
-1. `$BSH_COMPLETION_DIRS`（コロン区切り）
-2. `$XDG_CONFIG_HOME/bsh/completions`（未設定時は `~/.config/bsh/completions`）
-3. `<bsh バイナリディレクトリ>/completions`（同梱プラグイン）
+1. `$BBSHELL_COMPLETION_DIRS`（コロン区切り）
+2. `$XDG_CONFIG_HOME/bbshell/completions`（未設定時は `~/.config/bbshell/completions`）
+3. `<bbshell バイナリディレクトリ>/completions`（同梱プラグイン）
 
 各コマンド `<cmd>` に対して 2 種類のプラグイン形式をサポートします。
 - `<cmd>.sh` — 標準 Bash 補完スクリプト（初回 Tab 時に一度だけ `source` され、`complete -F ... <cmd>` を登録）
@@ -35,11 +35,11 @@ Tab 補完時に対象コマンドの補完仕様が未登録の場合、以下�
 同梱プラグイン: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `just`, `cargo`（`Makefile` ターゲット、`package.json` の `scripts` 親ディレクトリ探索、`justfile` レシピ、`Cargo.toml` ターゲット等）
 
 ### POSIX システムコールシム
-- `csrc/bsh_shim.c` — OS システムコール層のみの薄いラッパー（`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir`/`stat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`）。`glob`・`regex`・`stdio` には非依存。
+- `csrc/bbshell_shim.c` — OS システムコール層のみの薄いラッパー（`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir`/`stat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`）。`glob`・`regex`・`stdio` には非依存。
 
 ### テストスイート
 - `Makefile` — ビルド・検査・全テスト実行のタスクランナー
-- `tests/diff_test.sh` — POSIX + Bash 拡張 + CLI の差分テスト（172 ケース、GNU Bash & セルフホスト `./bsh` 両対応）
+- `tests/diff_test.sh` — POSIX + Bash 拡張 + CLI の差分テスト（172 ケース、GNU Bash & セルフホスト `./bbshell` 両対応）
 - `tests/pty_test.py` — 対話 PTY 回帰テスト（Readline、`Ctrl-R` 23 行プレビュー、`bind -x` / `fzf`、`~/.inputrc` 大文字小文字無視補完、`complete -F`、`PROMPT_COMMAND`、ジョブ制御）
 - `tests/fuzz_diff.py` — GNU Bash 5.x と出力・終了コードを比較する文法ベース Differential Fuzzer
 - `tests/spec_runner.py` & `tests/spec/*.test.sh` — Oils (OSH) 仕様テスト 17 ファイル（516 ケース）の比較ランナー
@@ -49,26 +49,26 @@ Tab 補完時に対象コマンドの補完仕様が未登録の場合、以下�
 
 ```sh
 make help                    # 利用可能なターゲット一覧を表示
-make                         # リリースビルド (./bsh)
+make                         # リリースビルド (./bbshell)
 make dev                     # デバッグビルド
 make run                     # ビルドして対話 REPL を起動
 make check                   # 型・所有権・エフェクト検査
 make lint                    # リンタ実行
 make unit                    # ユニットテスト実行
 make test                    # 回帰テスト一式 (check + lint + unit + build + diff + pty + fuzz)
-make test-diff               # tests/diff_test.sh (GNU Bash & セルフホスト ./bsh)
+make test-diff               # tests/diff_test.sh (GNU Bash & セルフホスト ./bbshell)
 make test-pty                # 対話 PTY 回帰テスト
 make test-fuzz               # Differential Fuzzer (FUZZ_COUNT=400 FUZZ_SEED=42)
 make test-spec               # Oils Spec 全件比較 (単体: make test-spec SPEC=arith)
 make test-bash               # GNU Bash 5.3 公式 67 スイート比較 (単体: make test-bash SUITE=parser)
 make test-all                # 回帰テスト一式 + Oils Spec + GNU Bash 公式レポート
-make clean                   # ビルド成果物 (./bsh) を削除
+make clean                   # ビルド成果物 (./bbshell) を削除
 ```
 
 ## 互換性テスト結果
 
 - `make lint`: **0 findings** / `make unit`: **15/15 PASS**
-- `tests/diff_test.sh`: **172/172 PASS**（GNU Bash 5.3・セルフホスト `./bsh` 双方）
+- `tests/diff_test.sh`: **172/172 PASS**（GNU Bash 5.3・セルフホスト `./bbshell` 双方）
 - `tests/pty_test.py`: **9/9 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
 - `tests/spec_runner.py`（Oils Spec 17 ファイル）: **472/516 (91.5%)**

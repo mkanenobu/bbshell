@@ -1,4 +1,4 @@
-namespace bsh.arith
+namespace bbshell.arith
 
 @derive(Show)
 pub struct ArithError {
@@ -43,7 +43,7 @@ fn is_ident_cont(b: u8) -> bool {
     is_ident_start(b) || (b >= '0' && b <= '9')
 }
 
-fn eval_str_as_int(mut st: bsh.state.ShellState, raw: str, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn eval_str_as_int(mut st: bbshell.state.ShellState, raw: str, depth: u64) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let trimmed = raw.trim()
     if trimmed.len() == 0 { return 0 }
     if parse_int_literal(trimmed) is .Some(n) {
@@ -55,12 +55,12 @@ fn eval_str_as_int(mut st: bsh.state.ShellState, raw: str, depth: u64) -> i64 ne
     eval_with_depth(trimmed, mut st, depth + 1u64)?
 }
 
-fn read_var_int(mut st: bsh.state.ShellState, name: str, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn read_var_int(mut st: bbshell.state.ShellState, name: str, depth: u64) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     match st.get_var(name) {
         .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
         .None => {
             if st.nounset {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 fail ArithError { msg: "unbound variable" }
@@ -70,7 +70,7 @@ fn read_var_int(mut st: bsh.state.ShellState, name: str, depth: u64) -> i64 need
     }
 }
 
-fn write_var_int(mut st: bsh.state.ShellState, name: str, val: i64) needs { bsh.sys.Native } {
+fn write_var_int(mut st: bbshell.state.ShellState, name: str, val: i64) needs { bbshell.sys.Native } {
     let s = ""
     std.text.push_i64(mut s, val)
     st.set_var(name, s)
@@ -152,7 +152,7 @@ fn parse_int_literal(s: str) -> Option<i64> {
     .Some(if neg { 0i64.wrapping_sub(val) } else { val })
 }
 
-fn ArithParser.eval_expr(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_expr(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_assign(mut st)?
     loop {
         p.skip_ws()
@@ -171,7 +171,7 @@ enum ArithSub {
     Assoc(str),
 }
 
-priv fn ArithParser.read_assoc_key(mut p: ArithParser, st: bsh.state.ShellState) -> str needs { bsh.sys.Native } fails { ArithError } {
+priv fn ArithParser.read_assoc_key(mut p: ArithParser, st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } fails { ArithError } {
     // Opening '[' already consumed
     let start = p.pos
     let depth: u64 = 1
@@ -246,33 +246,33 @@ priv fn ArithParser.read_assoc_key(mut p: ArithParser, st: bsh.state.ShellState)
     fail ArithError { msg: "expected ']' in array subscript" }
 }
 
-priv fn read_assoc_int(mut st: bsh.state.ShellState, name: str, key: str, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+priv fn read_assoc_int(mut st: bbshell.state.ShellState, name: str, key: str, depth: u64) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     match st.get_assoc_elem(name, key) {
         .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
         .None => 0,
     }
 }
 
-priv fn write_assoc_int(mut st: bsh.state.ShellState, name: str, key: str, val: i64) needs { bsh.sys.Native } {
+priv fn write_assoc_int(mut st: bbshell.state.ShellState, name: str, key: str, val: i64) needs { bbshell.sys.Native } {
     let s = ""
     std.text.push_i64(mut s, val)
     let _ = st.set_assoc_elem(name, key, s, false)
 }
 
-fn read_array_int(mut st: bsh.state.ShellState, name: str, idx: i64, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn read_array_int(mut st: bbshell.state.ShellState, name: str, idx: i64, depth: u64) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     match st.get_indexed_elem(name, idx) {
         .Some(val_s) => eval_str_as_int(mut st, val_s, depth)?,
         .None => 0,
     }
 }
 
-fn write_array_int(mut st: bsh.state.ShellState, name: str, idx: i64, val: i64) needs { bsh.sys.Native } {
+fn write_array_int(mut st: bbshell.state.ShellState, name: str, idx: i64, val: i64) needs { bbshell.sys.Native } {
     let s = ""
     std.text.push_i64(mut s, val)
     let _ = st.set_indexed_elem(name, idx, s, false)
 }
 
-fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_assign(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     p.skip_ws()
     let saved = p.pos
     if is_ident_start(p.peek()) {
@@ -375,7 +375,7 @@ fn ArithParser.eval_assign(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
     p.eval_ternary(mut st)?
 }
 
-fn ArithParser.eval_ternary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_ternary(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let cond = p.eval_log_or(mut st)?
     p.skip_ws()
     if p.peek() == '?' {
@@ -397,7 +397,7 @@ fn ArithParser.eval_ternary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     cond
 }
 
-fn ArithParser.eval_log_or(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_log_or(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_log_and(mut st)?
     loop {
         p.skip_ws()
@@ -415,7 +415,7 @@ fn ArithParser.eval_log_or(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
     v
 }
 
-fn ArithParser.eval_log_and(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_log_and(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_bit_or(mut st)?
     loop {
         p.skip_ws()
@@ -433,7 +433,7 @@ fn ArithParser.eval_log_and(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     v
 }
 
-fn ArithParser.eval_bit_or(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_bit_or(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_bit_xor(mut st)?
     loop {
         p.skip_ws()
@@ -448,7 +448,7 @@ fn ArithParser.eval_bit_or(mut p: ArithParser, mut st: bsh.state.ShellState) -> 
     v
 }
 
-fn ArithParser.eval_bit_xor(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_bit_xor(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_bit_and(mut st)?
     loop {
         p.skip_ws()
@@ -463,7 +463,7 @@ fn ArithParser.eval_bit_xor(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     v
 }
 
-fn ArithParser.eval_bit_and(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_bit_and(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_eq(mut st)?
     loop {
         p.skip_ws()
@@ -478,7 +478,7 @@ fn ArithParser.eval_bit_and(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     v
 }
 
-fn ArithParser.eval_eq(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_eq(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_rel(mut st)?
     loop {
         p.skip_ws()
@@ -497,7 +497,7 @@ fn ArithParser.eval_eq(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 
     v
 }
 
-fn ArithParser.eval_rel(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_rel(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_shift(mut st)?
     loop {
         p.skip_ws()
@@ -526,7 +526,7 @@ fn ArithParser.eval_rel(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64
     v
 }
 
-fn ArithParser.eval_shift(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_shift(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_add(mut st)?
     loop {
         p.skip_ws()
@@ -549,7 +549,7 @@ fn ArithParser.eval_shift(mut p: ArithParser, mut st: bsh.state.ShellState) -> i
     v
 }
 
-fn ArithParser.eval_add(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_add(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let v = p.eval_mul(mut st)?
     loop {
         p.skip_ws()
@@ -588,7 +588,7 @@ fn int_pow(base: i64, exp: i64) -> i64 fails { ArithError } {
     result
 }
 
-fn ArithParser.eval_pow(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_pow(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let base = p.eval_unary(mut st)?
     p.skip_ws()
     if p.peek() == '*' && p.peek2() == '*' {
@@ -600,7 +600,7 @@ fn ArithParser.eval_pow(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64
     base
 }
 
-fn ArithParser.eval_mul(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_mul(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let i64_min: i64 = -9223372036854775807i64 - 1i64
     let v = p.eval_pow(mut st)?
     loop {
@@ -629,7 +629,7 @@ fn ArithParser.eval_mul(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64
     v
 }
 
-fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_unary(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     p.skip_ws()
     let c = p.peek()
     let c2 = p.peek2()
@@ -691,7 +691,7 @@ fn ArithParser.eval_unary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i
     p.eval_primary(mut st)?
 }
 
-fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn ArithParser.eval_primary(mut p: ArithParser, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     p.skip_ws()
     let c = p.peek()
     if c == '(' {
@@ -802,7 +802,7 @@ fn ArithParser.eval_primary(mut p: ArithParser, mut st: bsh.state.ShellState) ->
     fail ArithError { msg: "unexpected token in arithmetic expression" }
 }
 
-fn eval_with_depth(expr: str, mut st: bsh.state.ShellState, depth: u64) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+fn eval_with_depth(expr: str, mut st: bbshell.state.ShellState, depth: u64) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     let trimmed = expr.trim()
     if trimmed.len() == 0 {
         return 0
@@ -816,13 +816,13 @@ fn eval_with_depth(expr: str, mut st: bsh.state.ShellState, depth: u64) -> i64 n
     v
 }
 
-pub fn eval(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { ArithError } {
+pub fn eval(expr: str, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { ArithError } {
     eval_with_depth(expr, mut st, 0u64)?
 }
 
 test "arithmetic evaluation with ++, --, bitwise, comma, hex" {
-    provide { bsh.sys.Native } {
-        let st = bsh.state.ShellState.new("bsh")
+    provide { bbshell.sys.Native } {
+        let st = bbshell.state.ShellState.new("bbshell")
         st.set_var("x", "10")
         assert eval("1 + 2 * 3", mut st)? == 7
         assert eval("(x + 5) / 3", mut st)? == 5

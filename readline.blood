@@ -1,4 +1,4 @@
-namespace bsh.readline
+namespace bbshell.readline
 
 pub enum ReadOutcome {
     Line(str),
@@ -501,14 +501,14 @@ pub fn Editor.sync_from(mut ed: Editor, entries: Vec<str>) {
 }
 
 /// Loads history lines from `path` in O(N) time (trimming once at the end) and returns the file size read.
-pub fn Editor.load_history_file(mut ed: Editor, path: str, max_size: u64) -> u64 needs { bsh.sys.Native } {
+pub fn Editor.load_history_file(mut ed: Editor, path: str, max_size: u64) -> u64 needs { bbshell.sys.Native } {
     if path.len() == 0 { return 0u64 }
-    let fsz = bsh.sys.Native.file_size(path)
+    let fsz = bbshell.sys.Native.file_size(path)
     if fsz <= 0 { return 0u64 }
-    let fd = bsh.sys.Native.open_redir(path, 0)
+    let fd = bbshell.sys.Native.open_redir(path, 0)
     if fd < 0 { return 0u64 }
-    let content = bsh.sys.read_all_fd(fd)
-    let _ = bsh.sys.Native.close(fd)
+    let content = bbshell.sys.read_all_fd(fd)
+    let _ = bbshell.sys.Native.close(fd)
     for line in content.lines() {
         if line.len() > 0 {
             ed.history.push(line.clone())
@@ -528,19 +528,19 @@ pub fn Editor.load_history_file(mut ed: Editor, path: str, max_size: u64) -> u64
 }
 
 /// Reads only lines appended to `path` after `offset` into `dst` (O(delta)), returning the new file offset.
-pub fn read_history_lines_from(path: str, offset: u64, max_size: u64, mut dst: Vec<str>) -> u64 needs { bsh.sys.Native } {
+pub fn read_history_lines_from(path: str, offset: u64, max_size: u64, mut dst: Vec<str>) -> u64 needs { bbshell.sys.Native } {
     if path.len() == 0 { return offset }
-    let fsz = bsh.sys.Native.file_size(path)
+    let fsz = bbshell.sys.Native.file_size(path)
     if fsz < 0 { return offset }
     let ufsz = fsz.to_u64()
     if ufsz <= offset { return ufsz }
-    let fd = bsh.sys.Native.open_redir(path, 0)
+    let fd = bbshell.sys.Native.open_redir(path, 0)
     if fd < 0 { return offset }
     if offset > 0 {
-        let _ = bsh.sys.Native.lseek_set(fd, offset.to_i64())
+        let _ = bbshell.sys.Native.lseek_set(fd, offset.to_i64())
     }
-    let content = bsh.sys.read_all_fd(fd)
-    let _ = bsh.sys.Native.close(fd)
+    let content = bbshell.sys.read_all_fd(fd)
+    let _ = bbshell.sys.Native.close(fd)
     for line in content.lines() {
         if line.len() > 0 {
             dst.push(line.clone())
@@ -559,22 +559,22 @@ pub fn read_history_lines_from(path: str, offset: u64, max_size: u64, mut dst: V
     ufsz
 }
 
-pub fn append_history_line_file(path: str, line: str) -> u64 needs { bsh.sys.Native } {
+pub fn append_history_line_file(path: str, line: str) -> u64 needs { bbshell.sys.Native } {
     if path.len() == 0 || line.len() == 0 { return 0u64 }
     if line.contains("\n") { return 0u64 }
-    let fd = bsh.sys.Native.open_redir(path, 2)
+    let fd = bbshell.sys.Native.open_redir(path, 2)
     if fd < 0 { return 0u64 }
     let payload = line.clone()
     payload.push("\n")
-    let n = bsh.sys.Native.write_fd(fd, payload)
-    let _ = bsh.sys.Native.close(fd)
+    let n = bbshell.sys.Native.write_fd(fd, payload)
+    let _ = bbshell.sys.Native.close(fd)
     if n > 0 { n.to_u64() } else { 0u64 }
 }
 
-pub fn append_history_slice_file(path: str, entries: Vec<str>, from_idx: u64) -> i64 needs { bsh.sys.Native } {
+pub fn append_history_slice_file(path: str, entries: Vec<str>, from_idx: u64) -> i64 needs { bbshell.sys.Native } {
     if path.len() == 0 { return -1 }
     if from_idx >= entries.len() { return 0 }
-    let fd = bsh.sys.Native.open_redir(path, 2)
+    let fd = bbshell.sys.Native.open_redir(path, 2)
     if fd < 0 { return -1 }
     let out = std.bytes.Bytes.new()
     let i = from_idx
@@ -585,14 +585,14 @@ pub fn append_history_slice_file(path: str, entries: Vec<str>, from_idx: u64) ->
         }
         i = i + 1
     }
-    let written = if out.len() > 0 { bsh.sys.Native.write_fd(fd, out.view_of()) } else { 0i64 }
-    let _ = bsh.sys.Native.close(fd)
+    let written = if out.len() > 0 { bbshell.sys.Native.write_fd(fd, out.view_of()) } else { 0i64 }
+    let _ = bbshell.sys.Native.close(fd)
     written
 }
 
-pub fn write_history_file(path: str, entries: Vec<str>) -> bool needs { bsh.sys.Native } {
+pub fn write_history_file(path: str, entries: Vec<str>) -> bool needs { bbshell.sys.Native } {
     if path.len() == 0 { return false }
-    let fd = bsh.sys.Native.open_redir(path, 1)
+    let fd = bbshell.sys.Native.open_redir(path, 1)
     if fd < 0 { return false }
     let out = std.bytes.Bytes.new()
     for e in entries {
@@ -601,8 +601,8 @@ pub fn write_history_file(path: str, entries: Vec<str>) -> bool needs { bsh.sys.
             out.push_byte('\n')
         }
     }
-    let _ = bsh.sys.Native.write_fd(fd, out.view_of())
-    let _ = bsh.sys.Native.close(fd)
+    let _ = bbshell.sys.Native.write_fd(fd, out.view_of())
+    let _ = bbshell.sys.Native.close(fd)
     true
 }
 
@@ -1017,7 +1017,7 @@ enum CaseMode {
     MapCase,
 }
 
-priv fn case_mode_of(st: bsh.state.ShellState) -> CaseMode {
+priv fn case_mode_of(st: bbshell.state.ShellState) -> CaseMode {
     if !st.rl_completion_ignore_case {
         .Exact
     } else if st.rl_completion_map_case {
@@ -1111,7 +1111,7 @@ fn find_word_start(text: str, cursor: u64) -> u64 {
     i
 }
 
-fn collect_var_completions(word: str, st: bsh.state.ShellState) -> Vec<str> {
+fn collect_var_completions(word: str, st: bbshell.state.ShellState) -> Vec<str> {
     let braced = word.starts_with("$${")
     let prefix = if braced { word[2..word.len()].clone() } else { word[1..word.len()].clone() }
     let seen = Set.new<str>()
@@ -1226,7 +1226,7 @@ fn tokenize_comp_words(line: str, cursor: u64) -> (Vec<str>, u64) {
     (move words, cword)
 }
 
-fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.ShellState) -> (Vec<str>, bool) needs { bsh.sys.Native } {
+fn collect_completions(line: str, cursor: u64, word: str, mut st: bbshell.state.ShellState) -> (Vec<str>, bool) needs { bbshell.sys.Native } {
     // 1. Variable name completion ($VAR or ${VAR)
     if word.starts_with("$$") && !word.contains("/") {
         return (collect_var_completions(word, st), false)
@@ -1246,9 +1246,9 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
 
     // 2. Programmable completion registered via `complete` (with lazy pluggable loader)
     if !is_cmd_pos && cmd_name.len() > 0 {
-        bsh.comp_plugins.ensure_loaded(cmd_name, mut st)
-        let lookup_name = bsh.comp_plugins.sanitize_cmd_name(cmd_name) ?? cmd_name.clone()
-        let spec_opt: Option<bsh.state.CompSpec> = match st.completions.get_cloned(cmd_name) {
+        bbshell.comp_plugins.ensure_loaded(cmd_name, mut st)
+        let lookup_name = bbshell.comp_plugins.sanitize_cmd_name(cmd_name) ?? cmd_name.clone()
+        let spec_opt: Option<bbshell.state.CompSpec> = match st.completions.get_cloned(cmd_name) {
             .Some(sp) => .Some(move sp),
             .None => match st.completions.get_cloned(lookup_name) {
                 .Some(sp) => .Some(move sp),
@@ -1267,7 +1267,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                 }
             }
             if spec.func_name is .Some(fname) {
-                let req = bsh.exec.CompRequest {
+                let req = bbshell.exec.CompRequest {
                     func_name: fname.clone(),
                     cmd_name: cmd_name.clone(),
                     cur_word: word.clone(),
@@ -1277,7 +1277,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                     line: line.clone(),
                     point: cursor,
                 }
-                for r in bsh.exec.run_comp_func(req, mut st) {
+                for r in bbshell.exec.run_comp_func(req, mut st) {
                     if seen.insert(r.clone()) {
                         out.push(r.clone())
                     }
@@ -1287,7 +1287,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                 }
             }
             if spec.files || spec.dirs {
-                for ent in bsh.sys.list_dir_entries(".") {
+                for ent in bbshell.sys.list_dir_entries(".") {
                     let is_d = ent.ends_with("/")
                     if spec.dirs && !is_d { continue }
                     if starts_with_mode(ent, word, mode) && seen.insert(ent.clone()) {
@@ -1300,7 +1300,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                 return (move out, nospace)
             }
         } else {
-            let ereq = bsh.comp_plugins.ExecCompRequest {
+            let ereq = bbshell.comp_plugins.ExecCompRequest {
                 cmd_name: cmd_name.clone(),
                 cur_word: word.clone(),
                 prev_word: prev_word.clone(),
@@ -1309,7 +1309,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                 line: line.clone(),
                 point: cursor,
             }
-            if bsh.comp_plugins.run_exec_plugin(ereq, st) is .Some(cands) {
+            if bbshell.comp_plugins.run_exec_plugin(ereq, st) is .Some(cands) {
                 for r in cands {
                     if starts_with_mode(r, word, mode) && seen.insert(r.clone()) {
                         out.push(r.clone())
@@ -1344,7 +1344,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
             let path_env = st.get_var("PATH") ?? ""
             for dir in path_env.split(":") {
                 if dir.len() == 0 { continue }
-                for ent in bsh.sys.list_dir_entries(dir) {
+                for ent in bbshell.sys.list_dir_entries(dir) {
                     if ent.ends_with("/") { continue }
                     if starts_with_mode(ent, word, mode) && seen.insert(ent.clone()) {
                         out.push(ent.clone())
@@ -1386,7 +1386,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
         dir_prefix.clone()
     }
     let show_hidden = base_prefix.starts_with(".")
-    for ent in bsh.sys.list_dir_entries(lookup_dir) {
+    for ent in bbshell.sys.list_dir_entries(lookup_dir) {
         if !show_hidden && ent.starts_with(".") { continue }
         if starts_with_mode(ent, base_prefix, mode) {
             let raw_cand = dir_prefix.clone()
@@ -1398,7 +1398,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
     (move out, false)
 }
 
-fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn Editor.apply_completion(mut ed: Editor, mut st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     let ws = find_word_start(ed.buf.text, ed.buf.cursor)
     let word = ed.buf.text[ws..ed.buf.cursor].clone()
     let comp = collect_completions(ed.buf.text, ed.buf.cursor, word, mut st)
@@ -1424,7 +1424,7 @@ fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool
         ed.last_was_tab = true
         return false
     }
-    let cols = bsh.sys.Native.tty_cols().to_u64()
+    let cols = bbshell.sys.Native.tty_cols().to_u64()
     let max_w: u64 = 1
     for c in cands {
         let cw = display_width(c)
@@ -1432,19 +1432,19 @@ fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool
     }
     let col_w = max_w + 2
     let per_row = if cols > col_w { cols / col_w } else { 1u64 }
-    bsh.sys.write_stdout("\n")
+    bbshell.sys.write_stdout("\n")
     let ci: u64 = 0
     for c in cands {
-        bsh.sys.write_stdout(c)
+        bbshell.sys.write_stdout(c)
         ci = ci + 1
         if ci % per_row == 0 || ci == cands.len() {
-            bsh.sys.write_stdout("\n")
+            bbshell.sys.write_stdout("\n")
         } else {
             let cw = display_width(c)
             let pad = if col_w > cw { col_w - cw } else { 1u64 }
             let k: u64 = 0
             while k < pad {
-                bsh.sys.write_stdout(" ")
+                bbshell.sys.write_stdout(" ")
                 k = k + 1
             }
         }
@@ -1456,18 +1456,18 @@ fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool
 
 // ---- Terminal Raw Key Decoding & Multi-Line Wrap Rendering ----
 
-fn read_tty_raw_byte() -> i32 needs { bsh.sys.Native } {
-    bsh.sys.Native.tty_read_byte()
+fn read_tty_raw_byte() -> i32 needs { bbshell.sys.Native } {
+    bbshell.sys.Native.tty_read_byte()
 }
 
-fn read_byte_fd0() -> Option<u8> needs { bsh.sys.Native } {
+fn read_byte_fd0() -> Option<u8> needs { bbshell.sys.Native } {
     let b = std.bytes.Bytes.zeroed(1)
-    let n = bsh.sys.Native.read_fd(0, mut b.slice_mut(0, 1))
+    let n = bbshell.sys.Native.read_fd(0, mut b.slice_mut(0, 1))
     if n <= 0 { return .None }
     .Some(b.view_of()[0])
 }
 
-fn read_escape_key() -> Key needs { bsh.sys.Native } {
+fn read_escape_key() -> Key needs { bbshell.sys.Native } {
     let r1 = read_tty_raw_byte()
     if r1 < 0 { return if r1 == -2 { .Resize } else { .Esc } }
     let b1 = r1.to_u8()
@@ -1522,7 +1522,7 @@ fn read_escape_key() -> Key needs { bsh.sys.Native } {
     .Esc
 }
 
-fn read_tty_key() -> Key needs { bsh.sys.Native } {
+fn read_tty_key() -> Key needs { bbshell.sys.Native } {
     let r = read_tty_raw_byte()
     if r == -2 { return .Resize }
     if r < 0 { return .Eof }
@@ -1666,8 +1666,8 @@ fn parse_readline_point(raw: str, max_len: u64) -> u64 {
     }
 }
 
-fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
-    let cols = bsh.sys.Native.tty_cols().to_u64()
+fn render_line(prompt: str, mut ed: Editor) needs { bbshell.sys.Native } {
+    let cols = bbshell.sys.Native.tty_cols().to_u64()
     let out = std.bytes.Bytes.new()
 
     // Move back to row 0, col 0 of the current logical input and clear all wrapped lines
@@ -1714,7 +1714,7 @@ fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
     // (capped to terminal height so the prompt row never scrolls off-screen)
     let extra_rows: u64 = 0
     if ed.search_mode {
-        let rows = bsh.sys.Native.tty_rows().to_u64()
+        let rows = bbshell.sys.Native.tty_rows().to_u64()
         let avail_rows = if rows > lay.end_row + 1u64 { rows - lay.end_row - 1u64 } else { 0u64 }
         let max_preview = if avail_rows < 23u64 { avail_rows } else { 23u64 }
         let preview = collect_search_preview(ed, max_preview)
@@ -1752,11 +1752,11 @@ fn render_line(prompt: str, mut ed: Editor) needs { bsh.sys.Native } {
     }
 
     ed.rendered_cursor_row = lay.cursor_row
-    let _ = bsh.sys.Native.write_fd(1, out.view_of())
+    let _ = bbshell.sys.Native.write_fd(1, out.view_of())
 }
 
-fn read_line_cooked(prompt: str) -> ReadOutcome needs { bsh.sys.Native } {
-    bsh.sys.write_stdout(strip_prompt_markers(prompt))
+fn read_line_cooked(prompt: str) -> ReadOutcome needs { bbshell.sys.Native } {
+    bbshell.sys.write_stdout(strip_prompt_markers(prompt))
     let line = std.bytes.Bytes.new()
     let got_any = false
     loop {
@@ -1772,11 +1772,11 @@ fn read_line_cooked(prompt: str) -> ReadOutcome needs { bsh.sys.Native } {
 }
 
 /// Reads one line interactively using Blood's pure-Blood Readline editor.
-pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState) -> ReadOutcome needs { bsh.sys.Native } {
-    if bsh.sys.Native.tty_raw_enter() != 0 {
+pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bbshell.state.ShellState) -> ReadOutcome needs { bbshell.sys.Native } {
+    if bbshell.sys.Native.tty_raw_enter() != 0 {
         return read_line_cooked(prompt)
     }
-    defer bsh.sys.Native.tty_raw_leave()
+    defer bbshell.sys.Native.tty_raw_leave()
 
     ed.buf.clear()
     ed.undo_stack.clear()
@@ -1795,7 +1795,7 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
         match ed.handle_key(key, st.key_bindings, st.shell_bindings) {
             .Continue => render_line(prompt, mut ed),
             .ClearScreen => {
-                bsh.sys.write_stdout("\x1b[2J\x1b[H")
+                bbshell.sys.write_stdout("\x1b[2J\x1b[H")
                 ed.rendered_cursor_row = 0
                 render_line(prompt, mut ed)
             },
@@ -1812,8 +1812,8 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
                     clr.push_byte('A')
                 }
                 clr.push_str("\r\x1b[J")
-                let _ = bsh.sys.Native.write_fd(1, clr.view_of())
-                bsh.sys.Native.tty_raw_leave()
+                let _ = bbshell.sys.Native.write_fd(1, clr.view_of())
+                bbshell.sys.Native.tty_raw_leave()
 
                 let saved_status = st.last_status
                 let pt_str = ""
@@ -1821,7 +1821,7 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
                 st.set_var("READLINE_LINE", ed.buf.text)
                 st.set_var("READLINE_POINT", pt_str)
 
-                let _ = bsh.exec.eval_str(mut st, cmd_str)
+                let _ = bbshell.exec.eval_str(mut st, cmd_str)
 
                 let new_line = st.get_var("READLINE_LINE") ?? ed.buf.text.clone()
                 let new_pt_raw = st.get_var("READLINE_POINT") ?? ""
@@ -1847,24 +1847,24 @@ pub fn Editor.readline(mut ed: Editor, prompt: str, mut st: bsh.state.ShellState
                 if st.should_exit {
                     return .Eof
                 }
-                let _ = bsh.sys.Native.tty_raw_enter()
+                let _ = bbshell.sys.Native.tty_raw_enter()
                 ed.rendered_cursor_row = 0
                 render_line(prompt, mut ed)
             },
             .Accept(line) => {
                 ed.buf.move_end()
                 render_line(prompt, mut ed)
-                bsh.sys.write_stdout("\n")
+                bbshell.sys.write_stdout("\n")
                 return .Line(move line)
             },
             .Interrupt => {
                 ed.buf.move_end()
                 render_line(prompt, mut ed)
-                bsh.sys.write_stdout("^C\n")
+                bbshell.sys.write_stdout("^C\n")
                 return .Interrupted
             },
             .Eof => {
-                bsh.sys.write_stdout("\n")
+                bbshell.sys.write_stdout("\n")
                 return .Eof
             },
         }

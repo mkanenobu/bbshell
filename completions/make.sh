@@ -1,6 +1,6 @@
 # Pluggable completion for GNU/BSD make (Makefile targets + options).
 
-_bsh_make_extract_targets() {
+_bbshell_make_extract_targets() {
     local mf="$1"
     local cur="$2"
     local depth="$3"
@@ -22,8 +22,8 @@ _bsh_make_extract_targets() {
                     inc_rest="${line#* }"
                     for inc_f in $inc_rest; do
                         case "$inc_f" in
-                            /*) _bsh_make_extract_targets "$inc_f" "$cur" $((depth + 1)) ;;
-                            *)  _bsh_make_extract_targets "$mf_dir/$inc_f" "$cur" $((depth + 1)) ;;
+                            /*) _bbshell_make_extract_targets "$inc_f" "$cur" $((depth + 1)) ;;
+                            *)  _bbshell_make_extract_targets "$mf_dir/$inc_f" "$cur" $((depth + 1)) ;;
                         esac
                     done
                 fi
@@ -62,7 +62,7 @@ _bsh_make_extract_targets() {
     done < "$mf"
 }
 
-_bsh_comp_make() {
+_bbshell_comp_make() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local prev=""
     if [ "$COMP_CWORD" -gt 0 ]; then
@@ -138,8 +138,8 @@ _bsh_comp_make() {
 
     COMPREPLY=()
     if [ -n "$target_file" ]; then
-        _bsh_make_extract_targets "$target_file" "$cur" 0
+        _bbshell_make_extract_targets "$target_file" "$cur" 0
     fi
 }
 
-complete -o default -F _bsh_comp_make make gmake
+complete -o default -F _bbshell_comp_make make gmake

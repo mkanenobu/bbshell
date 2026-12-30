@@ -45,7 +45,7 @@ static void winch_handler(int sig) {
     g_winch_seen = 1;
 }
 
-int32_t bsh_tty_raw_enter(void) {
+int32_t bbshell_tty_raw_enter(void) {
     if (!isatty(STDIN_FILENO)) return -1;
     if (tcgetattr(STDIN_FILENO, &g_orig_termios) != 0) return -1;
     struct termios raw = g_orig_termios;
@@ -68,7 +68,7 @@ int32_t bsh_tty_raw_enter(void) {
     return 0;
 }
 
-void bsh_tty_raw_leave(void) {
+void bbshell_tty_raw_leave(void) {
     if (g_raw_active) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_termios);
 #ifdef SIGWINCH
@@ -78,7 +78,7 @@ void bsh_tty_raw_leave(void) {
     }
 }
 
-int32_t bsh_tty_cols(void) {
+int32_t bbshell_tty_cols(void) {
     struct winsize ws;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
         return (int32_t)ws.ws_col;
@@ -86,7 +86,7 @@ int32_t bsh_tty_cols(void) {
     return 80;
 }
 
-int32_t bsh_tty_rows(void) {
+int32_t bbshell_tty_rows(void) {
     struct winsize ws;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) {
         return (int32_t)ws.ws_row;
@@ -95,7 +95,7 @@ int32_t bsh_tty_rows(void) {
 }
 
 /* Reads 1 byte from stdin: >=0 byte value, -1 EOF/error, -2 SIGWINCH resize occurred. */
-int32_t bsh_tty_read_byte(void) {
+int32_t bbshell_tty_read_byte(void) {
     if (g_winch_seen) {
         g_winch_seen = 0;
         return -2;
@@ -117,7 +117,7 @@ int32_t bsh_tty_read_byte(void) {
 static char *g_dir_buf = NULL;
 static size_t g_dir_len = 0;
 
-int32_t bsh_list_dir_begin(const uint8_t *dir_ptr, size_t dir_len, uint64_t *out_bytes) {
+int32_t bbshell_list_dir_begin(const uint8_t *dir_ptr, size_t dir_len, uint64_t *out_bytes) {
     if (g_dir_buf) {
         free(g_dir_buf);
         g_dir_buf = NULL;
@@ -181,7 +181,7 @@ int32_t bsh_list_dir_begin(const uint8_t *dir_ptr, size_t dir_len, uint64_t *out
     return count;
 }
 
-void bsh_list_dir_take(uint8_t *dst_ptr, size_t dst_len) {
+void bbshell_list_dir_take(uint8_t *dst_ptr, size_t dst_len) {
     if (g_dir_buf) {
         size_t n = g_dir_len < dst_len ? g_dir_len : dst_len;
         if (n > 0 && dst_ptr) memcpy(dst_ptr, g_dir_buf, n);
@@ -207,7 +207,7 @@ static void trap_handler(int sig) {
     }
 }
 
-void bsh_setup_interactive_signals(void) {
+void bbshell_setup_interactive_signals(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = sigint_noop;
@@ -219,7 +219,7 @@ void bsh_setup_interactive_signals(void) {
     signal(SIGTTOU, SIG_IGN);
 }
 
-void bsh_reset_child_signals(void) {
+void bbshell_reset_child_signals(void) {
     signal(SIGINT, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
     signal(SIGTSTP, SIG_DFL);
@@ -231,7 +231,7 @@ void bsh_reset_child_signals(void) {
 }
 
 /* mode: 0=default, 1=ignore, 2=trap_handler */
-int32_t bsh_set_signal_mode(int32_t sig, int32_t mode) {
+int32_t bbshell_set_signal_mode(int32_t sig, int32_t mode) {
     if (sig <= 0 || sig >= 32) return -1;
     g_pending_sigs[sig] = 0;
     struct sigaction sa;
@@ -243,7 +243,7 @@ int32_t bsh_set_signal_mode(int32_t sig, int32_t mode) {
     return sigaction(sig, &sa, NULL) == 0 ? 0 : -1;
 }
 
-uint64_t bsh_take_pending_signals(void) {
+uint64_t bbshell_take_pending_signals(void) {
     uint64_t mask = 0;
     for (int i = 1; i < 32; i++) {
         if (g_pending_sigs[i]) {
@@ -254,28 +254,28 @@ uint64_t bsh_take_pending_signals(void) {
     return mask;
 }
 
-int32_t bsh_kill_self(int32_t sig) {
+int32_t bbshell_kill_self(int32_t sig) {
     return (int32_t)kill(getpid(), sig);
 }
 
-int32_t bsh_setpgid(int32_t pid, int32_t pgid) {
+int32_t bbshell_setpgid(int32_t pid, int32_t pgid) {
     return (int32_t)setpgid((pid_t)pid, (pid_t)pgid);
 }
 
-int32_t bsh_getpgrp(void) {
+int32_t bbshell_getpgrp(void) {
     return (int32_t)getpgrp();
 }
 
-int32_t bsh_tcsetpgrp(int32_t fd, int32_t pgid) {
+int32_t bbshell_tcsetpgrp(int32_t fd, int32_t pgid) {
     return (int32_t)tcsetpgrp(fd, (pid_t)pgid);
 }
 
-int32_t bsh_kill_pgrp(int32_t pgid, int32_t sig) {
+int32_t bbshell_kill_pgrp(int32_t pgid, int32_t sig) {
     if (pgid <= 0) return -1;
     return (int32_t)kill((pid_t)(-pgid), sig);
 }
 
-int32_t bsh_sig_cont(void) {
+int32_t bbshell_sig_cont(void) {
     return (int32_t)SIGCONT;
 }
 
@@ -285,7 +285,7 @@ int32_t bsh_sig_cont(void) {
  * out_kind: 0=running, 1=exited, 2=signaled, 3=stopped
  * out_code: exit status (128+sig for signaled/stopped)
  */
-int32_t bsh_waitpid_opts(int32_t pid, int32_t nohang, int32_t untraced,
+int32_t bbshell_waitpid_opts(int32_t pid, int32_t nohang, int32_t untraced,
                          int32_t *out_kind, int32_t *out_code) {
     int opts = 0;
     if (nohang) opts |= WNOHANG;
@@ -318,15 +318,15 @@ int32_t bsh_waitpid_opts(int32_t pid, int32_t nohang, int32_t untraced,
 
 /* ---- Process & FD primitives ---- */
 
-int32_t bsh_isatty(int32_t fd) {
+int32_t bbshell_isatty(int32_t fd) {
     return isatty(fd) ? 1 : 0;
 }
 
-int64_t bsh_time_sec(void) {
+int64_t bbshell_time_sec(void) {
     return (int64_t)time(NULL);
 }
 
-int64_t bsh_time_ms(void) {
+int64_t bbshell_time_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
@@ -334,15 +334,15 @@ int64_t bsh_time_ms(void) {
     return 0;
 }
 
-int32_t bsh_getuid(void) {
+int32_t bbshell_getuid(void) {
     return (int32_t)getuid();
 }
 
-int32_t bsh_geteuid(void) {
+int32_t bbshell_geteuid(void) {
     return (int32_t)geteuid();
 }
 
-int32_t bsh_umask(int32_t mask) {
+int32_t bbshell_umask(int32_t mask) {
     if (mask < 0) {
         mode_t cur = umask(0);
         umask(cur);
@@ -351,11 +351,11 @@ int32_t bsh_umask(int32_t mask) {
     return (int32_t)umask((mode_t)mask);
 }
 
-int32_t bsh_kill_pid(int32_t pid, int32_t sig) {
+int32_t bbshell_kill_pid(int32_t pid, int32_t sig) {
     return (int32_t)kill((pid_t)pid, sig);
 }
 
-int32_t bsh_getpid(void) {
+int32_t bbshell_getpid(void) {
     return (int32_t)getpid();
 }
 
@@ -371,24 +371,24 @@ static void write_stderr_cstr(const char *s) {
 }
 
 static void write_err_msg(const char *subject, const char *detail) {
-    write_stderr_cstr("bsh: ");
+    write_stderr_cstr("bbshell: ");
     write_stderr_cstr(subject);
     write_stderr_cstr(": ");
     write_stderr_cstr(detail);
     write_stderr_cstr("\n");
 }
 
-int32_t bsh_fork(void) {
+int32_t bbshell_fork(void) {
     pid_t p = fork();
     return (int32_t)p;
 }
 
-void bsh_exit_now(int32_t code) {
+void bbshell_exit_now(int32_t code) {
     _exit(code & 0xFF);
 }
 
 /* argv_packed contains NUL-terminated arguments concatenated together. */
-int32_t bsh_execvp_packed(const uint8_t *packed, size_t packed_len) {
+int32_t bbshell_execvp_packed(const uint8_t *packed, size_t packed_len) {
     if (!packed || packed_len == 0) {
         return 127;
     }
@@ -458,7 +458,7 @@ int32_t bsh_execvp_packed(const uint8_t *packed, size_t packed_len) {
     return (err == ENOENT) ? 127 : 126;
 }
 
-int32_t bsh_waitpid(int32_t pid) {
+int32_t bbshell_waitpid(int32_t pid) {
     int status = 0;
     pid_t r;
     do {
@@ -470,7 +470,7 @@ int32_t bsh_waitpid(int32_t pid) {
     return 1;
 }
 
-int32_t bsh_pipe(int32_t *fds, size_t len) {
+int32_t bbshell_pipe(int32_t *fds, size_t len) {
     if (!fds || len < 2) return -1;
     int p[2];
     if (pipe(p) != 0) return -1;
@@ -482,7 +482,7 @@ int32_t bsh_pipe(int32_t *fds, size_t len) {
 static int32_t g_saved_fds[64];
 static size_t g_saved_fd_count = 0;
 
-int32_t bsh_dup(int32_t oldfd) {
+int32_t bbshell_dup(int32_t oldfd) {
 #ifdef F_DUPFD_CLOEXEC
     int fd = fcntl(oldfd, F_DUPFD_CLOEXEC, 10);
 #else
@@ -495,7 +495,7 @@ int32_t bsh_dup(int32_t oldfd) {
     return (int32_t)fd;
 }
 
-void bsh_close_saved_fds(void) {
+void bbshell_close_saved_fds(void) {
     for (size_t i = 0; i < g_saved_fd_count; i++) {
         if (g_saved_fds[i] >= 0) {
             close(g_saved_fds[i]);
@@ -504,15 +504,15 @@ void bsh_close_saved_fds(void) {
     g_saved_fd_count = 0;
 }
 
-int32_t bsh_dup2(int32_t oldfd, int32_t newfd) {
+int32_t bbshell_dup2(int32_t oldfd, int32_t newfd) {
     return (int32_t)dup2(oldfd, newfd);
 }
 
-int32_t bsh_dup_ge(int32_t oldfd, int32_t minfd) {
+int32_t bbshell_dup_ge(int32_t oldfd, int32_t minfd) {
     return (int32_t)fcntl(oldfd, F_DUPFD, minfd);
 }
 
-void bsh_set_nosigpipe(int32_t fd) {
+void bbshell_set_nosigpipe(int32_t fd) {
 #ifdef F_SETNOSIGPIPE
     (void)fcntl(fd, F_SETNOSIGPIPE, 1);
 #else
@@ -536,7 +536,7 @@ static int map_rlimit_kind(int32_t kind) {
 }
 
 /* Returns limit value, -1 for unlimited (RLIM_INFINITY), -2 on error. */
-int64_t bsh_getrlimit_val(int32_t kind, int32_t hard) {
+int64_t bbshell_getrlimit_val(int32_t kind, int32_t hard) {
     int res = map_rlimit_kind(kind);
     if (res < 0) return -2;
     struct rlimit rl;
@@ -547,7 +547,7 @@ int64_t bsh_getrlimit_val(int32_t kind, int32_t hard) {
 }
 
 /* val == -1 means RLIM_INFINITY. */
-int32_t bsh_setrlimit_val(int32_t kind, int64_t val, int32_t set_soft, int32_t set_hard) {
+int32_t bbshell_setrlimit_val(int32_t kind, int64_t val, int32_t set_soft, int32_t set_hard) {
     int res = map_rlimit_kind(kind);
     if (res < 0) return -1;
     struct rlimit rl;
@@ -558,7 +558,7 @@ int32_t bsh_setrlimit_val(int32_t kind, int64_t val, int32_t set_soft, int32_t s
     return setrlimit(res, &rl) == 0 ? 0 : -1;
 }
 
-int32_t bsh_close(int32_t fd) {
+int32_t bbshell_close(int32_t fd) {
     for (size_t i = 0; i < g_saved_fd_count; i++) {
         if (g_saved_fds[i] == fd) {
             g_saved_fds[i] = g_saved_fds[g_saved_fd_count - 1];
@@ -570,7 +570,7 @@ int32_t bsh_close(int32_t fd) {
 }
 
 /* mode: 0=read, 1=write-trunc, 2=write-append, 3=rw, 4=write-noclobber */
-int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
+int32_t bbshell_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
     char *path = dup_cstr(path_ptr, path_len);
     if (!path) return -1;
     int flags = O_RDONLY;
@@ -598,7 +598,7 @@ int32_t bsh_open_redir(const uint8_t *path_ptr, size_t path_len, int32_t mode) {
     return (int32_t)fd;
 }
 
-int64_t bsh_gethostname(uint8_t *buf, size_t len) {
+int64_t bbshell_gethostname(uint8_t *buf, size_t len) {
     if (!buf || len == 0) return -1;
     char tmp[256];
     if (gethostname(tmp, sizeof(tmp)) != 0) return -1;
@@ -609,7 +609,7 @@ int64_t bsh_gethostname(uint8_t *buf, size_t len) {
     return (int64_t)n;
 }
 
-int64_t bsh_read_fd(int32_t fd, uint8_t *buf, size_t len) {
+int64_t bbshell_read_fd(int32_t fd, uint8_t *buf, size_t len) {
     ssize_t n;
     do {
         n = read(fd, buf, len);
@@ -617,12 +617,12 @@ int64_t bsh_read_fd(int32_t fd, uint8_t *buf, size_t len) {
     return (int64_t)n;
 }
 
-int64_t bsh_lseek_set(int32_t fd, int64_t offset) {
+int64_t bbshell_lseek_set(int32_t fd, int64_t offset) {
     off_t r = lseek(fd, (off_t)offset, SEEK_SET);
     return (r < 0) ? -1 : (int64_t)r;
 }
 
-int64_t bsh_file_size(const uint8_t *path_ptr, size_t path_len) {
+int64_t bbshell_file_size(const uint8_t *path_ptr, size_t path_len) {
     char *path = dup_cstr(path_ptr, path_len);
     if (!path) return -1;
     struct stat st;
@@ -631,7 +631,7 @@ int64_t bsh_file_size(const uint8_t *path_ptr, size_t path_len) {
     return res;
 }
 
-int64_t bsh_strftime(const uint8_t *fmt_ptr, size_t fmt_len, uint8_t *out, size_t out_cap) {
+int64_t bbshell_strftime(const uint8_t *fmt_ptr, size_t fmt_len, uint8_t *out, size_t out_cap) {
     if (!out || out_cap == 0) return -1;
     char *fmt = dup_cstr(fmt_ptr, fmt_len);
     if (!fmt) return -1;
@@ -649,7 +649,7 @@ int64_t bsh_strftime(const uint8_t *fmt_ptr, size_t fmt_len, uint8_t *out, size_
 /* timeout_ms >= 0: poll up to timeout_ms then read 1 byte (>=0 byte, -1 EOF/err, -2 timeout).
    timeout_ms == -1: blocking read 1 byte (>=0 byte, -1 EOF/err).
    timeout_ms == -3: non-consuming readiness probe (returns 1 if data/EOF ready, 0 otherwise). */
-int32_t bsh_read_byte_timeout(int32_t fd, int32_t timeout_ms) {
+int32_t bbshell_read_byte_timeout(int32_t fd, int32_t timeout_ms) {
     if (timeout_ms == -3) {
         struct pollfd pfd;
         pfd.fd = fd;
@@ -676,7 +676,7 @@ int32_t bsh_read_byte_timeout(int32_t fd, int32_t timeout_ms) {
     return -1;
 }
 
-int32_t bsh_tty_set_echo(int32_t fd, int32_t enable) {
+int32_t bbshell_tty_set_echo(int32_t fd, int32_t enable) {
     if (!isatty(fd)) return 0;
     struct termios t;
     if (tcgetattr(fd, &t) != 0) return -1;
@@ -685,7 +685,7 @@ int32_t bsh_tty_set_echo(int32_t fd, int32_t enable) {
     return tcsetattr(fd, TCSANOW, &t) == 0 ? 0 : -1;
 }
 
-int64_t bsh_write_fd(int32_t fd, const uint8_t *buf, size_t len) {
+int64_t bbshell_write_fd(int32_t fd, const uint8_t *buf, size_t len) {
     size_t written = 0;
     while (written < len) {
         ssize_t n = write(fd, buf + written, len - written);
@@ -700,7 +700,7 @@ int64_t bsh_write_fd(int32_t fd, const uint8_t *buf, size_t len) {
 
 /* ---- Directory & Environment ---- */
 
-int32_t bsh_chdir(const uint8_t *path_ptr, size_t path_len) {
+int32_t bbshell_chdir(const uint8_t *path_ptr, size_t path_len) {
     char *path = dup_cstr(path_ptr, path_len);
     if (!path) return -1;
     int r = chdir(path);
@@ -708,14 +708,14 @@ int32_t bsh_chdir(const uint8_t *path_ptr, size_t path_len) {
     return (int32_t)r;
 }
 
-int64_t bsh_getcwd(uint8_t *buf, size_t cap) {
+int64_t bbshell_getcwd(uint8_t *buf, size_t cap) {
     if (!buf || cap == 0) return -1;
     char *r = getcwd((char *)buf, cap);
     if (!r) return -1;
     return (int64_t)strlen(r);
 }
 
-int64_t bsh_exe_path(uint8_t *buf, size_t cap) {
+int64_t bbshell_exe_path(uint8_t *buf, size_t cap) {
     if (!buf || cap == 0) return -1;
     char raw[4096];
     int ok = 0;
@@ -741,7 +741,7 @@ int64_t bsh_exe_path(uint8_t *buf, size_t cap) {
 }
 
 /* Returns byte length (>= 0) if found (capped to out_cap), or -1 if unset. */
-int64_t bsh_getenv(const uint8_t *name_ptr, size_t name_len,
+int64_t bbshell_getenv(const uint8_t *name_ptr, size_t name_len,
                    uint8_t *out_ptr, size_t out_cap) {
     char *name = dup_cstr(name_ptr, name_len);
     if (!name) return -1;
@@ -756,7 +756,7 @@ int64_t bsh_getenv(const uint8_t *name_ptr, size_t name_len,
     return (int64_t)vlen;
 }
 
-int32_t bsh_setenv(const uint8_t *name_ptr, size_t name_len,
+int32_t bbshell_setenv(const uint8_t *name_ptr, size_t name_len,
                    const uint8_t *val_ptr, size_t val_len) {
     char *name = dup_cstr(name_ptr, name_len);
     char *val = dup_cstr(val_ptr, val_len);
@@ -771,7 +771,7 @@ int32_t bsh_setenv(const uint8_t *name_ptr, size_t name_len,
     return (int32_t)r;
 }
 
-int32_t bsh_unsetenv(const uint8_t *name_ptr, size_t name_len) {
+int32_t bbshell_unsetenv(const uint8_t *name_ptr, size_t name_len) {
     char *name = dup_cstr(name_ptr, name_len);
     if (!name) return -1;
     int r = unsetenv(name);
@@ -781,7 +781,7 @@ int32_t bsh_unsetenv(const uint8_t *name_ptr, size_t name_len) {
 
 /* ---- File tests (for test/[ and [[ ]]) ---- */
 /* kind: 0=-e, 1=-f, 2=-d, 3=-r, 4=-w, 5=-x, 6=-s, 7=-L */
-int32_t bsh_stat_test(const uint8_t *path_ptr, size_t path_len, int32_t kind) {
+int32_t bbshell_stat_test(const uint8_t *path_ptr, size_t path_len, int32_t kind) {
     char *path = dup_cstr(path_ptr, path_len);
     if (!path) return 0;
     struct stat st;
@@ -805,7 +805,7 @@ int32_t bsh_stat_test(const uint8_t *path_ptr, size_t path_len, int32_t kind) {
 }
 
 /* kind: 0=-nt (newer than), 1=-ot (older than), 2=-ef (same dev+ino) */
-int32_t bsh_stat_cmp(const uint8_t *p1_ptr, size_t p1_len, const uint8_t *p2_ptr, size_t p2_len, int32_t kind) {
+int32_t bbshell_stat_cmp(const uint8_t *p1_ptr, size_t p1_len, const uint8_t *p2_ptr, size_t p2_len, int32_t kind) {
     char *p1 = dup_cstr(p1_ptr, p1_len);
     char *p2 = dup_cstr(p2_ptr, p2_len);
     if (!p1 || !p2) { free(p1); free(p2); return 0; }
@@ -830,7 +830,7 @@ int32_t bsh_stat_cmp(const uint8_t *p1_ptr, size_t p1_len, const uint8_t *p2_ptr
     return 0;
 }
 
-int64_t bsh_ostype(uint8_t *buf, size_t cap) {
+int64_t bbshell_ostype(uint8_t *buf, size_t cap) {
 #ifdef __APPLE__
     const char *s = "darwin";
 #elif defined(__linux__)

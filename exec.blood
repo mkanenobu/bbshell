@@ -1,4 +1,4 @@
-namespace bsh.exec
+namespace bbshell.exec
 
 @derive(Copy)
 struct SavedFd {
@@ -14,63 +14,63 @@ fn RedirGuard.new() -> RedirGuard {
     RedirGuard { saved: Vec.new<SavedFd>() }
 }
 
-fn RedirGuard.save_fd(mut g: RedirGuard, fd: i32) needs { bsh.sys.Native } {
+fn RedirGuard.save_fd(mut g: RedirGuard, fd: i32) needs { bbshell.sys.Native } {
     // Only save each target_fd once (keep the original)
     for s in g.saved {
         if s.target_fd == fd {
             return
         }
     }
-    let duped = bsh.sys.Native.dup(fd)
+    let duped = bbshell.sys.Native.dup(fd)
     g.saved.push(SavedFd { target_fd: fd, backup_fd: duped })
 }
 
-fn RedirGuard.restore(mut g: RedirGuard) needs { bsh.sys.Native } {
+fn RedirGuard.restore(mut g: RedirGuard) needs { bbshell.sys.Native } {
     let i = g.saved.len()
     while i > 0 {
         i = i - 1
         let s = g.saved[i]
         if s.backup_fd >= 0 {
-            let _ = bsh.sys.Native.dup2(s.backup_fd, s.target_fd)
-            let _ = bsh.sys.Native.close(s.backup_fd)
+            let _ = bbshell.sys.Native.dup2(s.backup_fd, s.target_fd)
+            let _ = bbshell.sys.Native.close(s.backup_fd)
         } else {
-            let _ = bsh.sys.Native.close(s.target_fd)
+            let _ = bbshell.sys.Native.close(s.target_fd)
         }
     }
     g.saved.clear()
 }
 
-fn default_redir_fd(kind: bsh.ast.RedirKind) -> i32 {
+fn default_redir_fd(kind: bbshell.ast.RedirKind) -> i32 {
     match kind {
         .Read | .ReadWrite | .DupIn | .HereDoc | .HereString => 0,
         .Write | .Clobber | .Append | .DupOut | .WriteBoth | .AppendBoth => 1,
     }
 }
 
-fn bind_redir_fd(opened: i32, r: bsh.ast.Redir, fd: i32, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn bind_redir_fd(opened: i32, r: bbshell.ast.Redir, fd: i32, mut st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     if r.fd_var is .Some(vname) {
-        let alloc = bsh.sys.Native.dup_ge(opened, 10)
-        let _ = bsh.sys.Native.close(opened)
+        let alloc = bbshell.sys.Native.dup_ge(opened, 10)
+        let _ = bbshell.sys.Native.close(opened)
         if alloc < 0 {
-            bsh.sys.write_stderr("bsh: $vname: cannot allocate file descriptor\n")
+            bbshell.sys.write_stderr("bbshell: $vname: cannot allocate file descriptor\n")
             return false
         }
         let s = ""
         std.text.push_i64(mut s, alloc.to_i64())
         if !st.set_var_checked(vname, s) {
-            let _ = bsh.sys.Native.close(alloc)
+            let _ = bbshell.sys.Native.close(alloc)
             return false
         }
         return true
     }
     if opened != fd {
-        let _ = bsh.sys.Native.dup2(opened, fd)
-        let _ = bsh.sys.Native.close(opened)
+        let _ = bbshell.sys.Native.dup2(opened, fd)
+        let _ = bbshell.sys.Native.close(opened)
     }
     true
 }
 
-fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut guard: RedirGuard, do_save: bool) -> bool needs { bsh.sys.Native } {
+fn apply_redirs(redirs: Vec<bbshell.ast.Redir>, mut st: bbshell.state.ShellState, mut guard: RedirGuard, do_save: bool) -> bool needs { bbshell.sys.Native } {
     for r in redirs {
         let fd = r.fd ?? default_redir_fd(r.kind)
         let target = expand_word_single(r.target, mut st)
@@ -79,28 +79,28 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
         }
         match r.kind {
             .Read => {
-                let opened = bsh.sys.Native.open_redir(target, 0)
+                let opened = bbshell.sys.Native.open_redir(target, 0)
                 if opened < 0 { return false }
                 if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .Write => {
                 let mode = if st.noclobber { 4 } else { 1 }
-                let opened = bsh.sys.Native.open_redir(target, mode)
+                let opened = bbshell.sys.Native.open_redir(target, mode)
                 if opened < 0 { return false }
                 if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .Clobber => {
-                let opened = bsh.sys.Native.open_redir(target, 1)
+                let opened = bbshell.sys.Native.open_redir(target, 1)
                 if opened < 0 { return false }
                 if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .Append => {
-                let opened = bsh.sys.Native.open_redir(target, 2)
+                let opened = bbshell.sys.Native.open_redir(target, 2)
                 if opened < 0 { return false }
                 if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
             .ReadWrite => {
-                let opened = bsh.sys.Native.open_redir(target, 3)
+                let opened = bbshell.sys.Native.open_redir(target, 3)
                 if opened < 0 { return false }
                 if !bind_redir_fd(opened, r, fd, mut st) { return false }
             },
@@ -110,41 +110,41 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
                         let cur_v = st.get_var(vname) ?? ""
                         let cur_fd = std.num.parse_i64(cur_v.trim()) ?? -1i64
                         if cur_fd >= 0 {
-                            let _ = bsh.sys.Native.close(cur_fd.to_i32())
+                            let _ = bbshell.sys.Native.close(cur_fd.to_i32())
                         }
                     } else {
-                        let _ = bsh.sys.Native.close(fd)
+                        let _ = bbshell.sys.Native.close(fd)
                     }
                 } else {
                     let close_src = target.len() > 1 && target.ends_with("-")
                     let fd_str = if close_src { target[0..target.len() - 1].clone() } else { target.clone() }
                     let src_fd = std.num.parse_i64(fd_str) ?? -1i64
                     if src_fd < 0 {
-                        bsh.sys.write_stderr("bsh: $target: ambiguous redirect\n")
+                        bbshell.sys.write_stderr("bbshell: $target: ambiguous redirect\n")
                         return false
                     }
                     if r.fd_var is .Some(vname) {
-                        let alloc = bsh.sys.Native.dup_ge(src_fd.to_i32(), 10)
+                        let alloc = bbshell.sys.Native.dup_ge(src_fd.to_i32(), 10)
                         if alloc < 0 {
                             let orig = format_word_pretty(r.target)
-                            bsh.sys.write_stderr("bsh: $orig: Bad file descriptor\n")
+                            bbshell.sys.write_stderr("bbshell: $orig: Bad file descriptor\n")
                             return false
                         }
                         let s = ""
                         std.text.push_i64(mut s, alloc.to_i64())
                         if !st.set_var_checked(vname, s) {
-                            let _ = bsh.sys.Native.close(alloc)
+                            let _ = bbshell.sys.Native.close(alloc)
                             return false
                         }
                         if close_src && src_fd.to_i32() != alloc {
-                            let _ = bsh.sys.Native.close(src_fd.to_i32())
+                            let _ = bbshell.sys.Native.close(src_fd.to_i32())
                         }
-                    } else if bsh.sys.Native.dup2(src_fd.to_i32(), fd) < 0 {
+                    } else if bbshell.sys.Native.dup2(src_fd.to_i32(), fd) < 0 {
                         let orig = format_word_pretty(r.target)
-                        bsh.sys.write_stderr("bsh: $orig: Bad file descriptor\n")
+                        bbshell.sys.write_stderr("bbshell: $orig: Bad file descriptor\n")
                         return false
                     } else if close_src && src_fd.to_i32() != fd {
-                        let _ = bsh.sys.Native.close(src_fd.to_i32())
+                        let _ = bbshell.sys.Native.close(src_fd.to_i32())
                     }
                 }
             },
@@ -155,39 +155,39 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
                     r.heredoc_body.clone()
                 }
                 let fds: [i32; 2] = [0, 0]
-                if bsh.sys.Native.pipe(mut fds) != 0 { return false }
-                let _ = bsh.sys.Native.write_fd(fds[1], payload)
-                let _ = bsh.sys.Native.close(fds[1])
+                if bbshell.sys.Native.pipe(mut fds) != 0 { return false }
+                let _ = bbshell.sys.Native.write_fd(fds[1], payload)
+                let _ = bbshell.sys.Native.close(fds[1])
                 if !bind_redir_fd(fds[0], r, fd, mut st) { return false }
             },
             .HereString => {
                 let fds: [i32; 2] = [0, 0]
-                if bsh.sys.Native.pipe(mut fds) != 0 { return false }
+                if bbshell.sys.Native.pipe(mut fds) != 0 { return false }
                 let payload = target.clone()
                 payload.push("\n")
-                let _ = bsh.sys.Native.write_fd(fds[1], payload)
-                let _ = bsh.sys.Native.close(fds[1])
+                let _ = bbshell.sys.Native.write_fd(fds[1], payload)
+                let _ = bbshell.sys.Native.close(fds[1])
                 if !bind_redir_fd(fds[0], r, fd, mut st) { return false }
             },
             .WriteBoth => {
                 if do_save { guard.save_fd(2) }
                 let mode = if st.noclobber { 4 } else { 1 }
-                let opened = bsh.sys.Native.open_redir(target, mode)
+                let opened = bbshell.sys.Native.open_redir(target, mode)
                 if opened < 0 { return false }
-                let _ = bsh.sys.Native.dup2(opened, 1)
-                let _ = bsh.sys.Native.dup2(opened, 2)
+                let _ = bbshell.sys.Native.dup2(opened, 1)
+                let _ = bbshell.sys.Native.dup2(opened, 2)
                 if opened != 1 && opened != 2 {
-                    let _ = bsh.sys.Native.close(opened)
+                    let _ = bbshell.sys.Native.close(opened)
                 }
             },
             .AppendBoth => {
                 if do_save { guard.save_fd(2) }
-                let opened = bsh.sys.Native.open_redir(target, 2)
+                let opened = bbshell.sys.Native.open_redir(target, 2)
                 if opened < 0 { return false }
-                let _ = bsh.sys.Native.dup2(opened, 1)
-                let _ = bsh.sys.Native.dup2(opened, 2)
+                let _ = bbshell.sys.Native.dup2(opened, 1)
+                let _ = bbshell.sys.Native.dup2(opened, 2)
                 if opened != 1 && opened != 2 {
-                    let _ = bsh.sys.Native.close(opened)
+                    let _ = bbshell.sys.Native.close(opened)
                 }
             },
         }
@@ -197,22 +197,22 @@ fn apply_redirs(redirs: Vec<bsh.ast.Redir>, mut st: bsh.state.ShellState, mut gu
 
 // ---- Expansion ----
 
-fn capture_cmd_subst(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn capture_cmd_subst(body: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let fds: [i32; 2] = [0, 0]
-    if bsh.sys.Native.pipe(mut fds) != 0 {
+    if bbshell.sys.Native.pipe(mut fds) != 0 {
         return ""
     }
-    let pid = bsh.sys.Native.fork()
+    let pid = bbshell.sys.Native.fork()
     if pid < 0 {
-        let _ = bsh.sys.Native.close(fds[0])
-        let _ = bsh.sys.Native.close(fds[1])
+        let _ = bbshell.sys.Native.close(fds[0])
+        let _ = bbshell.sys.Native.close(fds[1])
         return ""
     }
     if pid == 0 {
-        let _ = bsh.sys.Native.close(fds[0])
-        let _ = bsh.sys.Native.dup2(fds[1], 1)
-        let _ = bsh.sys.Native.close(fds[1])
-        bsh.sys.Native.reset_child_signals()
+        let _ = bbshell.sys.Native.close(fds[0])
+        let _ = bbshell.sys.Native.dup2(fds[1], 1)
+        let _ = bbshell.sys.Native.close(fds[1])
+        bbshell.sys.Native.reset_child_signals()
         st.interactive = false
         st.shell_pgid = 0
         st.subshell_level = st.subshell_level + 1
@@ -223,38 +223,38 @@ fn capture_cmd_subst(body: str, mut st: bsh.state.ShellState) -> str needs { bsh
         // Bash shorthand: `$(< file)` reads the contents of `file` onto stdout
         let trimmed = body.trim()
         if trimmed.starts_with("<") && !trimmed.starts_with("<<") && !trimmed.contains("\n") && !trimmed.contains(";") && !trimmed.contains("|") && !trimmed.contains("&") {
-            let parsed_opt: Option<bsh.ast.Cmd> = try { .Some(bsh.parser.parse_from_line(trimmed, st.lineno, false)?) } catch {
-                bsh.lexer.LexError { .. } | bsh.parser.ParseError { .. } => .None,
+            let parsed_opt: Option<bbshell.ast.Cmd> = try { .Some(bbshell.parser.parse_from_line(trimmed, st.lineno, false)?) } catch {
+                bbshell.lexer.LexError { .. } | bbshell.parser.ParseError { .. } => .None,
             }
             if parsed_opt is .Some(.Simple { assigns, words, decl_assigns, redirs, .. }) {
                 if assigns.len() == 0 && words.len() == 0 && decl_assigns.len() == 0 && redirs.len() == 1 && (redirs[0].kind is .Read) {
-                    let wv = Vec.new<bsh.ast.Word>()
+                    let wv = Vec.new<bbshell.ast.Word>()
                     wv.push(redirs[0].target.clone())
                     let exp = expand_words(wv, mut st)
                     if exp.len() != 1 {
-                        bsh.sys.write_stderr("bsh: ambiguous redirect\n")
-                        bsh.sys.Native.exit_now(1)
+                        bbshell.sys.write_stderr("bbshell: ambiguous redirect\n")
+                        bbshell.sys.Native.exit_now(1)
                     }
-                    let opened = bsh.sys.Native.open_redir(exp[0], 0)
+                    let opened = bbshell.sys.Native.open_redir(exp[0], 0)
                     if opened < 0 {
-                        bsh.sys.Native.exit_now(1)
+                        bbshell.sys.Native.exit_now(1)
                     }
-                    let data = bsh.sys.read_all_fd(opened)
-                    let _ = bsh.sys.Native.close(opened)
-                    let _ = bsh.sys.Native.write_fd(1, data)
-                    bsh.sys.Native.exit_now(0)
+                    let data = bbshell.sys.read_all_fd(opened)
+                    let _ = bbshell.sys.Native.close(opened)
+                    let _ = bbshell.sys.Native.write_fd(1, data)
+                    bbshell.sys.Native.exit_now(0)
                 }
             }
         }
         let code = eval_str(mut st, body)
-        bsh.sys.Native.exit_now(code)
+        bbshell.sys.Native.exit_now(code)
         return ""
     }
     st.cmd_subst_count = st.cmd_subst_count + 1
-    let _ = bsh.sys.Native.close(fds[1])
-    let raw = bsh.sys.read_all_fd(fds[0])
-    let _ = bsh.sys.Native.close(fds[0])
-    let status = bsh.sys.Native.waitpid(pid)
+    let _ = bbshell.sys.Native.close(fds[1])
+    let raw = bbshell.sys.read_all_fd(fds[0])
+    let _ = bbshell.sys.Native.close(fds[0])
+    let status = bbshell.sys.Native.waitpid(pid)
     if status >= 0 {
         st.last_status = status
     }
@@ -266,12 +266,12 @@ fn capture_cmd_subst(body: str, mut st: bsh.state.ShellState) -> str needs { bsh
     raw[0..end].clone()
 }
 
-fn expand_heredoc(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_heredoc(body: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let parts = try {
-        bsh.lexer.parse_heredoc_parts(body)?
+        bbshell.lexer.parse_heredoc_parts(body)?
     } catch {
-        bsh.lexer.LexError { msg, .. } => {
-            bsh.sys.write_stderr("bsh: heredoc error: $msg\n")
+        bbshell.lexer.LexError { msg, .. } => {
+            bbshell.sys.write_stderr("bbshell: heredoc error: $msg\n")
             return ""
         },
     }
@@ -297,7 +297,7 @@ fn strip_line_continuations(s: str) -> str {
 }
 
 /// Expands `$` / backticks inside arithmetic while preserving single-quoted strings and associative array subscripts.
-priv fn expand_arith_expr(expr: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+priv fn expand_arith_expr(expr: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     if !expr.contains("$") && !expr.contains("`") {
         return expr.clone()
     }
@@ -406,7 +406,7 @@ priv fn expand_arith_expr(expr: str, mut st: bsh.state.ShellState) -> str needs 
 }
 
 /// Evaluates a bash arithmetic expression after performing parameter/command expansion when `$` or backticks are present.
-fn eval_arith_expanded(expr: str, mut st: bsh.state.ShellState) -> i64 needs { bsh.sys.Native } fails { bsh.arith.ArithError } {
+fn eval_arith_expanded(expr: str, mut st: bbshell.state.ShellState) -> i64 needs { bbshell.sys.Native } fails { bbshell.arith.ArithError } {
     let clean = if expr.contains("\\\n") { strip_line_continuations(expr) } else { expr.clone() }
     let trimmed = clean.trim()
     let unwrapped = if trimmed.len() >= 2 && trimmed.byte(0) == '"' && trimmed.byte(trimmed.len() - 1) == '"' {
@@ -429,15 +429,15 @@ fn eval_arith_expanded(expr: str, mut st: bsh.state.ShellState) -> i64 needs { b
         clean
     }
     let expanded = expand_arith_expr(unwrapped, mut st)
-    bsh.arith.eval(expanded, mut st)?
+    bbshell.arith.eval(expanded, mut st)?
 }
 
 /// Expands `$VAR`, `${...}`, `$(...)`, and `$((...))` inside a prompt string (when `promptvars` is enabled).
-pub fn expand_prompt_vars(body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+pub fn expand_prompt_vars(body: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let parts = try {
-        bsh.lexer.parse_heredoc_parts(body)?
+        bbshell.lexer.parse_heredoc_parts(body)?
     } catch {
-        bsh.lexer.LexError { .. } => return body.clone(),
+        bbshell.lexer.LexError { .. } => return body.clone(),
     }
     let out = ""
     for p in parts {
@@ -450,7 +450,7 @@ fn is_special_nounset_exempt(name: str) -> bool {
     name == "?" || name == "$$" || name == "#" || name == "@" || name == "*" || name == "0" || name == "-" || name == "!"
 }
 
-fn expand_assoc_key(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_assoc_key(raw: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     // Strip surrounding quotes if present and expand variables inside the key
     let s = raw.trim()
     if s.len() >= 2 && s.byte(0) == '\'' && s.byte(s.len() - 1) == '\'' {
@@ -508,7 +508,7 @@ fn slice_vec(items: Vec<str>, off: i64, len_opt: Option<i64>) -> Vec<str> {
 priv fn apply_case_mod(s: str, upper: bool, all: bool, pat: Option<str>, extglob: bool) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
-    let mopts = bsh.pattern.MatchOpts { nocase: false, extglob }
+    let mopts = bbshell.pattern.MatchOpts { nocase: false, extglob }
     while i < s.len() {
         let c = s.byte(i)
         let mod_here = all || i == 0
@@ -516,7 +516,7 @@ priv fn apply_case_mod(s: str, upper: bool, all: bool, pat: Option<str>, extglob
             match pat {
                 .Some(p) if p.len() > 0 => {
                     let ch_s = s[i..i + 1]
-                    bsh.pattern.match_pattern_with(p, ch_s, mopts)
+                    bbshell.pattern.match_pattern_with(p, ch_s, mopts)
                 },
                 _ => true,
             }
@@ -550,7 +550,7 @@ fn join_with_space(items: Vec<str>) -> str {
     join_with_sep(items, " ")
 }
 
-fn array_join_sep(sub: str, st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn array_join_sep(sub: str, st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     if sub == "*" {
         let ifs = st.ifs()
         return if ifs.len() > 0 { ifs[0..1].clone() } else { "" }
@@ -558,7 +558,7 @@ fn array_join_sep(sub: str, st: bsh.state.ShellState) -> str needs { bsh.sys.Nat
     " "
 }
 
-fn slice_positional(st: bsh.state.ShellState, off: i64, len_opt: Option<i64>) -> Vec<str> {
+fn slice_positional(st: bbshell.state.ShellState, off: i64, len_opt: Option<i64>) -> Vec<str> {
     let out = Vec.new<str>()
     let n = st.positional.len().to_i64()
     if off == 0 {
@@ -595,9 +595,9 @@ fn slice_positional(st: bsh.state.ShellState, off: i64, len_opt: Option<i64>) ->
     out
 }
 
-fn expand_param(name: str, subscript: Option<str>, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_param(name: str, subscript: Option<str>, op: bbshell.ast.ParamOp, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     if op is .BadSubst(raw) {
-        bsh.sys.write_stderr("bsh: $${$raw}: bad substitution\n")
+        bbshell.sys.write_stderr("bbshell: $${$raw}: bad substitution\n")
         st.arith_failed = true
         st.last_status = 1
         if !st.interactive && (get_set_opt_val(st, "posix") ?? false) {
@@ -700,14 +700,14 @@ fn expand_param(name: str, subscript: Option<str>, op: bsh.ast.ParamOp, mut st: 
     expand_scalar_op(name, move val_opt, op, mut st)
 }
 
-fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bbshell.ast.ParamOp, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     match op {
         .Plain => {
             match val_opt {
                 .Some(v) => v,
                 .None => {
                     if st.nounset && !is_special_nounset_exempt(name) {
-                        bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                        bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                         st.should_exit = true
                         st.exit_code = 1
                     }
@@ -724,7 +724,7 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
                 },
                 .None => {
                     if st.nounset && !is_special_nounset_exempt(name) {
-                        bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                        bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                         st.should_exit = true
                         st.exit_code = 1
                     }
@@ -784,7 +784,7 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
                 _ => {
                     let m = expand_word_single(msg_w, mut st)
                     let text = if m.len() > 0 { m } else { "parameter null or not set" }
-                    bsh.sys.write_stderr("bsh: $name: $text\n")
+                    bbshell.sys.write_stderr("bbshell: $name: $text\n")
                     st.last_status = 1
                     if !st.interactive {
                         st.should_exit = true
@@ -800,7 +800,7 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
                 .None => {
                     let m = expand_word_single(msg_w, mut st)
                     let text = if m.len() > 0 { m } else { "parameter not set" }
-                    bsh.sys.write_stderr("bsh: $name: $text\n")
+                    bbshell.sys.write_stderr("bbshell: $name: $text\n")
                     st.last_status = 1
                     if !st.interactive {
                         st.should_exit = true
@@ -812,51 +812,51 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
         },
         .TrimPrefixShort(pat_w) => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
             }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_prefix_short(v, pat, st.opt_extglob)
+            bbshell.pattern.strip_prefix_short(v, pat, st.opt_extglob)
         },
         .TrimPrefixLong(pat_w) => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
             }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_prefix_long(v, pat, st.opt_extglob)
+            bbshell.pattern.strip_prefix_long(v, pat, st.opt_extglob)
         },
         .TrimSuffixShort(pat_w) => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
             }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_suffix_short(v, pat, st.opt_extglob)
+            bbshell.pattern.strip_suffix_short(v, pat, st.opt_extglob)
         },
         .TrimSuffixLong(pat_w) => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
             }
             let v = val_opt ?? ""
             let pat = expand_word_pattern(pat_w, mut st)
-            bsh.pattern.strip_suffix_long(v, pat, st.opt_extglob)
+            bbshell.pattern.strip_suffix_long(v, pat, st.opt_extglob)
         },
         .Slice { offset, length } => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
@@ -871,7 +871,7 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
         },
         .Replace { pat, rep, all } => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
@@ -879,11 +879,11 @@ fn expand_scalar_op(name: str, move val_opt: Option<str>, op: bsh.ast.ParamOp, m
             let v = val_opt ?? ""
             let p = expand_word_pattern(pat, mut st)
             let r = expand_word_single(rep, mut st)
-            bsh.pattern.replace_pattern(v, p, r, bsh.pattern.ReplaceOpts { all, extglob: st.opt_extglob })
+            bbshell.pattern.replace_pattern(v, p, r, bbshell.pattern.ReplaceOpts { all, extglob: st.opt_extglob })
         },
         .CaseMod { upper, all, pat } => {
             if val_opt.is_none() && st.nounset && !is_special_nounset_exempt(name) {
-                bsh.sys.write_stderr("bsh: $name: unbound variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: unbound variable\n")
                 st.should_exit = true
                 st.exit_code = 127
                 return ""
@@ -974,7 +974,7 @@ fn escape_glob_chars(s: str) -> str {
 }
 
 /// Expands a Word into a pattern string where quoted parts have glob metacharacters escaped.
-fn expand_word_pattern(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_word_pattern(w: bbshell.ast.Word, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let out = ""
     let idx: u64 = 0
     for p in w.parts {
@@ -1008,45 +1008,45 @@ fn expand_word_pattern(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str nee
     out
 }
 
-fn spawn_proc_subst(is_out: bool, body: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn spawn_proc_subst(is_out: bool, body: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let fds: [i32; 2] = [0, 0]
-    if bsh.sys.Native.pipe(mut fds) != 0 {
+    if bbshell.sys.Native.pipe(mut fds) != 0 {
         return ""
     }
-    let pid = bsh.sys.Native.fork()
+    let pid = bbshell.sys.Native.fork()
     if pid < 0 {
-        let _ = bsh.sys.Native.close(fds[0])
-        let _ = bsh.sys.Native.close(fds[1])
+        let _ = bbshell.sys.Native.close(fds[0])
+        let _ = bbshell.sys.Native.close(fds[1])
         return ""
     }
     if pid == 0 {
-        bsh.sys.Native.reset_child_signals()
+        bbshell.sys.Native.reset_child_signals()
         st.interactive = false
         st.shell_pgid = 0
         st.subshell_level = st.subshell_level + 1
         st.traps.clear()
         if !is_out {
             // <(cmd): child writes stdout to fds[1]
-            let _ = bsh.sys.Native.close(fds[0])
-            let _ = bsh.sys.Native.dup2(fds[1], 1)
-            let _ = bsh.sys.Native.close(fds[1])
+            let _ = bbshell.sys.Native.close(fds[0])
+            let _ = bbshell.sys.Native.dup2(fds[1], 1)
+            let _ = bbshell.sys.Native.close(fds[1])
         } else {
             // >(cmd): child reads stdin from fds[0]
-            let _ = bsh.sys.Native.close(fds[1])
-            let _ = bsh.sys.Native.dup2(fds[0], 0)
-            let _ = bsh.sys.Native.close(fds[0])
+            let _ = bbshell.sys.Native.close(fds[1])
+            let _ = bbshell.sys.Native.dup2(fds[0], 0)
+            let _ = bbshell.sys.Native.close(fds[0])
         }
         let c = eval_str(mut st, body)
         let fc = if st.should_exit { st.exit_code } else { c }
         run_exit_trap(mut st)
-        bsh.sys.Native.exit_now(fc)
+        bbshell.sys.Native.exit_now(fc)
         return ""
     }
     let parent_fd = if !is_out {
-        let _ = bsh.sys.Native.close(fds[1])
+        let _ = bbshell.sys.Native.close(fds[1])
         fds[0]
     } else {
-        let _ = bsh.sys.Native.close(fds[0])
+        let _ = bbshell.sys.Native.close(fds[0])
         fds[1]
     }
     st.proc_subst_fds.push(parent_fd)
@@ -1056,22 +1056,22 @@ fn spawn_proc_subst(is_out: bool, body: str, mut st: bsh.state.ShellState) -> st
     path
 }
 
-fn cleanup_proc_subst(mut st: bsh.state.ShellState, fd_mark: u64, pid_mark: u64) needs { bsh.sys.Native } {
+fn cleanup_proc_subst(mut st: bbshell.state.ShellState, fd_mark: u64, pid_mark: u64) needs { bbshell.sys.Native } {
     while st.proc_subst_fds.len() > fd_mark {
         let fd = st.proc_subst_fds.pop() ?? -1
         if fd >= 0 {
-            let _ = bsh.sys.Native.close(fd)
+            let _ = bbshell.sys.Native.close(fd)
         }
     }
     while st.proc_subst_pids.len() > pid_mark {
         let pid = st.proc_subst_pids.pop() ?? -1
         if pid > 0 {
-            let _ = bsh.sys.Native.waitpid(pid)
+            let _ = bbshell.sys.Native.waitpid(pid)
         }
     }
 }
 
-fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_part(part: bbshell.ast.WordPart, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     match part {
         .Literal(s) => s.clone(),
         .SingleQuoted(s) => s.clone(),
@@ -1089,7 +1089,7 @@ fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str need
         .ArithSubst(expr) => {
             let n = try { eval_arith_expanded(expr, mut st)? } catch {
                 e => {
-                    bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                    bbshell.sys.write_stderr("bbshell: arithmetic error: $e\n")
                     st.arith_failed = true
                     st.last_status = 1
                     0i64
@@ -1103,7 +1103,7 @@ fn expand_part(part: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> str need
     }
 }
 
-fn expand_tilde(s: str, st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_tilde(s: str, st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     if s == "~" {
         return st.get_var("HOME") ?? "~"
     }
@@ -1114,10 +1114,10 @@ fn expand_tilde(s: str, st: bsh.state.ShellState) -> str needs { bsh.sys.Native 
         return out
     }
     if s == "~+" {
-        return st.get_var("PWD") ?? bsh.sys.getcwd_str()
+        return st.get_var("PWD") ?? bbshell.sys.getcwd_str()
     }
     if s.starts_with("~+/") {
-        let pwd = st.get_var("PWD") ?? bsh.sys.getcwd_str()
+        let pwd = st.get_var("PWD") ?? bbshell.sys.getcwd_str()
         let out = pwd.clone()
         out.push(s[2..s.len()])
         return out
@@ -1158,7 +1158,7 @@ fn is_valid_ident_slice(s: str) -> bool {
     true
 }
 
-fn expand_tilde_in_assign_lit(lit: str, st: bsh.state.ShellState) -> Option<str> needs { bsh.sys.Native } {
+fn expand_tilde_in_assign_lit(lit: str, st: bbshell.state.ShellState) -> Option<str> needs { bbshell.sys.Native } {
     let eq = lit.find("=") ?? lit.len()
     if eq == 0 || eq >= lit.len() { return .None }
     let name_end = if eq >= 2 && lit.byte(eq - 1) == '+' { eq - 1 } else { eq }
@@ -1181,7 +1181,7 @@ fn expand_tilde_in_assign_lit(lit: str, st: bsh.state.ShellState) -> Option<str>
     if changed { .Some(move out) } else { .None }
 }
 
-pub fn expand_word_single(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+pub fn expand_word_single(w: bbshell.ast.Word, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let out = ""
     let idx: u64 = 0
     for p in w.parts {
@@ -1305,7 +1305,7 @@ fn has_glob_meta(s: str) -> bool {
     false
 }
 
-fn try_expand_array_part(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+fn try_expand_array_part(pp: bbshell.ast.WordPart, mut st: bbshell.state.ShellState) -> Option<Vec<str>> needs { bbshell.sys.Native } {
     match pp {
         .Param { name, subscript, op } => {
             if name == "@" && subscript.is_none() {
@@ -1371,7 +1371,7 @@ fn try_expand_array_part(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> 
 }
 
 /// Handles `"$@"`, `"${arr[@]}"`, `"pre_${arr[@]}_suf"`, `"${!arr[@]}"`, `"${arr[@]:off[:len]}"` which produce separate words.
-fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+fn try_expand_array_word(w: bbshell.ast.Word, mut st: bbshell.state.ShellState) -> Option<Vec<str>> needs { bbshell.sys.Native } {
     if w.parts.len() == 1 {
         if w.parts[0] is .Param { .. } {
             return try_expand_array_part(w.parts[0], mut st)
@@ -1434,7 +1434,7 @@ fn try_expand_array_word(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> Optio
     .None
 }
 
-fn word_param_branch_is_quoted(w: bsh.ast.Word, st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn word_param_branch_is_quoted(w: bbshell.ast.Word, st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     if w.parts.len() != 1 { return false }
     match w.parts[0] {
         .Param { name, subscript, op } if subscript.is_none() => {
@@ -1524,7 +1524,7 @@ fn unescape_glob_literal(seg: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, mut out: Vec<str>) needs { bsh.sys.Native } {
+fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, mut out: Vec<str>) needs { bbshell.sys.Native } {
     if idx >= ctx.segs.len() {
         if prefix.len() > 0 {
             emit_glob_match(prefix, ctx.dir_only, mut seen, mut out)
@@ -1538,7 +1538,7 @@ fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, 
         } else if prefix.len() > 0 {
             emit_glob_match(prefix, ctx.dir_only, mut seen, mut out)
         }
-        for ent in bsh.sys.list_dir_entries(dir) {
+        for ent in bbshell.sys.list_dir_entries(dir) {
             let is_dir = ent.ends_with("/")
             let name = if is_dir { ent[0..ent.len() - 1].clone() } else { ent.clone() }
             if !ctx.dotglob && name.starts_with(".") { continue }
@@ -1559,26 +1559,26 @@ fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, 
         let child_prefix = join_glob_path(prefix, lit)
         if idx + 1 == ctx.segs.len() {
             let exists = if ctx.dir_only {
-                bsh.sys.Native.stat_test(child_dir, 2) != 0
+                bbshell.sys.Native.stat_test(child_dir, 2) != 0
             } else {
-                bsh.sys.Native.stat_test(child_dir, 0) != 0 || bsh.sys.Native.stat_test(child_dir, 7) != 0
+                bbshell.sys.Native.stat_test(child_dir, 0) != 0 || bbshell.sys.Native.stat_test(child_dir, 7) != 0
             }
             if exists {
                 emit_glob_match(child_prefix, ctx.dir_only, mut seen, mut out)
             }
-        } else if bsh.sys.Native.stat_test(child_dir, 2) != 0 {
+        } else if bbshell.sys.Native.stat_test(child_dir, 2) != 0 {
             glob_walk(ctx, child_dir, child_prefix, idx + 1, mut seen, mut out)
         }
         return
     }
 
-    let mopts = bsh.pattern.MatchOpts { nocase: ctx.nocase, extglob: ctx.extglob }
+    let mopts = bbshell.pattern.MatchOpts { nocase: ctx.nocase, extglob: ctx.extglob }
     let allow_dot = ctx.dotglob || seg.starts_with(".") || seg.starts_with("\\.")
-    for ent in bsh.sys.list_dir_entries(dir) {
+    for ent in bbshell.sys.list_dir_entries(dir) {
         let is_dir = ent.ends_with("/")
         let name = if is_dir { ent[0..ent.len() - 1].clone() } else { ent.clone() }
         if !allow_dot && name.starts_with(".") { continue }
-        if bsh.pattern.match_pattern_with(seg, name, mopts) {
+        if bbshell.pattern.match_pattern_with(seg, name, mopts) {
             let child_prefix = join_glob_path(prefix, name)
             let child_dir = join_glob_path(dir, name)
             if idx + 1 == ctx.segs.len() {
@@ -1593,7 +1593,7 @@ fn glob_walk(ctx: GlobCtx, dir: str, prefix: str, idx: u64, mut seen: Set<str>, 
 }
 
 /// Pure-Blood glob expansion supporting POSIX globs plus `globstar`, `dotglob`, `nocaseglob`, and `extglob`.
-fn expand_glob_with_opts(pat: str, st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+fn expand_glob_with_opts(pat: str, st: bbshell.state.ShellState) -> Vec<str> needs { bbshell.sys.Native } {
     let globstar = st.shopt_extra.get_cloned("globstar") ?? false
     let abs = pat.starts_with("/")
     let dir_only = pat.ends_with("/") && pat.len() > 1
@@ -1623,7 +1623,7 @@ fn expand_glob_with_opts(pat: str, st: bsh.state.ShellState) -> Vec<str> needs {
     out
 }
 
-fn word_has_unquoted_glob(w: bsh.ast.Word) -> bool {
+fn word_has_unquoted_glob(w: bbshell.ast.Word) -> bool {
     for p in w.parts {
         if p is .Literal(s) {
             if has_glob_meta(s) { return true }
@@ -1738,7 +1738,7 @@ fn FieldBuilder.feed_unquoted_ifs(mut fb: FieldBuilder, s: str, ifs: str) {
     }
 }
 
-fn try_unquoted_array_elems(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> Option<Vec<str>> needs { bsh.sys.Native } {
+fn try_unquoted_array_elems(pp: bbshell.ast.WordPart, mut st: bbshell.state.ShellState) -> Option<Vec<str>> needs { bbshell.sys.Native } {
     if try_expand_array_part(pp, mut st) is .Some(v) {
         return .Some(move v)
     }
@@ -1755,7 +1755,7 @@ fn try_unquoted_array_elems(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) 
     .None
 }
 
-fn try_unquoted_param_branch_word(pp: bsh.ast.WordPart, mut st: bsh.state.ShellState) -> Option<bsh.ast.Word> needs { bsh.sys.Native } {
+fn try_unquoted_param_branch_word(pp: bbshell.ast.WordPart, mut st: bbshell.state.ShellState) -> Option<bbshell.ast.Word> needs { bbshell.sys.Native } {
     if pp is .Param { name, subscript, op } {
         if subscript.is_none() {
             let val_opt = st.get_param(name)
@@ -1782,12 +1782,12 @@ fn try_unquoted_param_branch_word(pp: bsh.ast.WordPart, mut st: bsh.state.ShellS
 }
 
 fn feed_word_parts(
-    parts: Vec<bsh.ast.WordPart>,
+    parts: Vec<bbshell.ast.WordPart>,
     ifs: str,
     split_literals: bool,
     mut fb: FieldBuilder,
-    mut st: bsh.state.ShellState,
-) needs { bsh.sys.Native } {
+    mut st: bbshell.state.ShellState,
+) needs { bbshell.sys.Native } {
     let idx: u64 = 0
     for p in parts {
         match p {
@@ -1852,13 +1852,13 @@ fn feed_word_parts(
     }
 }
 
-pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+pub fn expand_words(words: Vec<bbshell.ast.Word>, mut st: bbshell.state.ShellState) -> Vec<str> needs { bbshell.sys.Native } {
     let out = Vec.new<str>()
     let ifs = st.ifs()
     // Stage 1: Bash brace expansion (runs before parameter/command/IFS/glob expansion)
-    let braced = Vec.new<bsh.ast.Word>()
+    let braced = Vec.new<bbshell.ast.Word>()
     for orig_w in words {
-        let bws = bsh.brace.expand_word(orig_w)
+        let bws = bbshell.brace.expand_word(orig_w)
         for bw in move bws {
             braced.push(move bw)
         }
@@ -1886,7 +1886,7 @@ pub fn expand_words(words: Vec<bsh.ast.Word>, mut st: bsh.state.ShellState) -> V
                         out.push(move m)
                     }
                 } else if st.opt_failglob {
-                    bsh.sys.write_stderr("bsh: no match: ${field.text}\n")
+                    bbshell.sys.write_stderr("bbshell: no match: ${field.text}\n")
                     st.glob_failed = true
                     st.last_status = 1
                 } else if !st.opt_nullglob {
@@ -1959,7 +1959,7 @@ fn push_echo_escaped(mut out: std.bytes.Bytes, s: str) -> bool {
     false
 }
 
-fn builtin_echo(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
+fn builtin_echo(args: Vec<str>) -> i32 needs { bbshell.sys.Native } {
     let newline = true
     let interp = false
     let start: u64 = 1
@@ -2006,7 +2006,7 @@ fn builtin_echo(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
         i = i + 1
     }
     if newline && !stopped { out.push_byte('\n') }
-    let _ = bsh.sys.Native.write_fd(1, out.view_of())
+    let _ = bbshell.sys.Native.write_fd(1, out.view_of())
     0
 }
 
@@ -2043,7 +2043,7 @@ priv fn resolve_logical_path(base: str, target: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_cd(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let physical = false
     let i: u64 = 1
     while i < args.len() {
@@ -2069,7 +2069,7 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
             k = k + 1
         }
         if !valid {
-            bsh.sys.write_stderr("bsh: cd: $a: invalid option\n")
+            bbshell.sys.write_stderr("bbshell: cd: $a: invalid option\n")
             return 2
         }
         i = i + 1
@@ -2079,19 +2079,19 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
     } else if args[i] == "-" {
         let old = st.get_var("OLDPWD") ?? ""
         if old.len() == 0 {
-            bsh.sys.write_stderr("bsh: cd: OLDPWD not set\n")
+            bbshell.sys.write_stderr("bbshell: cd: OLDPWD not set\n")
             return 1
         }
-        bsh.sys.write_stdout("$old\n")
+        bbshell.sys.write_stdout("$old\n")
         old
     } else {
         args[i].clone()
     }
     if target.len() == 0 {
-        bsh.sys.write_stderr("bsh: cd: HOME not set\n")
+        bbshell.sys.write_stderr("bbshell: cd: HOME not set\n")
         return 1
     }
-    let prev = st.get_var("PWD") ?? bsh.sys.getcwd_str()
+    let prev = st.get_var("PWD") ?? bbshell.sys.getcwd_str()
     let resolved_target = target.clone()
     let print_new_dir = false
     if !target.starts_with("/") && !target.starts_with("./") && !target.starts_with("../")
@@ -2107,7 +2107,7 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
                         p.push(target)
                         p
                     }
-                    if bsh.sys.Native.stat_test(cand, 2) != 0 {
+                    if bbshell.sys.Native.stat_test(cand, 2) != 0 {
                         resolved_target = move cand
                         if entry.len() > 0 { print_new_dir = true }
                         break
@@ -2116,24 +2116,24 @@ fn builtin_cd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
             }
         }
     }
-    if bsh.sys.Native.chdir(resolved_target) != 0 {
-        bsh.sys.write_stderr("bsh: cd: $target: No such file or directory\n")
+    if bbshell.sys.Native.chdir(resolved_target) != 0 {
+        bbshell.sys.write_stderr("bbshell: cd: $target: No such file or directory\n")
         return 1
     }
     if prev.len() > 0 {
         st.set_var("OLDPWD", prev)
     }
-    let now = if physical { bsh.sys.getcwd_str() } else { resolve_logical_path(prev, resolved_target) }
+    let now = if physical { bbshell.sys.getcwd_str() } else { resolve_logical_path(prev, resolved_target) }
     if now.len() > 0 {
         st.set_var("PWD", now)
         if print_new_dir {
-            bsh.sys.write_stdout("$now\n")
+            bbshell.sys.write_stdout("$now\n")
         }
     }
     0
 }
 
-fn builtin_export(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_export(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let unexport = false
     let print_mode = false
     let i: u64 = 1
@@ -2156,7 +2156,7 @@ fn builtin_export(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
         for n in names {
             if st.get_var(n) is .Some(v) {
                 let q = format_declare_quote(v)
-                bsh.sys.write_stdout("declare -x $n=$q\n")
+                bbshell.sys.write_stdout("declare -x $n=$q\n")
             }
         }
         return 0
@@ -2201,7 +2201,7 @@ fn builtin_export(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
     0
 }
 
-fn builtin_unset(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_unset(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let rc: i32 = 0
     let unset_nameref = false
     let mode_func = false
@@ -2280,7 +2280,7 @@ fn parse_kv_item(raw: str) -> Option<(str, str, bool)> {
     .None
 }
 
-fn word_is_keyed_array_item(w: bsh.ast.Word) -> bool {
+fn word_is_keyed_array_item(w: bbshell.ast.Word) -> bool {
     if w.parts.len() == 0 {
         return false
     }
@@ -2301,7 +2301,7 @@ fn word_is_keyed_array_item(w: bsh.ast.Word) -> bool {
     false
 }
 
-fn eval_int_assign_val(cur_opt: Option<str>, rhs: str, append: bool, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn eval_int_assign_val(cur_opt: Option<str>, rhs: str, append: bool, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let rhs_n = eval_arith_expanded(rhs, mut st) ?? 0i64
     let final_n = if append {
         let cur_n = eval_arith_expanded(cur_opt ?? "0", mut st) ?? 0i64
@@ -2314,9 +2314,9 @@ fn eval_int_assign_val(cur_opt: Option<str>, rhs: str, append: bool, mut st: bsh
     s
 }
 
-fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn exec_assign(a: bbshell.ast.Assign, mut st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     if a.bad_syntax {
-        bsh.sys.write_stderr("bsh: syntax error near unexpected token\n")
+        bbshell.sys.write_stderr("bbshell: syntax error near unexpected token\n")
         return false
     }
     let is_int = st.is_integer_var(a.name)
@@ -2360,7 +2360,7 @@ fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { 
                     let s = expand_word_single(iw, mut st)
                     if st.should_exit { return false }
                     if parse_kv_item(s) is .Some(kv) {
-                        let idx = bsh.arith.eval(kv.0, mut st) ?? 0i64
+                        let idx = bbshell.arith.eval(kv.0, mut st) ?? 0i64
                         if is_int {
                             let cur: Option<str> = if kv.2 { st.get_indexed_elem(a.name, idx) } else { .None }
                             let nv = eval_int_assign_val(cur, kv.1, kv.2, mut st)
@@ -2371,7 +2371,7 @@ fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { 
                         next_idx = idx + 1
                     }
                 } else {
-                    let one = Vec.new<bsh.ast.Word>()
+                    let one = Vec.new<bbshell.ast.Word>()
                     one.push(iw.clone())
                     let ws = expand_words(one, mut st)
                     if st.should_exit { return false }
@@ -2412,7 +2412,7 @@ fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { 
             }
             return st.set_assoc_elem(a.name, sub, v, a.append)
         }
-        let idx = bsh.arith.eval(sub, mut st) ?? 0i64
+        let idx = bbshell.arith.eval(sub, mut st) ?? 0i64
         if is_int {
             let cur: Option<str> = if a.append { st.get_indexed_elem(a.name, idx) } else { .None }
             let nv = eval_int_assign_val(cur, v, a.append, mut st)
@@ -2452,7 +2452,7 @@ fn exec_assign(a: bsh.ast.Assign, mut st: bsh.state.ShellState) -> bool needs { 
     st.set_var_checked(a.name, v)
 }
 
-fn format_word_part_pretty(p: bsh.ast.WordPart) -> str {
+fn format_word_part_pretty(p: bbshell.ast.WordPart) -> str {
     match p {
         .Literal(s) => s.clone(),
         .SingleQuoted(s) => "'$s'",
@@ -2500,7 +2500,7 @@ fn format_word_part_pretty(p: bsh.ast.WordPart) -> str {
     }
 }
 
-fn format_word_pretty(w: bsh.ast.Word) -> str {
+fn format_word_pretty(w: bbshell.ast.Word) -> str {
     let out = ""
     for p in w.parts {
         out.push(format_word_part_pretty(p))
@@ -2508,7 +2508,7 @@ fn format_word_pretty(w: bsh.ast.Word) -> str {
     out
 }
 
-fn format_redir_pretty(r: bsh.ast.Redir) -> str {
+fn format_redir_pretty(r: bbshell.ast.Redir) -> str {
     let out = ""
     if r.fd_var is .Some(vname) {
         out.push("{$vname}")
@@ -2540,7 +2540,7 @@ fn push_indent_spaces(mut out: str, n: u64) {
     }
 }
 
-fn format_cmd_inline(cmd: bsh.ast.Cmd, indent: u64) -> str {
+fn format_cmd_inline(cmd: bbshell.ast.Cmd, indent: u64) -> str {
     match cmd {
         .Empty => ":",
         .Simple { assigns, words, decl_assigns, redirs, .. } => {
@@ -2636,7 +2636,7 @@ fn format_cmd_inline(cmd: bsh.ast.Cmd, indent: u64) -> str {
     }
 }
 
-fn format_func_def(name: str, body: bsh.ast.Cmd) -> str {
+fn format_func_def(name: str, body: bbshell.ast.Cmd) -> str {
     let out = "$name () \n"
     match body {
         .Group { .. } => {
@@ -2686,15 +2686,15 @@ fn format_declare_quote(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-fn print_declare_var(name: str, st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn print_declare_var(name: str, st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     let cell_opt = st.vars.get_cloned(name)
     let .Some(cell) = cell_opt else {
-        if bsh.sys.getenv_opt(name) is .Some(ev) {
+        if bbshell.sys.getenv_opt(name) is .Some(ev) {
             let q = format_declare_quote(ev)
-            bsh.sys.write_stdout("declare -x $name=$q\n")
+            bbshell.sys.write_stdout("declare -x $name=$q\n")
             return true
         }
-        bsh.sys.write_stderr("bsh: declare: $name: not found\n")
+        bbshell.sys.write_stderr("bbshell: declare: $name: not found\n")
         return false
     }
     let flags = ""
@@ -2713,11 +2713,11 @@ fn print_declare_var(name: str, st: bsh.state.ShellState) -> bool needs { bsh.sy
     match cell.val {
         .Scalar(s) => {
             let q = format_declare_quote(s)
-            bsh.sys.write_stdout("declare $flag_str $name=$q\n")
+            bbshell.sys.write_stdout("declare $flag_str $name=$q\n")
         },
         .Nameref(t) => {
             let q = format_declare_quote(t)
-            bsh.sys.write_stdout("declare $flag_str $name=$q\n")
+            bbshell.sys.write_stdout("declare $flag_str $name=$q\n")
         },
         .Indexed(arr) => {
             let keys = Vec.new<i64>()
@@ -2736,7 +2736,7 @@ fn print_declare_var(name: str, st: bsh.state.ShellState) -> bool needs { bsh.sy
                 }
             }
             body.push(")")
-            bsh.sys.write_stdout("declare $flag_str $name=$body\n")
+            bbshell.sys.write_stdout("declare $flag_str $name=$body\n")
         },
         .Assoc(m) => {
             let keys = Vec.new<str>()
@@ -2755,17 +2755,17 @@ fn print_declare_var(name: str, st: bsh.state.ShellState) -> bool needs { bsh.sy
             }
             if !first { body.push(" ") }
             body.push(")")
-            bsh.sys.write_stdout("declare $flag_str $name=$body\n")
+            bbshell.sys.write_stdout("declare $flag_str $name=$body\n")
         },
     }
     true
 }
 
-fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bbshell.ast.Assign>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let cmd = args[0]
     let is_local = cmd == "local"
     if is_local && st.scope_stack.len() == 0 {
-        bsh.sys.write_stderr("bsh: local: can only be used in a function\n")
+        bbshell.sys.write_stderr("bbshell: local: can only be used in a function\n")
         return 1
     }
     let flag_indexed = false
@@ -2825,9 +2825,9 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             names.sort()
             for n in names {
                 if flag_func_names {
-                    bsh.sys.write_stdout("declare -f $n\n")
+                    bbshell.sys.write_stdout("declare -f $n\n")
                 } else if st.funcs.get_view(n) is .Some(fb) {
-                    bsh.sys.write_stdout(format_func_def(n, fb))
+                    bbshell.sys.write_stdout(format_func_def(n, fb))
                 }
             }
             return 0
@@ -2836,9 +2836,9 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             let fn_name = args[i]
             if st.funcs.get_view(fn_name) is .Some(fb) {
                 if flag_func_names {
-                    bsh.sys.write_stdout("$fn_name\n")
+                    bbshell.sys.write_stdout("$fn_name\n")
                 } else {
-                    bsh.sys.write_stdout(format_func_def(fn_name, fb))
+                    bbshell.sys.write_stdout(format_func_def(fn_name, fb))
                 }
             } else {
                 rc = 1
@@ -2905,10 +2905,10 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
                 let _ = st.declare_assoc(name)
             }
             if clear_int || clear_lower || clear_upper {
-                st.clear_var_attrs(name, bsh.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
+                st.clear_var_attrs(name, bbshell.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
             }
             if flag_int || flag_lower || flag_upper {
-                st.set_var_attrs(name, bsh.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
+                st.set_var_attrs(name, bbshell.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
             }
             let ok = if flag_int || st.is_integer_var(name) {
                 let rhs_n = eval_arith_expanded(val, mut st) ?? 0i64
@@ -2950,10 +2950,10 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
                 if !st.declare_assoc(name) { rc = 1 }
             }
             if clear_int || clear_lower || clear_upper {
-                st.clear_var_attrs(name, bsh.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
+                st.clear_var_attrs(name, bbshell.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
             }
             if flag_int || flag_lower || flag_upper {
-                st.set_var_attrs(name, bsh.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
+                st.set_var_attrs(name, bbshell.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
             }
             if clear_export { st.unexport_var(name) }
             if flag_export { st.export_var(name, .None) }
@@ -2971,10 +2971,10 @@ fn builtin_declare(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bs
             if !st.declare_indexed(da.name) { rc = 1; continue }
         }
         if clear_int || clear_lower || clear_upper {
-            st.clear_var_attrs(da.name, bsh.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
+            st.clear_var_attrs(da.name, bbshell.state.VarAttrFlags { integer: clear_int, lower: clear_lower, upper: clear_upper })
         }
         if flag_int || flag_lower || flag_upper {
-            st.set_var_attrs(da.name, bsh.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
+            st.set_var_attrs(da.name, bbshell.state.VarAttrFlags { integer: flag_int, lower: flag_lower, upper: flag_upper })
         }
         if !exec_assign(da, mut st) { rc = 1 }
         if clear_export { st.unexport_var(da.name) }
@@ -2992,7 +2992,7 @@ fn pad_opt_name(name: str, width: u64) -> str {
     out
 }
 
-fn collect_set_opt_names(st: bsh.state.ShellState) -> Vec<str> {
+fn collect_set_opt_names(st: bbshell.state.ShellState) -> Vec<str> {
     let names = Vec.new<str>()
     names.push("allexport")
     names.push("errexit")
@@ -3009,22 +3009,22 @@ fn collect_set_opt_names(st: bsh.state.ShellState) -> Vec<str> {
     names
 }
 
-fn print_set_options(st: bsh.state.ShellState, reusable: bool) needs { bsh.sys.Native } {
+fn print_set_options(st: bbshell.state.ShellState, reusable: bool) needs { bbshell.sys.Native } {
     let names = collect_set_opt_names(st)
     for n in names {
         let on = get_set_opt_val(st, n) ?? false
         if reusable {
             let fl = if on { "-o" } else { "+o" }
-            bsh.sys.write_stdout("set $fl $n\n")
+            bbshell.sys.write_stdout("set $fl $n\n")
         } else {
             let st_s = if on { "on" } else { "off" }
             let padded = pad_opt_name(n, 15)
-            bsh.sys.write_stdout("$padded\t$st_s\n")
+            bbshell.sys.write_stdout("$padded\t$st_s\n")
         }
     }
 }
 
-fn builtin_set(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_set(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
@@ -3105,9 +3105,9 @@ fn is_shell_keyword(name: str) -> bool {
         || name == "[[" || name == "]]" || name == "!"
 }
 
-fn find_in_path(cmd: str, st: bsh.state.ShellState) -> Option<str> needs { bsh.sys.Native } {
+fn find_in_path(cmd: str, st: bbshell.state.ShellState) -> Option<str> needs { bbshell.sys.Native } {
     if cmd.contains("/") {
-        if bsh.sys.Native.stat_test(cmd, 5) != 0 && bsh.sys.Native.stat_test(cmd, 2) == 0 {
+        if bbshell.sys.Native.stat_test(cmd, 5) != 0 && bbshell.sys.Native.stat_test(cmd, 2) == 0 {
             return .Some(cmd.clone())
         }
         return .None
@@ -3118,14 +3118,14 @@ fn find_in_path(cmd: str, st: bsh.state.ShellState) -> Option<str> needs { bsh.s
         let full = base.clone()
         if !full.ends_with("/") { full.push("/") }
         full.push(cmd)
-        if bsh.sys.Native.stat_test(full, 5) != 0 && bsh.sys.Native.stat_test(full, 2) == 0 {
+        if bbshell.sys.Native.stat_test(full, 5) != 0 && bbshell.sys.Native.stat_test(full, 2) == 0 {
             return .Some(move full)
         }
     }
     .None
 }
 
-fn get_shopt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
+fn get_shopt_val(st: bbshell.state.ShellState, name: str) -> Option<bool> {
     if name == "nullglob" { return .Some(st.opt_nullglob) }
     if name == "dotglob" { return .Some(st.opt_dotglob) }
     if name == "nocaseglob" { return .Some(st.opt_nocaseglob) }
@@ -3137,7 +3137,7 @@ fn get_shopt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
     st.shopt_extra.get_cloned(name)
 }
 
-fn set_shopt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool {
+fn set_shopt_val(mut st: bbshell.state.ShellState, name: str, val: bool) -> bool {
     if name == "nullglob" { st.opt_nullglob = val; return true }
     if name == "dotglob" { st.opt_dotglob = val; return true }
     if name == "nocaseglob" { st.opt_nocaseglob = val; return true }
@@ -3153,7 +3153,7 @@ fn set_shopt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool {
     false
 }
 
-fn get_set_opt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
+fn get_set_opt_val(st: bbshell.state.ShellState, name: str) -> Option<bool> {
     if name == "pipefail" { return .Some(st.pipefail) }
     if name == "errexit" { return .Some(st.errexit) }
     if name == "nounset" { return .Some(st.nounset) }
@@ -3167,7 +3167,7 @@ fn get_set_opt_val(st: bsh.state.ShellState, name: str) -> Option<bool> {
     st.seto_extra.get_cloned(name)
 }
 
-fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool needs { bsh.sys.Native } {
+fn set_set_opt_val(mut st: bbshell.state.ShellState, name: str, val: bool) -> bool needs { bbshell.sys.Native } {
     if name == "pipefail" { st.pipefail = val; return true }
     if name == "errexit" { st.errexit = val; return true }
     if name == "nounset" { st.nounset = val; return true }
@@ -3184,7 +3184,7 @@ fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool n
             let hf = resolve_histfile(st)
             if hf.len() > 0 {
                 let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
-                let new_off = bsh.readline.read_history_lines_from(hf, 0u64, hsz, mut st.history)
+                let new_off = bbshell.readline.read_history_lines_from(hf, 0u64, hsz, mut st.history)
                 st.history_file_offset = new_off
                 st.history_appended_count = st.history.len()
                 st.history_dirty = true
@@ -3218,7 +3218,7 @@ fn set_set_opt_val(mut st: bsh.state.ShellState, name: str, val: bool) -> bool n
     false
 }
 
-fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_shopt(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let mode_set = false
     let mode_unset = false
     let mode_quiet = false
@@ -3237,7 +3237,7 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
             else if c == 'p' { mode_print = true }
             else if c == 'o' { mode_seto = true }
             else {
-                bsh.sys.write_stderr("bsh: shopt: $fl: invalid option\n")
+                bbshell.sys.write_stderr("bbshell: shopt: $fl: invalid option\n")
                 return 2
             }
             k = k + 1
@@ -3245,7 +3245,7 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
         i = i + 1
     }
     if mode_set && mode_unset {
-        bsh.sys.write_stderr("bsh: shopt: cannot set and unset shell options simultaneously\n")
+        bbshell.sys.write_stderr("bbshell: shopt: cannot set and unset shell options simultaneously\n")
         return 1
     }
     if i >= args.len() {
@@ -3270,16 +3270,16 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
             if mode_print {
                 if mode_seto {
                     let fl = if on { "-o" } else { "+o" }
-                    bsh.sys.write_stdout("set $fl $n\n")
+                    bbshell.sys.write_stdout("set $fl $n\n")
                 } else {
                     let fl = if on { "-s" } else { "-u" }
-                    bsh.sys.write_stdout("shopt $fl $n\n")
+                    bbshell.sys.write_stdout("shopt $fl $n\n")
                 }
             } else {
                 let st_s = if on { "on" } else { "off" }
                 let width: u64 = if mode_seto { 15u64 } else { 20u64 }
                 let padded = pad_opt_name(n, width)
-                bsh.sys.write_stdout("$padded\t$st_s\n")
+                bbshell.sys.write_stdout("$padded\t$st_s\n")
             }
         }
         return 0
@@ -3290,13 +3290,13 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
         if mode_set {
             let ok = if mode_seto { set_set_opt_val(mut st, name, true) } else { set_shopt_val(mut st, name, true) }
             if !ok {
-                bsh.sys.write_stderr("bsh: shopt: $name: invalid shell option name\n")
+                bbshell.sys.write_stderr("bbshell: shopt: $name: invalid shell option name\n")
                 rc = 1
             }
         } else if mode_unset {
             let ok = if mode_seto { set_set_opt_val(mut st, name, false) } else { set_shopt_val(mut st, name, false) }
             if !ok {
-                bsh.sys.write_stderr("bsh: shopt: $name: invalid shell option name\n")
+                bbshell.sys.write_stderr("bbshell: shopt: $name: invalid shell option name\n")
                 rc = 1
             }
         } else {
@@ -3307,22 +3307,22 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
                         if mode_print {
                             if mode_seto {
                                 let fl = if on { "-o" } else { "+o" }
-                                bsh.sys.write_stdout("set $fl $name\n")
+                                bbshell.sys.write_stdout("set $fl $name\n")
                             } else {
                                 let fl = if on { "-s" } else { "-u" }
-                                bsh.sys.write_stdout("shopt $fl $name\n")
+                                bbshell.sys.write_stdout("shopt $fl $name\n")
                             }
                         } else {
                             let st_s = if on { "on" } else { "off" }
                             let width: u64 = if mode_seto { 15u64 } else { 20u64 }
                             let padded = pad_opt_name(name, width)
-                            bsh.sys.write_stdout("$padded\t$st_s\n")
+                            bbshell.sys.write_stdout("$padded\t$st_s\n")
                         }
                     }
                     if !on { rc = 1 }
                 },
                 .None => {
-                    bsh.sys.write_stderr("bsh: shopt: $name: invalid shell option name\n")
+                    bbshell.sys.write_stderr("bbshell: shopt: $name: invalid shell option name\n")
                     rc = 1
                 },
             }
@@ -3332,9 +3332,9 @@ fn builtin_shopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
     rc
 }
 
-fn builtin_source(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_source(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() < 2 {
-        bsh.sys.write_stderr("bsh: ${args[0]}: filename argument required\n")
+        bbshell.sys.write_stderr("bbshell: ${args[0]}: filename argument required\n")
         return 2
     }
     let target = args[1]
@@ -3346,12 +3346,12 @@ fn builtin_source(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
             .None => target.clone(),
         }
     }
-    let fd = bsh.sys.Native.open_redir(resolved, 0)
+    let fd = bbshell.sys.Native.open_redir(resolved, 0)
     if fd < 0 {
         return 1
     }
-    let content = bsh.sys.read_all_fd(fd)
-    let _ = bsh.sys.Native.close(fd)
+    let content = bbshell.sys.read_all_fd(fd)
+    let _ = bbshell.sys.Native.close(fd)
 
     let has_extra = args.len() > 2
     let saved_pos = if has_extra { std.mem.take(mut st.positional) } else { Vec.new<str>() }
@@ -3379,9 +3379,9 @@ fn builtin_source(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
     code
 }
 
-fn builtin_getopts(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_getopts(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() < 3 {
-        bsh.sys.write_stderr("bsh: getopts: usage: getopts optstring name [arg ...]\n")
+        bbshell.sys.write_stderr("bbshell: getopts: usage: getopts optstring name [arg ...]\n")
         return 2
     }
     let optspec = args[1]
@@ -3462,7 +3462,7 @@ fn builtin_getopts(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             st.set_var("OPTARG", ch_str)
         } else {
             st.unset_var("OPTARG")
-            bsh.sys.write_stderr("bsh: illegal option -- $ch_str\n")
+            bbshell.sys.write_stderr("bbshell: illegal option -- $ch_str\n")
         }
         return 0
     }
@@ -3500,7 +3500,7 @@ fn builtin_getopts(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         } else {
             st.set_var(var_name, "?")
             st.unset_var("OPTARG")
-            bsh.sys.write_stderr("bsh: option requires an argument -- $ch_str\n")
+            bbshell.sys.write_stderr("bbshell: option requires an argument -- $ch_str\n")
         }
         return 0
     }
@@ -3519,7 +3519,7 @@ fn builtin_getopts(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
     0
 }
 
-fn builtin_mapfile(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_mapfile(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let strip_nl = false
     let delim: u8 = '\n'
     let origin: Option<i64> = .None
@@ -3570,7 +3570,7 @@ fn builtin_mapfile(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         let line = std.bytes.Bytes.new()
         let got_any = false
         loop {
-            let n = bsh.sys.Native.read_fd(read_fd, mut ch.slice_mut(0, 1))
+            let n = bbshell.sys.Native.read_fd(read_fd, mut ch.slice_mut(0, 1))
             if n <= 0 { break }
             got_any = true
             let b = ch.view_of()[0]
@@ -3602,10 +3602,10 @@ fn builtin_mapfile(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
     0
 }
 
-fn find_all_in_path(cmd: str, st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+fn find_all_in_path(cmd: str, st: bbshell.state.ShellState) -> Vec<str> needs { bbshell.sys.Native } {
     let out = Vec.new<str>()
     if cmd.contains("/") {
-        if bsh.sys.Native.stat_test(cmd, 5) != 0 && bsh.sys.Native.stat_test(cmd, 2) == 0 {
+        if bbshell.sys.Native.stat_test(cmd, 5) != 0 && bbshell.sys.Native.stat_test(cmd, 2) == 0 {
             out.push(cmd.clone())
         }
         return out
@@ -3616,7 +3616,7 @@ fn find_all_in_path(cmd: str, st: bsh.state.ShellState) -> Vec<str> needs { bsh.
         let full = base.clone()
         if !full.ends_with("/") { full.push("/") }
         full.push(cmd)
-        if bsh.sys.Native.stat_test(full, 5) != 0 && bsh.sys.Native.stat_test(full, 2) == 0 {
+        if bbshell.sys.Native.stat_test(full, 5) != 0 && bbshell.sys.Native.stat_test(full, 2) == 0 {
             out.push(move full)
         }
     }
@@ -3630,8 +3630,8 @@ priv fn describe_one_type(
     force_path: bool,
     show_all: bool,
     no_func: bool,
-    st: bsh.state.ShellState,
-) -> bool needs { bsh.sys.Native } {
+    st: bbshell.state.ShellState,
+) -> bool needs { bbshell.sys.Native } {
     let found = false
     let check_aliases = st.interactive || st.opt_expand_aliases
     if !force_path {
@@ -3639,9 +3639,9 @@ priv fn describe_one_type(
             if st.aliases.get_view(name) is .Some(aval) {
                 found = true
                 if brief {
-                    bsh.sys.write_stdout("alias\n")
+                    bbshell.sys.write_stdout("alias\n")
                 } else if !path_only {
-                    bsh.sys.write_stdout("$name is aliased to `$aval'\n")
+                    bbshell.sys.write_stdout("$name is aliased to `$aval'\n")
                 }
                 if !show_all { return true }
             }
@@ -3649,9 +3649,9 @@ priv fn describe_one_type(
         if is_shell_keyword(name) {
             found = true
             if brief {
-                bsh.sys.write_stdout("keyword\n")
+                bbshell.sys.write_stdout("keyword\n")
             } else if !path_only {
-                bsh.sys.write_stdout("$name is a shell keyword\n")
+                bbshell.sys.write_stdout("$name is a shell keyword\n")
             }
             if !show_all { return true }
         }
@@ -3659,10 +3659,10 @@ priv fn describe_one_type(
             if st.funcs.get_view(name) is .Some(fbody) {
                 found = true
                 if brief {
-                    bsh.sys.write_stdout("function\n")
+                    bbshell.sys.write_stdout("function\n")
                 } else if !path_only {
-                    bsh.sys.write_stdout("$name is a function\n")
-                    bsh.sys.write_stdout(format_func_def(name, fbody))
+                    bbshell.sys.write_stdout("$name is a function\n")
+                    bbshell.sys.write_stdout(format_func_def(name, fbody))
                 }
                 if !show_all { return true }
             }
@@ -3670,20 +3670,20 @@ priv fn describe_one_type(
         if is_builtin_name(name) {
             found = true
             if brief {
-                bsh.sys.write_stdout("builtin\n")
+                bbshell.sys.write_stdout("builtin\n")
             } else if !path_only {
-                bsh.sys.write_stdout("$name is a shell builtin\n")
+                bbshell.sys.write_stdout("$name is a shell builtin\n")
             }
             if !show_all { return true }
         }
         if !show_all && !name.contains("/") {
             if st.cmd_hash.get_view(name) is .Some(he) {
                 if brief {
-                    bsh.sys.write_stdout("file\n")
+                    bbshell.sys.write_stdout("file\n")
                 } else if path_only {
-                    bsh.sys.write_stdout("${he.path}\n")
+                    bbshell.sys.write_stdout("${he.path}\n")
                 } else {
-                    bsh.sys.write_stdout("$name is hashed (${he.path})\n")
+                    bbshell.sys.write_stdout("$name is hashed (${he.path})\n")
                 }
                 return true
             }
@@ -3694,27 +3694,27 @@ priv fn describe_one_type(
         for p in paths {
             found = true
             if brief {
-                bsh.sys.write_stdout("file\n")
+                bbshell.sys.write_stdout("file\n")
             } else if path_only || force_path {
-                bsh.sys.write_stdout("$p\n")
+                bbshell.sys.write_stdout("$p\n")
             } else {
-                bsh.sys.write_stdout("$name is $p\n")
+                bbshell.sys.write_stdout("$name is $p\n")
             }
         }
     } else if find_in_path(name, st) is .Some(p) {
         found = true
         if brief {
-            bsh.sys.write_stdout("file\n")
+            bbshell.sys.write_stdout("file\n")
         } else if path_only || force_path {
-            bsh.sys.write_stdout("$p\n")
+            bbshell.sys.write_stdout("$p\n")
         } else {
-            bsh.sys.write_stdout("$name is $p\n")
+            bbshell.sys.write_stdout("$name is $p\n")
         }
     }
     found
 }
 
-fn builtin_type(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_type(args: Vec<str>, st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let brief = false
     let path_only = false
     let force_path = false
@@ -3733,7 +3733,7 @@ fn builtin_type(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys
             else if c == 'a' { show_all = true }
             else if c == 'f' { no_func = true }
             else {
-                bsh.sys.write_stderr("bsh: type: $fl: invalid option\n")
+                bbshell.sys.write_stderr("bbshell: type: $fl: invalid option\n")
                 return 2
             }
             k = k + 1
@@ -3745,7 +3745,7 @@ fn builtin_type(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys
         let name = args[i]
         if !describe_one_type(name, brief, path_only, force_path, show_all, no_func, st) {
             if !brief && !path_only && !force_path {
-                bsh.sys.write_stderr("bsh: type: $name: not found\n")
+                bbshell.sys.write_stderr("bbshell: type: $name: not found\n")
             }
             rc = 1
         }
@@ -3754,7 +3754,7 @@ fn builtin_type(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys
     rc
 }
 
-fn builtin_command(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_command(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let verify_short = false
     let verify_long = false
     let i: u64 = 1
@@ -3777,7 +3777,7 @@ fn builtin_command(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         while i < args.len() {
             let name = args[i]
             if !describe_one_type(name, false, false, false, false, false, st) {
-                bsh.sys.write_stderr("bsh: command: $name: not found\n")
+                bbshell.sys.write_stderr("bbshell: command: $name: not found\n")
                 rc = 1
             }
             i = i + 1
@@ -3790,13 +3790,13 @@ fn builtin_command(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         while i < args.len() {
             let name = args[i]
             if check_aliases && st.aliases.get_view(name) is .Some(aval) {
-                bsh.sys.write_stdout("alias $name='$aval'\n")
+                bbshell.sys.write_stdout("alias $name='$aval'\n")
             } else if is_shell_keyword(name) || is_builtin_name(name) || st.funcs.contains(name) {
-                bsh.sys.write_stdout("$name\n")
+                bbshell.sys.write_stdout("$name\n")
             } else if !name.contains("/") && st.cmd_hash.get_view(name) is .Some(he) {
-                bsh.sys.write_stdout("${he.path}\n")
+                bbshell.sys.write_stdout("${he.path}\n")
             } else if find_in_path(name, st) is .Some(p) {
-                bsh.sys.write_stdout("$p\n")
+                bbshell.sys.write_stdout("$p\n")
             } else {
                 rc = 1
             }
@@ -3811,21 +3811,21 @@ fn builtin_command(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         i = i + 1
     }
     if is_builtin_name(sub_args[0]) {
-        return try_builtin(sub_args, Vec.new<bsh.ast.Assign>(), mut st) ?? 0
+        return try_builtin(sub_args, Vec.new<bbshell.ast.Assign>(), mut st) ?? 0
     }
-    let pid = bsh.sys.Native.fork()
+    let pid = bbshell.sys.Native.fork()
     if pid < 0 { return 1 }
     if pid == 0 {
-        bsh.sys.Native.reset_child_signals()
-        let ec = bsh.sys.exec_argv(sub_args)
-        bsh.sys.Native.exit_now(ec)
+        bbshell.sys.Native.reset_child_signals()
+        let ec = bbshell.sys.exec_argv(sub_args)
+        bbshell.sys.Native.exit_now(ec)
         return ec
     }
-    let status = bsh.sys.Native.waitpid(pid)
+    let status = bbshell.sys.Native.waitpid(pid)
     if status < 0 { 1 } else { status }
 }
 
-fn builtin_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_builtin(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() < 2 { return 0 }
     let sub = Vec.new<str>()
     let i: u64 = 1
@@ -3834,13 +3834,13 @@ fn builtin_builtin(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         i = i + 1
     }
     if !is_builtin_name(sub[0]) {
-        bsh.sys.write_stderr("bsh: builtin: ${sub[0]}: not a shell builtin\n")
+        bbshell.sys.write_stderr("bbshell: builtin: ${sub[0]}: not a shell builtin\n")
         return 1
     }
-    try_builtin(sub, Vec.new<bsh.ast.Assign>(), mut st) ?? 1
+    try_builtin(sub, Vec.new<bbshell.ast.Assign>(), mut st) ?? 1
 }
 
-fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_compgen(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let wordlist: Option<str> = .None
     let filterpat: Option<str> = .None
     let out_var: Option<str> = .None
@@ -3880,7 +3880,7 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             i = i + 1
             let vn = args[i]
             if !is_valid_ident_slice(vn) {
-                bsh.sys.write_stderr("bsh: compgen: `$vn': not a valid identifier\n")
+                bbshell.sys.write_stderr("bbshell: compgen: `$vn': not a valid identifier\n")
                 return 1
             }
             out_var = .Some(vn.clone())
@@ -3889,7 +3889,7 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             let opt = args[i + 1]
             if opt != "bashdefault" && opt != "default" && opt != "dirnames" && opt != "filenames"
                 && opt != "noquote" && opt != "nosort" && opt != "nospace" && opt != "plusdirs" {
-                bsh.sys.write_stderr("bsh: compgen: $opt: invalid option name\n")
+                bbshell.sys.write_stderr("bbshell: compgen: $opt: invalid option name\n")
                 return 2
             }
             i = i + 2
@@ -3920,12 +3920,12 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
                 || act == "job" || act == "running" || act == "service" || act == "signal"
                 || act == "stopped" || act == "user" {}
             else {
-                bsh.sys.write_stderr("bsh: compgen: $act: invalid action name\n")
+                bbshell.sys.write_stderr("bbshell: compgen: $act: invalid action name\n")
                 return 2
             }
             i = i + 1
         } else {
-            bsh.sys.write_stderr("bsh: compgen: $fl: invalid option\n")
+            bbshell.sys.write_stderr("bbshell: compgen: $fl: invalid option\n")
             return 2
         }
     }
@@ -3955,7 +3955,7 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         }
     }
     if want_builtins || want_cmds {
-        let bnames = bsh.readline.builtin_names()
+        let bnames = bbshell.readline.builtin_names()
         for b in bnames {
             if b.starts_with(prefix) { out.push(b.clone()) }
         }
@@ -3986,7 +3986,7 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         let path_env = st.get_var("PATH") ?? ""
         for dir in path_env.split(":") {
             if dir.len() == 0 { continue }
-            for ent in bsh.sys.list_dir_entries(dir) {
+            for ent in bbshell.sys.list_dir_entries(dir) {
                 if ent.ends_with("/") { continue }
                 if ent.starts_with(prefix) { out.push(ent.clone()) }
             }
@@ -4002,7 +4002,7 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         let dir_pre = if slash < prefix.len() { prefix[0..slash + 1].clone() } else { "" }
         let base_pre = if slash < prefix.len() { prefix[slash + 1..prefix.len()].clone() } else { prefix.clone() }
         let lookup = if dir_pre.len() == 0 { "." } else { dir_pre.clone() }
-        for ent in bsh.sys.list_dir_entries(lookup) {
+        for ent in bbshell.sys.list_dir_entries(lookup) {
             let is_d = ent.ends_with("/")
             let clean = if is_d { ent[0..ent.len() - 1].clone() } else { ent.clone() }
             if want_dirs && !is_d { continue }
@@ -4015,14 +4015,14 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         }
     }
     let filtered = Vec.new<str>()
-    let mopts = bsh.pattern.MatchOpts { nocase: false, extglob: st.opt_extglob }
+    let mopts = bbshell.pattern.MatchOpts { nocase: false, extglob: st.opt_extglob }
     for item in out {
         if filterpat is .Some(fp) {
             if fp.starts_with("!") {
                 let pat = fp[1..fp.len()].clone()
-                if !bsh.pattern.match_pattern_with(pat, item, mopts) { continue }
+                if !bbshell.pattern.match_pattern_with(pat, item, mopts) { continue }
             } else {
-                if bsh.pattern.match_pattern_with(fp, item, mopts) { continue }
+                if bbshell.pattern.match_pattern_with(fp, item, mopts) { continue }
             }
         }
         filtered.push("$pre_str$item$suf_str")
@@ -4035,7 +4035,7 @@ fn builtin_compgen(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         return 1
     }
     for item in filtered {
-        bsh.sys.write_stdout("$item\n")
+        bbshell.sys.write_stdout("$item\n")
     }
     0
 }
@@ -4055,7 +4055,7 @@ priv fn push_comp_single_quoted(mut out: str, s: str) {
     out.push("'")
 }
 
-priv fn format_comp_spec(k: str, spec: bsh.state.CompSpec) -> str {
+priv fn format_comp_spec(k: str, spec: bbshell.state.CompSpec) -> str {
     let line = "complete"
     let opts = spec.options.clone()
     opts.sort()
@@ -4128,23 +4128,23 @@ priv fn add_unique_u8(mut v: Vec<u8>, b: u8) {
     v.push(b)
 }
 
-priv fn print_all_completions(st: bsh.state.ShellState) needs { bsh.sys.Native } {
+priv fn print_all_completions(st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
     let keys = Vec.new<str>()
     st.completions.for_each { k, _ => keys.push(k.clone()) }
     keys.sort()
     for k in keys {
         if st.completions.get_view(k) is .Some(sp) {
-            bsh.sys.write_stdout(format_comp_spec(k, sp))
+            bbshell.sys.write_stdout(format_comp_spec(k, sp))
         }
     }
 }
 
-fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_complete(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 {
         print_all_completions(st)
         return 0
     }
-    let spec = bsh.state.CompSpec {
+    let spec = bbshell.state.CompSpec {
         wordlist: .None,
         func_name: .None,
         command: .None,
@@ -4170,7 +4170,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
         if fl == "--" { i = i + 1; break }
         if (fl == "-W" || fl == "-F" || fl == "-o" || fl == "-A" || fl == "-G" || fl == "-C" || fl == "-X" || fl == "-P" || fl == "-S") {
             if i + 1 >= args.len() {
-                bsh.sys.write_stderr("bsh: complete: $fl: option requires an argument\n")
+                bbshell.sys.write_stderr("bbshell: complete: $fl: option requires an argument\n")
                 return 2
             }
             let val = args[i + 1]
@@ -4199,7 +4199,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
                     || val == "setopt" || val == "shopt" || val == "signal" || val == "stopped" {
                     add_unique_str(mut spec.actions, val)
                 } else {
-                    bsh.sys.write_stderr("bsh: complete: $val: invalid action name\n")
+                    bbshell.sys.write_stderr("bbshell: complete: $val: invalid action name\n")
                     return 2
                 }
             } else if fl == "-o" {
@@ -4210,7 +4210,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
                     else if val == "default" || val == "bashdefault" { spec.default_fallback = true }
                     else if val == "dirnames" { spec.dirs = true }
                 } else {
-                    bsh.sys.write_stderr("bsh: complete: $val: invalid option name\n")
+                    bbshell.sys.write_stderr("bbshell: complete: $val: invalid option name\n")
                     return 2
                 }
             }
@@ -4231,7 +4231,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
             else if c == 'E' { is_empty_spec = true }
             else if c == 'I' {}
             else {
-                bsh.sys.write_stderr("bsh: complete: $fl: invalid option\n")
+                bbshell.sys.write_stderr("bbshell: complete: $fl: invalid option\n")
                 return 2
             }
             k = k + 1
@@ -4251,7 +4251,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
         if print_mode {
             match st.completions.get_view(key) {
                 .Some(sp) => {
-                    bsh.sys.write_stdout(format_comp_spec(key, sp))
+                    bbshell.sys.write_stdout(format_comp_spec(key, sp))
                     return 0
                 },
                 .None => return 1,
@@ -4269,7 +4269,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
         let cmd = args[i]
         if print_mode {
             match st.completions.get_view(cmd) {
-                .Some(sp) => bsh.sys.write_stdout(format_comp_spec(cmd, sp)),
+                .Some(sp) => bbshell.sys.write_stdout(format_comp_spec(cmd, sp)),
                 .None => { rc = 1 },
             }
         } else if remove_mode {
@@ -4284,7 +4284,7 @@ fn builtin_complete(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs {
     rc
 }
 
-fn builtin_compopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_compopt(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
@@ -4293,7 +4293,7 @@ fn builtin_compopt(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             let opt = args[i + 1]
             if opt != "bashdefault" && opt != "default" && opt != "dirnames" && opt != "filenames"
                 && opt != "noquote" && opt != "nosort" && opt != "nospace" && opt != "plusdirs" {
-                bsh.sys.write_stderr("bsh: compopt: $opt: invalid option name\n")
+                bbshell.sys.write_stderr("bbshell: compopt: $opt: invalid option name\n")
                 return 2
             }
             if opt == "nospace" {
@@ -4319,7 +4319,7 @@ pub struct CompRequest {
 }
 
 /// Runs a `complete -F func` completion function and returns `COMPREPLY` elements.
-pub fn run_comp_func(req: CompRequest, mut st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+pub fn run_comp_func(req: CompRequest, mut st: bbshell.state.ShellState) -> Vec<str> needs { bbshell.sys.Native } {
     let saved_status = st.last_status
     let _ = st.set_indexed_array("COMPREPLY", Vec.new<str>())
     let _ = st.set_indexed_array("COMP_WORDS", req.words)
@@ -4358,7 +4358,7 @@ pub fn run_comp_func(req: CompRequest, mut st: bsh.state.ShellState) -> Vec<str>
     st.array_values("COMPREPLY")
 }
 
-pub fn source_file(path: str, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+pub fn source_file(path: str, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let args = Vec.new<str>()
     args.push("source")
     args.push(path.clone())
@@ -4376,9 +4376,9 @@ priv fn format_dir_entry(dir: str, home: str, long_fmt: bool) -> str {
     dir.clone()
 }
 
-priv fn dir_stack_all(st: bsh.state.ShellState) -> Vec<str> needs { bsh.sys.Native } {
+priv fn dir_stack_all(st: bbshell.state.ShellState) -> Vec<str> needs { bbshell.sys.Native } {
     let all = Vec.new<str>()
-    let cur = st.get_var("PWD") ?? bsh.sys.getcwd_str()
+    let cur = st.get_var("PWD") ?? bbshell.sys.getcwd_str()
     all.push(move cur)
     let i = st.dir_stack.len()
     while i > 0 {
@@ -4401,7 +4401,7 @@ priv fn parse_signed_stack_index(arg: str, total: u64) -> Option<u64> {
     }
 }
 
-priv fn print_dir_stack_opts(st: bsh.state.ShellState, per_line: bool, verbose: bool, long_fmt: bool) needs { bsh.sys.Native } {
+priv fn print_dir_stack_opts(st: bbshell.state.ShellState, per_line: bool, verbose: bool, long_fmt: bool) needs { bbshell.sys.Native } {
     let all = dir_stack_all(st)
     let home = st.get_var("HOME") ?? ""
     if verbose {
@@ -4410,7 +4410,7 @@ priv fn print_dir_stack_opts(st: bsh.state.ShellState, per_line: bool, verbose: 
             let idx_s = ""
             std.text.push_u64(mut idx_s, i)
             let d = format_dir_entry(all[i], home, long_fmt)
-            bsh.sys.write_stdout(" $idx_s  $d\n")
+            bbshell.sys.write_stdout(" $idx_s  $d\n")
             i = i + 1
         }
         return
@@ -4418,14 +4418,14 @@ priv fn print_dir_stack_opts(st: bsh.state.ShellState, per_line: bool, verbose: 
     let sep = if per_line { "\n" } else { " " }
     let i: u64 = 0
     while i < all.len() {
-        if i > 0 { bsh.sys.write_stdout(sep) }
-        bsh.sys.write_stdout(format_dir_entry(all[i], home, long_fmt))
+        if i > 0 { bbshell.sys.write_stdout(sep) }
+        bbshell.sys.write_stdout(format_dir_entry(all[i], home, long_fmt))
         i = i + 1
     }
-    bsh.sys.write_stdout("\n")
+    bbshell.sys.write_stdout("\n")
 }
 
-fn builtin_dirs(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_dirs(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let per_line = false
     let verbose = false
     let long_fmt = false
@@ -4454,7 +4454,7 @@ fn builtin_dirs(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
                 else if c == 'v' { verbose = true }
                 else if c == 'l' { long_fmt = true }
                 else {
-                    bsh.sys.write_stderr("bsh: dirs: $a: invalid option\n")
+                    bbshell.sys.write_stderr("bbshell: dirs: $a: invalid option\n")
                     return 2
                 }
                 k = k + 1
@@ -4462,7 +4462,7 @@ fn builtin_dirs(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             i = i + 1
             continue
         }
-        bsh.sys.write_stderr("bsh: dirs: $a: invalid number\n")
+        bbshell.sys.write_stderr("bbshell: dirs: $a: invalid number\n")
         return 1
     }
     if clear {
@@ -4474,11 +4474,11 @@ fn builtin_dirs(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         let home = st.get_var("HOME") ?? ""
         for ia in idx_args {
             let .Some(pos) = parse_signed_stack_index(ia, all.len()) else {
-                bsh.sys.write_stderr("bsh: dirs: $ia: directory stack index out of range\n")
+                bbshell.sys.write_stderr("bbshell: dirs: $ia: directory stack index out of range\n")
                 return 1
             }
-            bsh.sys.write_stdout(format_dir_entry(all[pos], home, long_fmt))
-            bsh.sys.write_stdout("\n")
+            bbshell.sys.write_stdout(format_dir_entry(all[pos], home, long_fmt))
+            bbshell.sys.write_stdout("\n")
         }
         return 0
     }
@@ -4486,7 +4486,7 @@ fn builtin_dirs(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     0
 }
 
-fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_pushd(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let no_cd = false
     let target_opt: Option<str> = .None
     let i: u64 = 1
@@ -4504,27 +4504,27 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
             continue
         }
         if !end_opts && a.starts_with("-") && a.len() > 1 && !(a.byte(1) >= '0' && a.byte(1) <= '9') {
-            bsh.sys.write_stderr("bsh: pushd: $a: invalid option\n")
+            bbshell.sys.write_stderr("bbshell: pushd: $a: invalid option\n")
             return 2
         }
         if target_opt.is_some() {
-            bsh.sys.write_stderr("bsh: pushd: too many arguments\n")
+            bbshell.sys.write_stderr("bbshell: pushd: too many arguments\n")
             return 1
         }
         target_opt = .Some(a.clone())
         i = i + 1
     }
-    let cur = st.get_var("PWD") ?? bsh.sys.getcwd_str()
+    let cur = st.get_var("PWD") ?? bbshell.sys.getcwd_str()
     let .Some(arg) = target_opt else {
         if st.dir_stack.len() == 0 {
-            bsh.sys.write_stderr("bsh: pushd: no other directory\n")
+            bbshell.sys.write_stderr("bbshell: pushd: no other directory\n")
             return 1
         }
         let top_idx = st.dir_stack.len() - 1
         let target = st.dir_stack[top_idx].clone()
         if !no_cd {
-            if bsh.sys.Native.chdir(target) != 0 {
-                bsh.sys.write_stderr("bsh: pushd: $target: No such file or directory\n")
+            if bbshell.sys.Native.chdir(target) != 0 {
+                bbshell.sys.write_stderr("bbshell: pushd: $target: No such file or directory\n")
                 return 1
             }
             st.set_var("OLDPWD", cur)
@@ -4539,14 +4539,14 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
     if !end_opts && arg.len() >= 2 && (arg.byte(0) == '+' || arg.byte(0) == '-') && arg.byte(1) >= '0' && arg.byte(1) <= '9' {
         let all = dir_stack_all(st)
         let .Some(rot) = parse_signed_stack_index(arg, all.len()) else {
-            bsh.sys.write_stderr("bsh: pushd: $arg: directory stack index out of range\n")
+            bbshell.sys.write_stderr("bbshell: pushd: $arg: directory stack index out of range\n")
             return 1
         }
         if rot > 0 {
             let new_top = all[rot].clone()
             if !no_cd {
-                if bsh.sys.Native.chdir(new_top) != 0 {
-                    bsh.sys.write_stderr("bsh: pushd: $new_top: No such file or directory\n")
+                if bbshell.sys.Native.chdir(new_top) != 0 {
+                    bbshell.sys.write_stderr("bbshell: pushd: $new_top: No such file or directory\n")
                     return 1
                 }
                 st.set_var("OLDPWD", cur)
@@ -4576,8 +4576,8 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
         print_dir_stack_opts(st, false, false, false)
         return 0
     }
-    if bsh.sys.Native.chdir(arg) != 0 {
-        bsh.sys.write_stderr("bsh: pushd: $arg: No such file or directory\n")
+    if bbshell.sys.Native.chdir(arg) != 0 {
+        bbshell.sys.write_stderr("bbshell: pushd: $arg: No such file or directory\n")
         return 1
     }
     st.dir_stack.push(cur.clone())
@@ -4588,7 +4588,7 @@ fn builtin_pushd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
     0
 }
 
-fn builtin_popd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_popd(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let no_cd = false
     let idx_opt: Option<str> = .None
     let i: u64 = 1
@@ -4610,18 +4610,18 @@ fn builtin_popd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             i = i + 1
             continue
         }
-        bsh.sys.write_stderr("bsh: popd: $a: invalid option\n")
+        bbshell.sys.write_stderr("bbshell: popd: $a: invalid option\n")
         return 2
     }
     if st.dir_stack.len() == 0 {
-        bsh.sys.write_stderr("bsh: popd: directory stack empty\n")
+        bbshell.sys.write_stderr("bbshell: popd: directory stack empty\n")
         return 1
     }
     let all = dir_stack_all(st)
     let drop_pos: u64 = match idx_opt {
         .Some(ia) => {
             let .Some(p) = parse_signed_stack_index(ia, all.len()) else {
-                bsh.sys.write_stderr("bsh: popd: $ia: directory stack index out of range\n")
+                bbshell.sys.write_stderr("bbshell: popd: $ia: directory stack index out of range\n")
                 return 1
             }
             p
@@ -4633,9 +4633,9 @@ fn builtin_popd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         let target = st.dir_stack[top_idx].clone()
         st.dir_stack.truncate(top_idx)
         if !no_cd {
-            let prev = st.get_var("PWD") ?? bsh.sys.getcwd_str()
-            if bsh.sys.Native.chdir(target) != 0 {
-                bsh.sys.write_stderr("bsh: popd: $target: No such file or directory\n")
+            let prev = st.get_var("PWD") ?? bbshell.sys.getcwd_str()
+            if bbshell.sys.Native.chdir(target) != 0 {
+                bbshell.sys.write_stderr("bbshell: popd: $target: No such file or directory\n")
                 return 1
             }
             st.set_var("OLDPWD", prev)
@@ -4658,7 +4658,7 @@ fn builtin_popd(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     0
 }
 
-fn parse_signal_spec(spec: str) -> Option<i32> needs { bsh.sys.Native } {
+fn parse_signal_spec(spec: str) -> Option<i32> needs { bbshell.sys.Native } {
     let n = try { std.num.parse_i64(spec)? } catch { std.Malformed { .. } | std.Overflow { .. } => -1i64 }
     if n >= 0 && n <= 31 { return .Some(n.to_i32()) }
     let s = if spec.starts_with("SIG") { spec[3..spec.len()].clone() } else { spec.clone() }
@@ -4671,24 +4671,24 @@ fn parse_signal_spec(spec: str) -> Option<i32> needs { bsh.sys.Native } {
     if s == "PIPE" { return .Some(13) }
     if s == "ALRM" { return .Some(14) }
     if s == "TERM" { return .Some(15) }
-    if s == "CONT" { return .Some(bsh.sys.Native.sig_cont()) }
+    if s == "CONT" { return .Some(bbshell.sys.Native.sig_cont()) }
     .None
 }
 
-fn builtin_kill(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_kill(args: Vec<str>, st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 {
-        bsh.sys.write_stderr("bsh: kill: usage: kill [-s sigspec | -signum | -sigspec] pid | jobspec ...\n")
+        bbshell.sys.write_stderr("bbshell: kill: usage: kill [-s sigspec | -signum | -sigspec] pid | jobspec ...\n")
         return 2
     }
     if args[1] == "-l" {
-        bsh.sys.write_stdout("HUP INT QUIT KILL PIPE ALRM TERM CONT\n")
+        bbshell.sys.write_stdout("HUP INT QUIT KILL PIPE ALRM TERM CONT\n")
         return 0
     }
     let sig: i32 = 15 // SIGTERM
     let i: u64 = 1
     if args[1] == "-s" && args.len() >= 3 {
         let .Some(parsed) = parse_signal_spec(args[2]) else {
-            bsh.sys.write_stderr("bsh: kill: ${args[2]}: invalid signal specification\n")
+            bbshell.sys.write_stderr("bbshell: kill: ${args[2]}: invalid signal specification\n")
             return 1
         }
         sig = parsed
@@ -4696,7 +4696,7 @@ fn builtin_kill(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys
     } else if args[1].starts_with("-") && args[1].len() > 1 && args[1] != "--" {
         let spec = args[1][1..args[1].len()].clone()
         let .Some(parsed) = parse_signal_spec(spec) else {
-            bsh.sys.write_stderr("bsh: kill: $spec: invalid signal specification\n")
+            bbshell.sys.write_stderr("bbshell: kill: $spec: invalid signal specification\n")
             return 1
         }
         sig = parsed
@@ -4708,15 +4708,15 @@ fn builtin_kill(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys
         let target = args[i]
         if target.starts_with("%") {
             if find_job_index(st.jobs, .Some(target.clone())) is .Some(jidx) {
-                if bsh.sys.Native.kill_pgrp(st.jobs[jidx].pgid, sig) != 0 { rc = 1 }
+                if bbshell.sys.Native.kill_pgrp(st.jobs[jidx].pgid, sig) != 0 { rc = 1 }
             } else {
-                bsh.sys.write_stderr("bsh: kill: $target: no such job\n")
+                bbshell.sys.write_stderr("bbshell: kill: $target: no such job\n")
                 rc = 1
             }
         } else {
             let pid_n = std.num.parse_i64(target) ?? 0i64
-            if pid_n == 0 || bsh.sys.Native.kill_pid(pid_n.to_i32(), sig) != 0 {
-                bsh.sys.write_stderr("bsh: kill: ($target) - No such process\n")
+            if pid_n == 0 || bbshell.sys.Native.kill_pid(pid_n.to_i32(), sig) != 0 {
+                bbshell.sys.write_stderr("bbshell: kill: ($target) - No such process\n")
                 rc = 1
             }
         }
@@ -4725,9 +4725,9 @@ fn builtin_kill(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys
     rc
 }
 
-fn builtin_umask(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
+fn builtin_umask(args: Vec<str>) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 {
-        let m = bsh.sys.Native.umask(-1)
+        let m = bbshell.sys.Native.umask(-1)
         let d0 = (m >> 9) & 7
         let d1 = (m >> 6) & 7
         let d2 = (m >> 3) & 7
@@ -4737,7 +4737,7 @@ fn builtin_umask(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
         std.text.push_i64(mut s, d1.to_i64())
         std.text.push_i64(mut s, d2.to_i64())
         std.text.push_i64(mut s, d3.to_i64())
-        bsh.sys.write_stdout("$s\n")
+        bbshell.sys.write_stdout("$s\n")
         return 0
     }
     let spec = args[1]
@@ -4746,17 +4746,17 @@ fn builtin_umask(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
     while i < spec.len() {
         let c = spec.byte(i)
         if c < '0' || c > '7' {
-            bsh.sys.write_stderr("bsh: umask: $spec: octal number out of range\n")
+            bbshell.sys.write_stderr("bbshell: umask: $spec: octal number out of range\n")
             return 1
         }
         val = val * 8 + (c - '0').to_i32()
         i = i + 1
     }
-    let _ = bsh.sys.Native.umask(val)
+    let _ = bbshell.sys.Native.umask(val)
     0
 }
 
-fn builtin_hash(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_hash(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let clear_all = false
     let delete_mode = false
     let list_mode = false
@@ -4768,7 +4768,7 @@ fn builtin_hash(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         if fl == "--" { i = i + 1; break }
         if fl == "-p" {
             if i + 1 >= args.len() {
-                bsh.sys.write_stderr("bsh: hash: -p: option requires an argument\n")
+                bbshell.sys.write_stderr("bbshell: hash: -p: option requires an argument\n")
                 return 2
             }
             i = i + 1
@@ -4794,7 +4794,7 @@ fn builtin_hash(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         if clear_all { return 0 }
         if st.cmd_hash.len() == 0 {
             if !list_mode {
-                bsh.sys.write_stdout("hash: hash table empty\n")
+                bbshell.sys.write_stdout("hash: hash table empty\n")
             }
             return 0
         }
@@ -4804,18 +4804,18 @@ fn builtin_hash(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         if list_mode {
             for n in names {
                 if st.cmd_hash.get_view(n) is .Some(he) {
-                    bsh.sys.write_stdout("builtin hash -p ${he.path} $n\n")
+                    bbshell.sys.write_stdout("builtin hash -p ${he.path} $n\n")
                 }
             }
         } else {
-            bsh.sys.write_stdout("hits\tcommand\n")
+            bbshell.sys.write_stdout("hits\tcommand\n")
             for n in names {
                 if st.cmd_hash.get_view(n) is .Some(he) {
                     let hs = ""
                     std.text.push_u64(mut hs, he.hits)
                     let pad = ""
                     while pad.len() + hs.len() < 4 { pad.push(" ") }
-                    bsh.sys.write_stdout("$pad$hs\t${he.path}\n")
+                    bbshell.sys.write_stdout("$pad$hs\t${he.path}\n")
                 }
             }
         }
@@ -4827,27 +4827,27 @@ fn builtin_hash(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         let name = args[i]
         if delete_mode {
             if st.cmd_hash.remove(name).is_none() {
-                bsh.sys.write_stderr("bsh: hash: $name: not found\n")
+                bbshell.sys.write_stderr("bbshell: hash: $name: not found\n")
                 rc = 1
             }
         } else if target_mode {
             if st.cmd_hash.get_view(name) is .Some(he) {
                 if multi {
-                    bsh.sys.write_stdout("$name\t${he.path}\n")
+                    bbshell.sys.write_stdout("$name\t${he.path}\n")
                 } else {
-                    bsh.sys.write_stdout("${he.path}\n")
+                    bbshell.sys.write_stdout("${he.path}\n")
                 }
             } else {
-                bsh.sys.write_stderr("bsh: hash: $name: not found\n")
+                bbshell.sys.write_stderr("bbshell: hash: $name: not found\n")
                 rc = 1
             }
         } else if path_arg is .Some(p) {
-            st.cmd_hash.insert(name.clone(), bsh.state.HashEntry { path: p.clone(), hits: 0u64 })
+            st.cmd_hash.insert(name.clone(), bbshell.state.HashEntry { path: p.clone(), hits: 0u64 })
         } else if !is_builtin_name(name) && !st.funcs.contains(name) {
             if find_in_path(name, st) is .Some(p) {
-                st.cmd_hash.insert(name.clone(), bsh.state.HashEntry { path: move p, hits: 0u64 })
+                st.cmd_hash.insert(name.clone(), bbshell.state.HashEntry { path: move p, hits: 0u64 })
             } else {
-                bsh.sys.write_stderr("bsh: hash: $name: not found\n")
+                bbshell.sys.write_stderr("bbshell: hash: $name: not found\n")
                 rc = 1
             }
         }
@@ -4856,7 +4856,7 @@ fn builtin_hash(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     rc
 }
 
-fn builtin_shift(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
+fn builtin_shift(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 {
     let n: u64 = if args.len() > 1 {
         try { std.num.parse_u64(args[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => return 1 }
     } else {
@@ -4875,7 +4875,7 @@ fn builtin_shift(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 {
     0
 }
 
-fn eval_file_unary(op: str, path: str) -> bool needs { bsh.sys.Native } {
+fn eval_file_unary(op: str, path: str) -> bool needs { bbshell.sys.Native } {
     let kind: i32 = if op == "-e" { 0 }
         else if op == "-f" { 1 }
         else if op == "-d" { 2 }
@@ -4886,10 +4886,10 @@ fn eval_file_unary(op: str, path: str) -> bool needs { bsh.sys.Native } {
         else if op == "-L" || op == "-h" { 7 }
         else { -1 }
     if kind < 0 { return false }
-    bsh.sys.Native.stat_test(path, kind) != 0
+    bbshell.sys.Native.stat_test(path, kind) != 0
 }
 
-fn var_or_elem_is_set(expr: str, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+fn var_or_elem_is_set(expr: str, mut st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     let lb = expr.find("[") ?? expr.len()
     if lb < expr.len() && expr.len() > lb + 1 && expr.byte(expr.len() - 1) == ']' {
         let name = expr[0..lb].clone()
@@ -4907,7 +4907,7 @@ fn var_or_elem_is_set(expr: str, mut st: bsh.state.ShellState) -> bool needs { b
     st.var_is_set(expr)
 }
 
-fn eval_test_atom(args: Vec<str>, start: u64, end: u64, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn eval_test_atom(args: Vec<str>, start: u64, end: u64, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let s = start
     let negate = false
     while s < end && args[s] == "!" {
@@ -4928,7 +4928,7 @@ fn eval_test_atom(args: Vec<str>, start: u64, end: u64, mut st: bsh.state.ShellS
             v.len() > 0
         } else if op == "-t" {
             let fd = std.num.parse_i64(v.trim()) ?? -1i64
-            fd >= 0 && bsh.sys.Native.isatty(fd.to_i32()) != 0
+            fd >= 0 && bbshell.sys.Native.isatty(fd.to_i32()) != 0
         } else if op == "-v" {
             var_or_elem_is_set(v, mut st)
         } else {
@@ -4943,11 +4943,11 @@ fn eval_test_atom(args: Vec<str>, start: u64, end: u64, mut st: bsh.state.ShellS
         } else if op == "!=" {
             lhs != rhs
         } else if op == "-nt" {
-            bsh.sys.Native.stat_cmp(lhs, rhs, 0) != 0
+            bbshell.sys.Native.stat_cmp(lhs, rhs, 0) != 0
         } else if op == "-ot" {
-            bsh.sys.Native.stat_cmp(lhs, rhs, 1) != 0
+            bbshell.sys.Native.stat_cmp(lhs, rhs, 1) != 0
         } else if op == "-ef" {
-            bsh.sys.Native.stat_cmp(lhs, rhs, 2) != 0
+            bbshell.sys.Native.stat_cmp(lhs, rhs, 2) != 0
         } else if op == "-eq" || op == "-ne" || op == "-lt" || op == "-le" || op == "-gt" || op == "-ge" {
             let a = try { std.num.parse_i64(lhs.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return 2 }
             let b = try { std.num.parse_i64(rhs.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return 2 }
@@ -4967,7 +4967,7 @@ fn eval_test_atom(args: Vec<str>, start: u64, end: u64, mut st: bsh.state.ShellS
     if final_res { 0 } else { 1 }
 }
 
-fn eval_test_range(args: Vec<str>, start: u64, end: u64, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn eval_test_range(args: Vec<str>, start: u64, end: u64, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     // Lowest precedence: `-o` (OR)
     let i = start
     while i < end {
@@ -4992,11 +4992,11 @@ fn eval_test_range(args: Vec<str>, start: u64, end: u64, mut st: bsh.state.Shell
     eval_test_atom(args, start, end, mut st)
 }
 
-fn builtin_test(args: Vec<str>, bracket: bool, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_test(args: Vec<str>, bracket: bool, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let end = args.len()
     if bracket {
         if end < 2 || args[end - 1] != "]" {
-            bsh.sys.write_stderr("bsh: [: missing ']'\n")
+            bbshell.sys.write_stderr("bbshell: [: missing ']'\n")
             return 2
         }
         end = end - 1
@@ -5029,7 +5029,7 @@ fn sig_num_to_name(num: i32) -> Option<str> {
     .None
 }
 
-pub fn run_exit_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+pub fn run_exit_trap(mut st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
     if st.in_exit_trap {
         return
     }
@@ -5050,7 +5050,7 @@ pub fn run_exit_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
     }
 }
 
-fn run_err_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+fn run_err_trap(mut st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
     if st.in_err_trap || st.in_exit_trap { return }
     if st.func_stack.len() > 0 && !st.errtrace { return }
     if st.traps.get_cloned("ERR") is .Some(action) {
@@ -5064,7 +5064,7 @@ fn run_err_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
     }
 }
 
-fn run_debug_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+fn run_debug_trap(mut st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
     if st.in_debug_trap || st.in_exit_trap || st.in_err_trap || st.in_return_trap { return }
     if st.func_stack.len() > 0 && !st.functrace { return }
     if st.traps.get_cloned("DEBUG") is .Some(action) {
@@ -5078,7 +5078,7 @@ fn run_debug_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
     }
 }
 
-fn run_return_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+fn run_return_trap(mut st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
     if st.in_return_trap || st.in_exit_trap { return }
     if st.func_stack.len() > 0 && !st.functrace { return }
     if st.traps.get_cloned("RETURN") is .Some(action) {
@@ -5095,8 +5095,8 @@ fn run_return_trap(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
     }
 }
 
-fn check_pending_traps(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
-    let mask = bsh.sys.Native.take_pending_signals()
+fn check_pending_traps(mut st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
+    let mask = bbshell.sys.Native.take_pending_signals()
     if mask == 0 {
         return
     }
@@ -5116,11 +5116,11 @@ fn check_pending_traps(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
     }
 }
 
-fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_trap(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 {
         st.traps.for_each { k, v =>
             let q = shell_quote_value(v)
-            bsh.sys.write_stdout("trap -- $q $k\n")
+            bbshell.sys.write_stdout("trap -- $q $k\n")
         }
         return 0
     }
@@ -5128,7 +5128,7 @@ fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         if args.len() == 2 {
             st.traps.for_each { k, v =>
                 let q = shell_quote_value(v)
-                bsh.sys.write_stdout("trap -- $q $k\n")
+                bbshell.sys.write_stdout("trap -- $q $k\n")
             }
             return 0
         }
@@ -5137,7 +5137,7 @@ fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             if normalize_sig_name(args[pi]) is .Some(info) {
                 if st.traps.get_view(info.0) is .Some(tv) {
                     let q = shell_quote_value(tv.to_owned())
-                    bsh.sys.write_stdout("trap -- $q ${info.0}\n")
+                    bbshell.sys.write_stdout("trap -- $q ${info.0}\n")
                 }
             }
             pi = pi + 1
@@ -5151,12 +5151,12 @@ fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     if arg_start + 1 == args.len() {
         // `trap SIG` resets SIG to default
         let .Some(info) = normalize_sig_name(args[arg_start]) else {
-            bsh.sys.write_stderr("bsh: trap: ${args[arg_start]}: invalid signal specification\n")
+            bbshell.sys.write_stderr("bbshell: trap: ${args[arg_start]}: invalid signal specification\n")
             return 1
         }
         let _ = st.traps.remove(info.0)
         if info.1 > 0 {
-            let _ = bsh.sys.Native.set_signal_mode(info.1, 0)
+            let _ = bbshell.sys.Native.set_signal_mode(info.1, 0)
         }
         return 0
     }
@@ -5164,23 +5164,23 @@ fn builtin_trap(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     let i: u64 = arg_start + 1
     while i < args.len() {
         let .Some(info) = normalize_sig_name(args[i]) else {
-            bsh.sys.write_stderr("bsh: trap: ${args[i]}: invalid signal specification\n")
+            bbshell.sys.write_stderr("bbshell: trap: ${args[i]}: invalid signal specification\n")
             return 1
         }
         if action == "-" {
             let _ = st.traps.remove(info.0)
             if info.1 > 0 {
-                let _ = bsh.sys.Native.set_signal_mode(info.1, 0)
+                let _ = bbshell.sys.Native.set_signal_mode(info.1, 0)
             }
         } else if action.len() == 0 {
             st.traps.insert(info.0.clone(), "")
             if info.1 > 0 {
-                let _ = bsh.sys.Native.set_signal_mode(info.1, 1)
+                let _ = bbshell.sys.Native.set_signal_mode(info.1, 1)
             }
         } else {
             st.traps.insert(info.0.clone(), action.clone())
             if info.1 > 0 {
-                let _ = bsh.sys.Native.set_signal_mode(info.1, 2)
+                let _ = bbshell.sys.Native.set_signal_mode(info.1, 2)
             }
         }
         i = i + 1
@@ -5225,7 +5225,7 @@ fn parse_timeout_ms(raw: str) -> Option<i64> {
     .Some(secs * 1000 + frac_ms)
 }
 
-fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_read(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let raw = false
     let silent = false
     let read_fd: i32 = 0
@@ -5265,7 +5265,7 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             idx = idx + 1
             let fd_val = std.num.parse_i64(args[idx]) ?? -1i64
             if fd_val < 0 {
-                bsh.sys.write_stderr("bsh: read: ${args[idx]}: invalid file descriptor specification\n")
+                bbshell.sys.write_stderr("bbshell: read: ${args[idx]}: invalid file descriptor specification\n")
                 return 1
             }
             read_fd = fd_val.to_i32()
@@ -5275,7 +5275,7 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             match parse_timeout_ms(args[idx]) {
                 .Some(ms) => { timeout_ms = .Some(ms) },
                 .None => {
-                    bsh.sys.write_stderr("bsh: read: ${args[idx]}: invalid timeout specification\n")
+                    bbshell.sys.write_stderr("bbshell: read: ${args[idx]}: invalid timeout specification\n")
                     return 1
                 },
             }
@@ -5308,13 +5308,13 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     }
     if timeout_ms is .Some(t0) {
         if t0 == 0 {
-            let ready = bsh.sys.Native.read_byte_timeout(read_fd, -3)
+            let ready = bbshell.sys.Native.read_byte_timeout(read_fd, -3)
             return if ready > 0 { 0 } else { 1 }
         }
     }
     if prompt is .Some(p) {
-        if bsh.sys.Native.isatty(read_fd) != 0 {
-            bsh.sys.write_stderr(p)
+        if bbshell.sys.Native.isatty(read_fd) != 0 {
+            bbshell.sys.write_stderr(p)
         }
     }
     let var_names = Vec.new<str>()
@@ -5327,11 +5327,11 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     }
 
     if silent {
-        let _ = bsh.sys.Native.tty_set_echo(read_fd, 0)
+        let _ = bbshell.sys.Native.tty_set_echo(read_fd, 0)
     }
 
     let deadline_ms: Option<i64> = match timeout_ms {
-        .Some(ms) => .Some(bsh.sys.Native.time_ms() + ms),
+        .Some(ms) => .Some(bbshell.sys.Native.time_ms() + ms),
         .None => .None,
     }
 
@@ -5346,14 +5346,14 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         }
         let r = match deadline_ms {
             .Some(dl) => {
-                let rem = dl - bsh.sys.Native.time_ms()
+                let rem = dl - bbshell.sys.Native.time_ms()
                 if rem <= 0 {
                     -2
                 } else {
-                    bsh.sys.Native.read_byte_timeout(read_fd, rem.to_i32())
+                    bbshell.sys.Native.read_byte_timeout(read_fd, rem.to_i32())
                 }
             },
-            .None => bsh.sys.Native.read_byte_timeout(read_fd, -1),
+            .None => bbshell.sys.Native.read_byte_timeout(read_fd, -1),
         }
         if r == -2 {
             timed_out = true
@@ -5383,7 +5383,7 @@ fn builtin_read(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     }
 
     if silent {
-        let _ = bsh.sys.Native.tty_set_echo(read_fd, 1)
+        let _ = bbshell.sys.Native.tty_set_echo(read_fd, 1)
     }
 
     let text = std.text.from_utf8_lossy(line.view_of())
@@ -5503,9 +5503,9 @@ fn parse_printf_int(s: str) -> i64 {
     std.num.parse_i64(trimmed) ?? 0i64
 }
 
-fn builtin_let(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_let(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 {
-        bsh.sys.write_stderr("bsh: let: expression expected\n")
+        bbshell.sys.write_stderr("bbshell: let: expression expected\n")
         return 1
     }
     let last_val: i64 = 0
@@ -5515,7 +5515,7 @@ fn builtin_let(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.
             eval_arith_expanded(args[i], mut st)?
         } catch {
             e => {
-                bsh.sys.write_stderr("bsh: let: $e\n")
+                bbshell.sys.write_stderr("bbshell: let: $e\n")
                 return 1
             }
         }
@@ -5524,7 +5524,7 @@ fn builtin_let(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.
     if last_val != 0 { 0 } else { 1 }
 }
 
-fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_printf(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let idx: u64 = 1
     let target_var: Option<str> = .None
     while idx < args.len() {
@@ -5658,7 +5658,7 @@ fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
                     }
                 }
                 if width_overflow || prec_overflow {
-                    bsh.sys.write_stderr("bsh: printf: field width or precision out of range\n")
+                    bbshell.sys.write_stderr("bbshell: printf: field width or precision out of range\n")
                     return 1
                 }
                 if i >= fmt.len() { break }
@@ -5688,7 +5688,7 @@ fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
                         | (if zero_pad { 2 } else { 0 })
                         | (if plus_sign { 4 } else { 0 })
                         | (if space_sign { 8 } else { 0 })
-                    let fs = bsh.floatfmt.format_float(spec, width.to_i32(), prec, fl_bits, a)
+                    let fs = bbshell.floatfmt.format_float(spec, width.to_i32(), prec, fl_bits, a)
                     out.push_str(fs)
                 } else if spec == 'd' || spec == 'i' {
                     let n = parse_printf_int(a)
@@ -5786,24 +5786,24 @@ fn builtin_printf(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { b
         let s = std.text.from_utf8_lossy(out.view_of())
         st.set_var(vname, s)
     } else {
-        let _ = bsh.sys.Native.write_fd(1, out.view_of())
+        let _ = bbshell.sys.Native.write_fd(1, out.view_of())
     }
     0
 }
 
-pub fn reap_jobs(mut st: bsh.state.ShellState, notify: bool) needs { bsh.sys.Native } {
-    let kept = Vec.new<bsh.state.Job>()
+pub fn reap_jobs(mut st: bbshell.state.ShellState, notify: bool) needs { bbshell.sys.Native } {
+    let kept = Vec.new<bbshell.state.Job>()
     for job in move std.mem.take(mut st.jobs) {
         let j = job
         if j.status is .Running | .Stopped {
             let kind: i32 = 0
             let code: i32 = 0
-            let r = bsh.sys.Native.waitpid_opts(j.pgid, 1, 1, mut kind, mut code)
+            let r = bbshell.sys.Native.waitpid_opts(j.pgid, 1, 1, mut kind, mut code)
             if r > 0 {
                 if kind == 1 || kind == 2 {
                     j.status = .Done(code)
                     if notify {
-                        bsh.sys.write_stderr("[${j.id}]  Done  ${j.cmd_text}\n")
+                        bbshell.sys.write_stderr("[${j.id}]  Done  ${j.cmd_text}\n")
                     }
                     continue
                 } else if kind == 3 {
@@ -5822,7 +5822,7 @@ pub fn reap_jobs(mut st: bsh.state.ShellState, notify: bool) needs { bsh.sys.Nat
     st.jobs = move kept
 }
 
-fn find_job_index(jobs: Vec<bsh.state.Job>, spec_opt: Option<str>) -> Option<u64> {
+fn find_job_index(jobs: Vec<bbshell.state.Job>, spec_opt: Option<str>) -> Option<u64> {
     if jobs.len() == 0 {
         return .None
     }
@@ -5849,14 +5849,14 @@ fn find_job_index(jobs: Vec<bsh.state.Job>, spec_opt: Option<str>) -> Option<u64
     }
 }
 
-fn builtin_jobs(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
-    let kept = Vec.new<bsh.state.Job>()
+fn builtin_jobs(mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
+    let kept = Vec.new<bbshell.state.Job>()
     for job in move std.mem.take(mut st.jobs) {
         let j = job
         if j.status is .Running | .Stopped {
             let kind: i32 = 0
             let code: i32 = 0
-            let r = bsh.sys.Native.waitpid_opts(j.pgid, 1, 1, mut kind, mut code)
+            let r = bbshell.sys.Native.waitpid_opts(j.pgid, 1, 1, mut kind, mut code)
             if r > 0 {
                 if kind == 1 || kind == 2 {
                     j.status = .Done(code)
@@ -5870,7 +5870,7 @@ fn builtin_jobs(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
             .Stopped => "Stopped",
             .Done(_) => "Done",
         }
-        bsh.sys.write_stdout("[${j.id}]  $label  ${j.cmd_text}\n")
+        bbshell.sys.write_stdout("[${j.id}]  $label  ${j.cmd_text}\n")
         if !(j.status is .Done(_)) {
             kept.push(move j)
         }
@@ -5879,7 +5879,7 @@ fn builtin_jobs(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     0
 }
 
-fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_wait(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let wait_any = false
     let i: u64 = 1
     while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
@@ -5890,11 +5890,11 @@ fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     if wait_any && i >= args.len() {
         let kind: i32 = 0
         let code: i32 = 0
-        let r = bsh.sys.Native.waitpid_opts(-1, 0, 0, mut kind, mut code)
+        let r = bbshell.sys.Native.waitpid_opts(-1, 0, 0, mut kind, mut code)
         if r <= 0 {
             return 127
         }
-        let next_jobs = Vec.new<bsh.state.Job>()
+        let next_jobs = Vec.new<bbshell.state.Job>()
         for j in move std.mem.take(mut st.jobs) {
             if j.pgid != r { next_jobs.push(move j) }
         }
@@ -5902,10 +5902,10 @@ fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         return code
     }
     if i >= args.len() {
-        let remaining = Vec.new<bsh.state.Job>()
+        let remaining = Vec.new<bbshell.state.Job>()
         for job in move std.mem.take(mut st.jobs) {
             if job.status is .Running {
-                let _ = bsh.sys.Native.waitpid(job.pgid)
+                let _ = bbshell.sys.Native.waitpid(job.pgid)
             } else if job.status is .Stopped {
                 remaining.push(move job)
             }
@@ -5918,10 +5918,10 @@ fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         let spec = args[i]
         if find_job_index(st.jobs, .Some(spec.clone())) is .Some(jidx) {
             let pgid = st.jobs[jidx].pgid
-            let status = bsh.sys.Native.waitpid(pgid)
+            let status = bbshell.sys.Native.waitpid(pgid)
             last_rc = if status < 0 { 127 } else { status }
             // Remove completed job
-            let next_jobs = Vec.new<bsh.state.Job>()
+            let next_jobs = Vec.new<bbshell.state.Job>()
             let k: u64 = 0
             for j in move std.mem.take(mut st.jobs) {
                 if k != jidx { next_jobs.push(move j) }
@@ -5931,10 +5931,10 @@ fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         } else {
             let pid_n = std.num.parse_i64(spec) ?? -1i64
             if pid_n > 0 {
-                let status = bsh.sys.Native.waitpid(pid_n.to_i32())
+                let status = bbshell.sys.Native.waitpid(pid_n.to_i32())
                 last_rc = if status < 0 { 127 } else { status }
             } else {
-                bsh.sys.write_stderr("bsh: wait: $spec: no such job\n")
+                bbshell.sys.write_stderr("bbshell: wait: $spec: no such job\n")
                 last_rc = 127
             }
         }
@@ -5943,34 +5943,34 @@ fn builtin_wait(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     last_rc
 }
 
-fn builtin_fg(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_fg(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let spec_opt: Option<str> = if args.len() > 1 { .Some(args[1].clone()) } else { .None }
     let .Some(jidx) = find_job_index(st.jobs, spec_opt) else {
-        bsh.sys.write_stderr("bsh: fg: no current job\n")
+        bbshell.sys.write_stderr("bbshell: fg: no current job\n")
         return 1
     }
     let pgid = st.jobs[jidx].pgid
     let cmd_text = st.jobs[jidx].cmd_text.clone()
     let was_stopped = st.jobs[jidx].status is .Stopped
-    bsh.sys.write_stdout("$cmd_text\n")
+    bbshell.sys.write_stdout("$cmd_text\n")
     if st.interactive && st.shell_pgid > 0 {
-        let _ = bsh.sys.Native.tcsetpgrp(0, pgid)
+        let _ = bbshell.sys.Native.tcsetpgrp(0, pgid)
     }
     if was_stopped {
-        let _ = bsh.sys.Native.kill_pgrp(pgid, bsh.sys.Native.sig_cont())
+        let _ = bbshell.sys.Native.kill_pgrp(pgid, bbshell.sys.Native.sig_cont())
     }
     let kind: i32 = 0
     let code: i32 = 0
-    let _ = bsh.sys.Native.waitpid_opts(pgid, 0, 1, mut kind, mut code)
+    let _ = bbshell.sys.Native.waitpid_opts(pgid, 0, 1, mut kind, mut code)
     if st.interactive && st.shell_pgid > 0 {
-        let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+        let _ = bbshell.sys.Native.tcsetpgrp(0, st.shell_pgid)
     }
     if kind == 3 {
         st.jobs[jidx].status = .Stopped
-        bsh.sys.write_stderr("\n[${st.jobs[jidx].id}]+  Stopped  $cmd_text\n")
+        bbshell.sys.write_stderr("\n[${st.jobs[jidx].id}]+  Stopped  $cmd_text\n")
         return code
     }
-    let next_jobs = Vec.new<bsh.state.Job>()
+    let next_jobs = Vec.new<bbshell.state.Job>()
     let k: u64 = 0
     for j in move std.mem.take(mut st.jobs) {
         if k != jidx { next_jobs.push(move j) }
@@ -5980,28 +5980,28 @@ fn builtin_fg(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.s
     code
 }
 
-fn builtin_bg(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_bg(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let spec_opt: Option<str> = if args.len() > 1 { .Some(args[1].clone()) } else { .None }
     let .Some(jidx) = find_job_index(st.jobs, spec_opt) else {
-        bsh.sys.write_stderr("bsh: bg: no current job\n")
+        bbshell.sys.write_stderr("bbshell: bg: no current job\n")
         return 1
     }
     let pgid = st.jobs[jidx].pgid
     let id = st.jobs[jidx].id
     let cmd_text = st.jobs[jidx].cmd_text.clone()
-    let _ = bsh.sys.Native.kill_pgrp(pgid, bsh.sys.Native.sig_cont())
+    let _ = bbshell.sys.Native.kill_pgrp(pgid, bbshell.sys.Native.sig_cont())
     st.jobs[jidx].status = .Running
-    bsh.sys.write_stdout("[$id] $cmd_text &\n")
+    bbshell.sys.write_stdout("[$id] $cmd_text &\n")
     0
 }
 
-fn builtin_alias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_alias(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let print_all = false
     let i: u64 = 1
     while i < args.len() && args[i].starts_with("-") && args[i].len() > 1 {
         if args[i] == "--" { i = i + 1; break }
         if args[i] == "-p" { print_all = true; i = i + 1; continue }
-        bsh.sys.write_stderr("bsh: alias: ${args[i]}: invalid option\n")
+        bbshell.sys.write_stderr("bbshell: alias: ${args[i]}: invalid option\n")
         return 2
     }
     if print_all || i >= args.len() {
@@ -6010,7 +6010,7 @@ fn builtin_alias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
         names.sort()
         for k in names {
             if st.aliases.get_view(k) is .Some(v) {
-                bsh.sys.write_stdout("alias $k='$v'\n")
+                bbshell.sys.write_stdout("alias $k='$v'\n")
             }
         }
         if i >= args.len() { return 0 }
@@ -6025,9 +6025,9 @@ fn builtin_alias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
             st.aliases.insert(move name, move val)
         } else {
             if st.aliases.get_view(a) is .Some(v) {
-                bsh.sys.write_stdout("alias $a='$v'\n")
+                bbshell.sys.write_stdout("alias $a='$v'\n")
             } else {
-                bsh.sys.write_stderr("bsh: alias: $a: not found\n")
+                bbshell.sys.write_stderr("bbshell: alias: $a: not found\n")
                 rc = 1
             }
         }
@@ -6036,9 +6036,9 @@ fn builtin_alias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bs
     rc
 }
 
-fn builtin_unalias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_unalias(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 {
-        bsh.sys.write_stderr("bsh: unalias: usage: unalias [-a] name [name ...]\n")
+        bbshell.sys.write_stderr("bbshell: unalias: usage: unalias [-a] name [name ...]\n")
         return 2
     }
     if args[1] == "-a" {
@@ -6049,7 +6049,7 @@ fn builtin_unalias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
     let i: u64 = 1
     while i < args.len() {
         if st.aliases.remove(args[i]).is_none() {
-            bsh.sys.write_stderr("bsh: unalias: ${args[i]}: not found\n")
+            bbshell.sys.write_stderr("bbshell: unalias: ${args[i]}: not found\n")
             rc = 1
         }
         i = i + 1
@@ -6057,19 +6057,19 @@ fn builtin_unalias(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
     rc
 }
 
-fn resolve_histfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn resolve_histfile(st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     if st.get_var("HISTFILE") is .Some(hf) {
         return hf
     }
     if st.get_var("HOME") is .Some(home) {
         let p = home.clone()
-        p.push("/.bsh_history")
+        p.push("/.bbbshellell_history")
         return p
     }
     ""
 }
 
-fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_history(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() > 1 {
         let a1 = args[1]
         if a1 == "-c" {
@@ -6083,7 +6083,7 @@ fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             let n = st.history.len().to_i64()
             let target_i = if off_i < 0 { n + off_i } else { off_i - 1 }
             if target_i < 0 || target_i >= n {
-                bsh.sys.write_stderr("bsh: history: ${args[2]}: history position out of range\n")
+                bbshell.sys.write_stderr("bbshell: history: ${args[2]}: history position out of range\n")
                 return 1
             }
             let tu = target_i.to_u64()
@@ -6117,10 +6117,10 @@ fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         if a1 == "-w" {
             let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
             if path.len() == 0 { return 1 }
-            let ok = bsh.readline.write_history_file(path, st.history)
+            let ok = bbshell.readline.write_history_file(path, st.history)
             if ok {
                 st.history_appended_count = st.history.len()
-                let fsz = bsh.sys.Native.file_size(path)
+                let fsz = bbshell.sys.Native.file_size(path)
                 if fsz >= 0 { st.history_file_offset = fsz.to_u64() }
             }
             return if ok { 0 } else { 1 }
@@ -6131,22 +6131,22 @@ fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             if st.history_appended_count >= st.history.len() {
                 return 0
             }
-            let w = bsh.readline.append_history_slice_file(path, st.history, st.history_appended_count)
+            let w = bbshell.readline.append_history_slice_file(path, st.history, st.history_appended_count)
             if w < 0 { return 1 }
             st.history_appended_count = st.history.len()
-            let fsz = bsh.sys.Native.file_size(path)
+            let fsz = bbshell.sys.Native.file_size(path)
             if fsz >= 0 { st.history_file_offset = fsz.to_u64() }
             return 0
         }
         if a1 == "-n" {
             let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
             if path.len() == 0 { return 1 }
-            let fsz = bsh.sys.Native.file_size(path)
+            let fsz = bbshell.sys.Native.file_size(path)
             if fsz < 0 || fsz.to_u64() <= st.history_file_offset {
                 return 0
             }
             let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
-            let new_off = bsh.readline.read_history_lines_from(path, st.history_file_offset, hsz, mut st.history)
+            let new_off = bbshell.readline.read_history_lines_from(path, st.history_file_offset, hsz, mut st.history)
             st.history_file_offset = new_off
             st.history_appended_count = st.history.len()
             st.history_dirty = true
@@ -6156,7 +6156,7 @@ fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
             let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
             if path.len() == 0 { return 1 }
             let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
-            let new_off = bsh.readline.read_history_lines_from(path, 0u64, hsz, mut st.history)
+            let new_off = bbshell.readline.read_history_lines_from(path, 0u64, hsz, mut st.history)
             st.history_file_offset = new_off
             st.history_appended_count = st.history.len()
             st.history_dirty = true
@@ -6183,7 +6183,7 @@ fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         line.push("  ")
         line.push(st.history[i])
         line.push("\n")
-        bsh.sys.write_stdout(line)
+        bbshell.sys.write_stdout(line)
         i = i + 1
     }
     0
@@ -6231,7 +6231,7 @@ fn resolve_fc_index(spec: str, total: i64) -> i64 {
     0
 }
 
-fn builtin_fc(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_fc(args: Vec<str>, st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let list_mode = false
     let no_nums = false
     let reverse = false
@@ -6309,7 +6309,7 @@ fn builtin_fc(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.N
             idx = idx + 1
         }
     }
-    let _ = bsh.sys.Native.write_fd(1, out.view_of())
+    let _ = bbshell.sys.Native.write_fd(1, out.view_of())
     0
 }
 
@@ -6361,7 +6361,7 @@ fn parse_rl_bool(val: str) -> Option<bool> {
     .None
 }
 
-fn apply_readline_set(spec: str, mut st: bsh.state.ShellState) {
+fn apply_readline_set(spec: str, mut st: bbshell.state.ShellState) {
     let trimmed = spec.trim()
     if trimmed.len() <= 4 { return }
     let rest = trimmed[3..trimmed.len()].trim()
@@ -6381,12 +6381,12 @@ fn apply_readline_set(spec: str, mut st: bsh.state.ShellState) {
 }
 
 /// Loads a GNU Readline inputrc file (e.g. `~/.inputrc` or `bind -f <file>`).
-pub fn load_inputrc_file(path: str, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+pub fn load_inputrc_file(path: str, mut st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
     if path.len() == 0 { return false }
-    let fd = bsh.sys.Native.open_redir(path, 0)
+    let fd = bbshell.sys.Native.open_redir(path, 0)
     if fd < 0 { return false }
-    let content = bsh.sys.read_all_fd(fd)
-    let _ = bsh.sys.Native.close(fd)
+    let content = bbshell.sys.read_all_fd(fd)
+    let _ = bbshell.sys.Native.close(fd)
     for raw_line in content.split("\n") {
         let line = raw_line.trim()
         if line.len() == 0 || line.starts_with("#") || line.starts_with("$$") {
@@ -6404,16 +6404,16 @@ pub fn load_inputrc_file(path: str, mut st: bsh.state.ShellState) -> bool needs 
     true
 }
 
-fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_bind(args: Vec<str>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     if args.len() <= 1 || args[1] == "-p" || args[1] == "-P" {
         st.key_bindings.for_each { k, v =>
-            bsh.sys.write_stdout("\"$k\": $v\n")
+            bbshell.sys.write_stdout("\"$k\": $v\n")
         }
         return 0
     }
     if args[1] == "-X" {
         st.shell_bindings.for_each { k, v =>
-            bsh.sys.write_stdout("\"$k\": \"$v\"\n")
+            bbshell.sys.write_stdout("\"$k\": \"$v\"\n")
         }
         return 0
     }
@@ -6421,11 +6421,11 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
         let ic = if st.rl_completion_ignore_case { "on" } else { "off" }
         let mc = if st.rl_completion_map_case { "on" } else { "off" }
         if args[1] == "-v" {
-            bsh.sys.write_stdout("set completion-ignore-case $ic\n")
-            bsh.sys.write_stdout("set completion-map-case $mc\n")
+            bbshell.sys.write_stdout("set completion-ignore-case $ic\n")
+            bbshell.sys.write_stdout("set completion-map-case $mc\n")
         } else {
-            bsh.sys.write_stdout("completion-ignore-case is set to `$ic'\n")
-            bsh.sys.write_stdout("completion-map-case is set to `$mc'\n")
+            bbshell.sys.write_stdout("completion-ignore-case is set to `$ic'\n")
+            bbshell.sys.write_stdout("completion-map-case is set to `$mc'\n")
         }
         return 0
     }
@@ -6487,7 +6487,7 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
                 st.key_bindings.insert(pair.0, pair.1)
             }
         } else {
-            bsh.sys.write_stderr("bsh: bind: invalid binding: $a\n")
+            bbshell.sys.write_stderr("bbshell: bind: invalid binding: $a\n")
             rc = 1
         }
         i = i + 1
@@ -6495,7 +6495,7 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     rc
 }
 
-fn builtin_caller(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn builtin_caller(args: Vec<str>, st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let frame: u64 = if args.len() > 1 {
         let parsed: Option<u64> = try {
             .Some(std.num.parse_u64(args[1].trim())?)
@@ -6526,9 +6526,9 @@ fn builtin_caller(args: Vec<str>, st: bsh.state.ShellState) -> i32 needs { bsh.s
         } else {
             "main"
         }
-        bsh.sys.write_stdout("$line_s $func $file\n")
+        bbshell.sys.write_stdout("$line_s $func $file\n")
     } else {
-        bsh.sys.write_stdout("$line_s $file\n")
+        bbshell.sys.write_stdout("$line_s $file\n")
     }
     0
 }
@@ -6548,7 +6548,7 @@ fn format_rlimit_val(val: i64, scale: i64) -> str {
     s
 }
 
-fn builtin_ulimit(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
+fn builtin_ulimit(args: Vec<str>) -> i32 needs { bbshell.sys.Native } {
     let soft = false
     let hard = false
     let show_all = false
@@ -6585,19 +6585,19 @@ fn builtin_ulimit(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
         labels.push((4, "max user processes              (-u) "))
         labels.push((6, "virtual memory          (kbytes, -v) "))
         for entry in labels {
-            let v = bsh.sys.Native.getrlimit_val(entry.0, query_hard)
+            let v = bbshell.sys.Native.getrlimit_val(entry.0, query_hard)
             if v != -2 {
                 let fs = format_rlimit_val(v, rlimit_scale(entry.0))
-                bsh.sys.write_stdout("${entry.1}$fs\n")
+                bbshell.sys.write_stdout("${entry.1}$fs\n")
             }
         }
         return 0
     }
     if i >= args.len() {
-        let v = bsh.sys.Native.getrlimit_val(kind, query_hard)
+        let v = bbshell.sys.Native.getrlimit_val(kind, query_hard)
         if v == -2 { return 1 }
         let fs = format_rlimit_val(v, rlimit_scale(kind))
-        bsh.sys.write_stdout("$fs\n")
+        bbshell.sys.write_stdout("$fs\n")
         return 0
     }
     let val_arg = args[i]
@@ -6610,21 +6610,21 @@ fn builtin_ulimit(args: Vec<str>) -> i32 needs { bsh.sys.Native } {
             std.Overflow { .. } | std.Malformed { .. } => .None,
         }
         let .Some(n) = parsed else {
-            bsh.sys.write_stderr("bsh: ulimit: $val_arg: invalid number\n")
+            bbshell.sys.write_stderr("bbshell: ulimit: $val_arg: invalid number\n")
             return 1
         }
         n * rlimit_scale(kind)
     }
     let do_soft = if soft || !hard { 1 } else { 0 }
     let do_hard = if hard || !soft { 1 } else { 0 }
-    if bsh.sys.Native.setrlimit_val(kind, target_val, do_soft, do_hard) != 0 {
-        bsh.sys.write_stderr("bsh: ulimit: cannot modify limit\n")
+    if bbshell.sys.Native.setrlimit_val(kind, target_val, do_soft, do_hard) != 0 {
+        bbshell.sys.write_stderr("bbshell: ulimit: cannot modify limit\n")
         return 1
     }
     0
 }
 
-fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.state.ShellState) -> Option<i32> needs { bsh.sys.Native } {
+fn try_builtin(args: Vec<str>, decl_assigns: Vec<bbshell.ast.Assign>, mut st: bbshell.state.ShellState) -> Option<i32> needs { bbshell.sys.Native } {
     let name = args[0]
     if name == ":" || name == "true" { return .Some(0) }
     if name == "false" { return .Some(1) }
@@ -6673,11 +6673,11 @@ fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.st
         }
         let cwd = if !physical {
             let p = st.get_var("PWD") ?? ""
-            if p.len() > 0 { p } else { bsh.sys.getcwd_str() }
+            if p.len() > 0 { p } else { bbshell.sys.getcwd_str() }
         } else {
-            bsh.sys.getcwd_str()
+            bbshell.sys.getcwd_str()
         }
-        bsh.sys.write_stdout("$cwd\n")
+        bbshell.sys.write_stdout("$cwd\n")
         return .Some(0)
     }
     if name == "cd" { return .Some(builtin_cd(args, mut st)) }
@@ -6741,12 +6741,12 @@ fn try_builtin(args: Vec<str>, decl_assigns: Vec<bsh.ast.Assign>, mut st: bsh.st
 // ---- Command execution ----
 
 fn exec_simple(
-    assigns: Vec<bsh.ast.Assign>,
-    words: Vec<bsh.ast.Word>,
-    decl_assigns: Vec<bsh.ast.Assign>,
-    redirs: Vec<bsh.ast.Redir>,
-    mut st: bsh.state.ShellState,
-) -> i32 needs { bsh.sys.Native } {
+    assigns: Vec<bbshell.ast.Assign>,
+    words: Vec<bbshell.ast.Word>,
+    decl_assigns: Vec<bbshell.ast.Assign>,
+    redirs: Vec<bbshell.ast.Redir>,
+    mut st: bbshell.state.ShellState,
+) -> i32 needs { bbshell.sys.Native } {
     let ps_fd_mark = st.proc_subst_fds.len()
     let ps_pid_mark = st.proc_subst_pids.len()
     let code = exec_simple_inner(assigns, words, decl_assigns, redirs, mut st)
@@ -6755,12 +6755,12 @@ fn exec_simple(
 }
 
 fn exec_simple_inner(
-    assigns: Vec<bsh.ast.Assign>,
-    words: Vec<bsh.ast.Word>,
-    decl_assigns: Vec<bsh.ast.Assign>,
-    redirs: Vec<bsh.ast.Redir>,
-    mut st: bsh.state.ShellState,
-) -> i32 needs { bsh.sys.Native } {
+    assigns: Vec<bbshell.ast.Assign>,
+    words: Vec<bbshell.ast.Word>,
+    decl_assigns: Vec<bbshell.ast.Assign>,
+    redirs: Vec<bbshell.ast.Redir>,
+    mut st: bbshell.state.ShellState,
+) -> i32 needs { bbshell.sys.Native } {
     let can_exec_direct = st.exec_direct
     st.exec_direct = false
     st.glob_failed = false
@@ -6809,7 +6809,7 @@ fn exec_simple_inner(
             line.push(a)
         }
         line.push("\n")
-        bsh.sys.write_stderr(line)
+        bbshell.sys.write_stderr(line)
     }
 
     // `exec`: apply redirections permanently to current shell, and optionally replace process
@@ -6830,7 +6830,7 @@ fn exec_simple_inner(
                 continue
             }
             if a.starts_with("-") && a.len() > 1 {
-                bsh.sys.write_stderr("bsh: exec: $a: invalid option\n")
+                bbshell.sys.write_stderr("bbshell: exec: $a: invalid option\n")
                 return 2
             }
             break
@@ -6847,7 +6847,7 @@ fn exec_simple_inner(
             sub.push(args[k].clone())
             k = k + 1
         }
-        let ec = bsh.sys.exec_argv(sub)
+        let ec = bbshell.sys.exec_argv(sub)
         st.should_exit = true
         st.exit_code = ec
         return ec
@@ -6972,70 +6972,70 @@ fn exec_simple_inner(
 
     // Tail-exec directly without extra fork when sole external command in background subshell
     if can_exec_direct && st.traps.len() == 0 && !st.interactive {
-        bsh.sys.Native.reset_child_signals()
+        bbshell.sys.Native.reset_child_signals()
         let idx: u64 = 0
         while idx < temp_names.len() {
-            let _ = bsh.sys.Native.setenv(temp_names[idx], temp_vals[idx])
+            let _ = bbshell.sys.Native.setenv(temp_names[idx], temp_vals[idx])
             idx = idx + 1
         }
         let dummy = RedirGuard.new()
         if !apply_redirs(redirs, mut st, mut dummy, false) {
-            bsh.sys.Native.exit_now(1)
+            bbshell.sys.Native.exit_now(1)
         }
-        let err_code = bsh.sys.exec_argv(args)
-        bsh.sys.Native.exit_now(err_code)
+        let err_code = bbshell.sys.exec_argv(args)
+        bbshell.sys.Native.exit_now(err_code)
         return err_code
     }
 
     // External command via fork + execvp (with interactive job control when TTY)
-    let pid = bsh.sys.Native.fork()
+    let pid = bbshell.sys.Native.fork()
     if pid < 0 {
-        bsh.sys.write_stderr("bsh: fork failed\n")
+        bbshell.sys.write_stderr("bbshell: fork failed\n")
         return 1
     }
-    let use_job_tty = st.interactive && st.shell_pgid > 0 && bsh.sys.Native.isatty(0) != 0
+    let use_job_tty = st.interactive && st.shell_pgid > 0 && bbshell.sys.Native.isatty(0) != 0
     if pid == 0 {
         if use_job_tty {
-            let mypid = bsh.sys.Native.getpid()
-            let _ = bsh.sys.Native.setpgid(mypid, mypid)
-            let _ = bsh.sys.Native.tcsetpgrp(0, mypid)
+            let mypid = bbshell.sys.Native.getpid()
+            let _ = bbshell.sys.Native.setpgid(mypid, mypid)
+            let _ = bbshell.sys.Native.tcsetpgrp(0, mypid)
         }
-        bsh.sys.Native.reset_child_signals()
+        bbshell.sys.Native.reset_child_signals()
         let idx: u64 = 0
         while idx < temp_names.len() {
-            let _ = bsh.sys.Native.setenv(temp_names[idx], temp_vals[idx])
+            let _ = bbshell.sys.Native.setenv(temp_names[idx], temp_vals[idx])
             idx = idx + 1
         }
         let dummy = RedirGuard.new()
         if !apply_redirs(redirs, mut st, mut dummy, false) {
-            bsh.sys.Native.exit_now(1)
+            bbshell.sys.Native.exit_now(1)
         }
-        let err_code = bsh.sys.exec_argv(args)
-        bsh.sys.Native.exit_now(err_code)
+        let err_code = bbshell.sys.exec_argv(args)
+        bbshell.sys.Native.exit_now(err_code)
         return err_code
     }
     if use_job_tty {
-        let _ = bsh.sys.Native.setpgid(pid, pid)
-        let _ = bsh.sys.Native.tcsetpgrp(0, pid)
+        let _ = bbshell.sys.Native.setpgid(pid, pid)
+        let _ = bbshell.sys.Native.tcsetpgrp(0, pid)
         let kind: i32 = 0
         let code: i32 = 0
-        let _ = bsh.sys.Native.waitpid_opts(pid, 0, 1, mut kind, mut code)
+        let _ = bbshell.sys.Native.waitpid_opts(pid, 0, 1, mut kind, mut code)
         if st.shell_pgid > 0 {
-            let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+            let _ = bbshell.sys.Native.tcsetpgrp(0, st.shell_pgid)
         }
         if kind == 3 {
             let label = std.text.join(args, " ")
             let jid = st.add_job(pid, label, .Stopped)
-            bsh.sys.write_stderr("\n[$jid]+  Stopped  $label\n")
+            bbshell.sys.write_stderr("\n[$jid]+  Stopped  $label\n")
             return code
         }
         return code
     }
-    let status = bsh.sys.Native.waitpid(pid)
+    let status = bbshell.sys.Native.waitpid(pid)
     if status < 0 { 1 } else { status }
 }
 
-fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, merge_stderr: Vec<bool>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn exec_pipeline(negated: bool, cmds: Vec<bbshell.ast.Cmd>, merge_stderr: Vec<bool>, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let n = cmds.len()
     if n == 0 { return 0 }
     if n == 1 {
@@ -7055,47 +7055,47 @@ fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, merge_stderr: Vec<bool>,
         let is_last = i + 1 == n
         let pipe_fds: [i32; 2] = [-1, -1]
         if !is_last {
-            if bsh.sys.Native.pipe(mut pipe_fds) != 0 {
-                if prev_read >= 0 { let _ = bsh.sys.Native.close(prev_read) }
+            if bbshell.sys.Native.pipe(mut pipe_fds) != 0 {
+                if prev_read >= 0 { let _ = bbshell.sys.Native.close(prev_read) }
                 return 1
             }
         }
-        let pid = bsh.sys.Native.fork()
+        let pid = bbshell.sys.Native.fork()
         if pid < 0 {
-            if prev_read >= 0 { let _ = bsh.sys.Native.close(prev_read) }
+            if prev_read >= 0 { let _ = bbshell.sys.Native.close(prev_read) }
             if !is_last {
-                let _ = bsh.sys.Native.close(pipe_fds[0])
-                let _ = bsh.sys.Native.close(pipe_fds[1])
+                let _ = bbshell.sys.Native.close(pipe_fds[0])
+                let _ = bbshell.sys.Native.close(pipe_fds[1])
             }
             return 1
         }
         if pid == 0 {
-            bsh.sys.Native.reset_child_signals()
+            bbshell.sys.Native.reset_child_signals()
             st.interactive = false
             st.shell_pgid = 0
             st.subshell_level = st.subshell_level + 1
             if prev_read >= 0 {
-                let _ = bsh.sys.Native.dup2(prev_read, 0)
-                let _ = bsh.sys.Native.close(prev_read)
+                let _ = bbshell.sys.Native.dup2(prev_read, 0)
+                let _ = bbshell.sys.Native.close(prev_read)
             }
             if !is_last {
-                let _ = bsh.sys.Native.close(pipe_fds[0])
-                let _ = bsh.sys.Native.dup2(pipe_fds[1], 1)
+                let _ = bbshell.sys.Native.close(pipe_fds[0])
+                let _ = bbshell.sys.Native.dup2(pipe_fds[1], 1)
                 if i < merge_stderr.len() && merge_stderr[i] {
-                    let _ = bsh.sys.Native.dup2(pipe_fds[1], 2)
+                    let _ = bbshell.sys.Native.dup2(pipe_fds[1], 2)
                 }
-                let _ = bsh.sys.Native.close(pipe_fds[1])
+                let _ = bbshell.sys.Native.close(pipe_fds[1])
             }
             let code = exec_cmd(mut st, cmds[i])
-            bsh.sys.Native.exit_now(code)
+            bbshell.sys.Native.exit_now(code)
             return code
         }
         pids.push(pid)
         if prev_read >= 0 {
-            let _ = bsh.sys.Native.close(prev_read)
+            let _ = bbshell.sys.Native.close(prev_read)
         }
         if !is_last {
-            let _ = bsh.sys.Native.close(pipe_fds[1])
+            let _ = bbshell.sys.Native.close(pipe_fds[1])
             prev_read = pipe_fds[0]
         } else {
             prev_read = -1
@@ -7108,8 +7108,8 @@ fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, merge_stderr: Vec<bool>,
         let guard = RedirGuard.new()
         guard.save_fd(0)
         if prev_read >= 0 {
-            let _ = bsh.sys.Native.dup2(prev_read, 0)
-            let _ = bsh.sys.Native.close(prev_read)
+            let _ = bbshell.sys.Native.dup2(prev_read, 0)
+            let _ = bbshell.sys.Native.close(prev_read)
             prev_read = -1
         }
         lastpipe_code = exec_cmd(mut st, cmds[n - 1])
@@ -7118,7 +7118,7 @@ fn exec_pipeline(negated: bool, cmds: Vec<bsh.ast.Cmd>, merge_stderr: Vec<bool>,
 
     let codes = Vec.new<i32>()
     for p in pids {
-        let s = bsh.sys.Native.waitpid(p)
+        let s = bbshell.sys.Native.waitpid(p)
         codes.push(if s < 0 { 1 } else { s })
     }
     if use_lastpipe {
@@ -7159,7 +7159,7 @@ fn escape_ere_chars(s: str) -> str {
 }
 
 /// Expands RHS of `[[ s =~ re ]]`: quoted parts are escaped as literal regex text, unquoted parts remain ERE.
-fn expand_word_regex(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_word_regex(w: bbshell.ast.Word, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let out = ""
     for p in w.parts {
         match p {
@@ -7178,7 +7178,7 @@ fn expand_word_regex(w: bsh.ast.Word, mut st: bsh.state.ShellState) -> str needs
 }
 
 /// Evaluates a bash `[[ ... ]]` conditional expression. Returns 0 (true), 1 (false), or 2 (error).
-fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn eval_cond_expr(expr: bbshell.ast.CondExpr, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     match expr {
         .Not(inner) => {
             let c = eval_cond_expr(inner.view(), mut st)
@@ -7204,7 +7204,7 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
                 v.len() > 0
             } else if op == "-t" {
                 let fd = std.num.parse_i64(v.trim()) ?? -1i64
-                fd >= 0 && bsh.sys.Native.isatty(fd.to_i32()) != 0
+                fd >= 0 && bbshell.sys.Native.isatty(fd.to_i32()) != 0
             } else if op == "-v" {
                 var_or_elem_is_set(v, mut st)
             } else {
@@ -7216,17 +7216,17 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
             let lv = expand_word_single(lhs, mut st)
             if op == "==" || op == "=" {
                 let pat = expand_word_pattern(rhs, mut st)
-                let mopts = bsh.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: true }
-                return if bsh.pattern.match_pattern_with(pat, lv, mopts) { 0 } else { 1 }
+                let mopts = bbshell.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: true }
+                return if bbshell.pattern.match_pattern_with(pat, lv, mopts) { 0 } else { 1 }
             }
             if op == "!=" {
                 let pat = expand_word_pattern(rhs, mut st)
-                let mopts = bsh.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: true }
-                return if bsh.pattern.match_pattern_with(pat, lv, mopts) { 1 } else { 0 }
+                let mopts = bbshell.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: true }
+                return if bbshell.pattern.match_pattern_with(pat, lv, mopts) { 1 } else { 0 }
             }
             if op == "=~" {
                 let pat = expand_word_regex(rhs, mut st)
-                let m = bsh.regex.match_ere(lv, pat, st.opt_nocasematch)
+                let m = bbshell.regex.match_ere(lv, pat, st.opt_nocasematch)
                 if m.0 == 1 {
                     let _ = st.set_indexed_array("BASH_REMATCH", m.1)
                     return 0
@@ -7244,17 +7244,17 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
                 return if std.bytes.cmp(lv, rv) == .Greater { 0 } else { 1 }
             }
             if op == "-nt" {
-                return if bsh.sys.Native.stat_cmp(lv, rv, 0) != 0 { 0 } else { 1 }
+                return if bbshell.sys.Native.stat_cmp(lv, rv, 0) != 0 { 0 } else { 1 }
             }
             if op == "-ot" {
-                return if bsh.sys.Native.stat_cmp(lv, rv, 1) != 0 { 0 } else { 1 }
+                return if bbshell.sys.Native.stat_cmp(lv, rv, 1) != 0 { 0 } else { 1 }
             }
             if op == "-ef" {
-                return if bsh.sys.Native.stat_cmp(lv, rv, 2) != 0 { 0 } else { 1 }
+                return if bbshell.sys.Native.stat_cmp(lv, rv, 2) != 0 { 0 } else { 1 }
             }
             if op == "-eq" || op == "-ne" || op == "-lt" || op == "-le" || op == "-gt" || op == "-ge" {
-                let a = bsh.arith.eval(lv, mut st) ?? 0i64
-                let b = bsh.arith.eval(rv, mut st) ?? 0i64
+                let a = bbshell.arith.eval(lv, mut st) ?? 0i64
+                let b = bbshell.arith.eval(rv, mut st) ?? 0i64
                 let ok = if op == "-eq" { a == b }
                     else if op == "-ne" { a != b }
                     else if op == "-lt" { a < b }
@@ -7268,7 +7268,7 @@ fn eval_cond_expr(expr: bsh.ast.CondExpr, mut st: bsh.state.ShellState) -> i32 n
     }
 }
 
-pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { bsh.sys.Native } {
+pub fn exec_cmd(mut st: bbshell.state.ShellState, cmd: bbshell.ast.Cmd) -> i32 needs { bbshell.sys.Native } {
     if st.stopping() {
         return st.last_status
     }
@@ -7336,15 +7336,15 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
             cur
         },
         .Background { cmd: bg_cmd } => {
-            let pid = bsh.sys.Native.fork()
+            let pid = bbshell.sys.Native.fork()
             if pid < 0 {
-                bsh.sys.write_stderr("bsh: fork failed\n")
+                bbshell.sys.write_stderr("bbshell: fork failed\n")
                 1
             } else if pid == 0 {
-                let mypid = bsh.sys.Native.getpid()
-                let _ = bsh.sys.Native.setpgid(mypid, mypid)
-                bsh.sys.Native.reset_child_signals()
-                bsh.sys.Native.close_saved_fds()
+                let mypid = bbshell.sys.Native.getpid()
+                let _ = bbshell.sys.Native.setpgid(mypid, mypid)
+                bbshell.sys.Native.reset_child_signals()
+                bbshell.sys.Native.close_saved_fds()
                 st.interactive = false
                 st.shell_pgid = 0
                 st.traps.clear()
@@ -7354,22 +7354,22 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 let c = exec_cmd(mut st, bg_cmd.view())
                 let fc = if st.should_exit { st.exit_code } else { c }
                 run_exit_trap(mut st)
-                bsh.sys.Native.exit_now(fc)
+                bbshell.sys.Native.exit_now(fc)
                 fc
             } else {
-                let _ = bsh.sys.Native.setpgid(pid, pid)
+                let _ = bbshell.sys.Native.setpgid(pid, pid)
                 st.last_bg_pid = pid
                 let jid = st.add_job(pid, "job", .Running)
                 if st.interactive {
-                    bsh.sys.write_stderr("[$jid] $pid\n")
+                    bbshell.sys.write_stderr("[$jid] $pid\n")
                 }
                 0
             }
         },
         .Time { posix, cmd: timed_cmd } => {
-            let t0 = bsh.sys.Native.time_ms()
+            let t0 = bbshell.sys.Native.time_ms()
             let c = exec_cmd(mut st, timed_cmd.view())
-            let t1 = bsh.sys.Native.time_ms()
+            let t1 = bbshell.sys.Native.time_ms()
             let elapsed = if t1 >= t0 { t1 - t0 } else { 0i64 }
             let secs = elapsed / 1000
             let ms = elapsed % 1000
@@ -7380,7 +7380,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 let cs_str = ""
                 if cs < 10 { cs_str.push("0") }
                 std.text.push_i64(mut cs_str, cs)
-                bsh.sys.write_stderr("real $s_str.$cs_str\nuser 0.00\nsys 0.00\n")
+                bbshell.sys.write_stderr("real $s_str.$cs_str\nuser 0.00\nsys 0.00\n")
             } else {
                 let mins = secs / 60
                 let rem_s = secs % 60
@@ -7392,33 +7392,33 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 if ms < 100 { ms_str.push("0") }
                 if ms < 10 { ms_str.push("0") }
                 std.text.push_i64(mut ms_str, ms)
-                bsh.sys.write_stderr("\nreal\t${m_str}m${s_str}.${ms_str}s\nuser\t0m0.000s\nsys\t0m0.000s\n")
+                bbshell.sys.write_stderr("\nreal\t${m_str}m${s_str}.${ms_str}s\nuser\t0m0.000s\nsys\t0m0.000s\n")
             }
             c
         },
         .Subshell { body, redirs } => {
             check_errexit = true
-            let pid = bsh.sys.Native.fork()
+            let pid = bbshell.sys.Native.fork()
             if pid < 0 {
                 1
             } else if pid == 0 {
-                bsh.sys.Native.reset_child_signals()
-                bsh.sys.Native.close_saved_fds()
+                bbshell.sys.Native.reset_child_signals()
+                bbshell.sys.Native.close_saved_fds()
                 st.interactive = false
                 st.shell_pgid = 0
                 st.subshell_level = st.subshell_level + 1
                 st.traps.clear()
                 let dummy = RedirGuard.new()
                 if !apply_redirs(redirs, mut st, mut dummy, false) {
-                    bsh.sys.Native.exit_now(1)
+                    bbshell.sys.Native.exit_now(1)
                 }
                 let c = exec_cmd(mut st, body.view())
                 let fc = if st.should_exit { st.exit_code } else { c }
                 run_exit_trap(mut st)
-                bsh.sys.Native.exit_now(fc)
+                bbshell.sys.Native.exit_now(fc)
                 fc
             } else {
-                let s = bsh.sys.Native.waitpid(pid)
+                let s = bbshell.sys.Native.waitpid(pid)
                 if s < 0 { 1 } else { s }
             }
         },
@@ -7525,17 +7525,17 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                             while mi < items.len() {
                                 let num_s = ""
                                 std.text.push_u64(mut num_s, mi + 1)
-                                bsh.sys.write_stderr("$num_s) ${items[mi]}\n")
+                                bbshell.sys.write_stderr("$num_s) ${items[mi]}\n")
                                 mi = mi + 1
                             }
                             print_menu = false
                         }
                         let ps3 = st.get_var("PS3") ?? "#? "
-                        bsh.sys.write_stderr(ps3)
+                        bbshell.sys.write_stderr(ps3)
                         let line = std.bytes.Bytes.new()
                         let eof = false
                         loop {
-                            let r = bsh.sys.Native.read_byte_timeout(0, -1)
+                            let r = bbshell.sys.Native.read_byte_timeout(0, -1)
                             if r < 0 { eof = true; break }
                             let b = (r & 255).to_u8()
                             if b == '\n' { break }
@@ -7622,7 +7622,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 if init.trim().len() > 0 {
                     let _ = try { eval_arith_expanded(init, mut st)? } catch {
                         e => {
-                            bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                            bbshell.sys.write_stderr("bbshell: arithmetic error: $e\n")
                             arith_err = true
                             0i64
                         }
@@ -7636,7 +7636,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                     } else {
                         let cv = try { eval_arith_expanded(cond, mut st)? } catch {
                             e => {
-                                bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                                bbshell.sys.write_stderr("bbshell: arithmetic error: $e\n")
                                 arith_err = true
                                 0i64
                             }
@@ -7663,7 +7663,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                     if step.trim().len() > 0 {
                         let _ = try { eval_arith_expanded(step, mut st)? } catch {
                             e => {
-                                bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                                bbshell.sys.write_stderr("bbshell: arithmetic error: $e\n")
                                 arith_err = true
                                 0i64
                             }
@@ -7693,7 +7693,7 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                     if v != 0 { 0 } else { 1 }
                 } catch {
                     e => {
-                        bsh.sys.write_stderr("bsh: arithmetic error: $e\n")
+                        bbshell.sys.write_stderr("bbshell: arithmetic error: $e\n")
                         1
                     }
                 }
@@ -7724,13 +7724,13 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
                 let subject = expand_word_single(word, mut st)
                 let res: i32 = 0
                 let fallthrough = false
-                let mopts = bsh.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: st.opt_extglob }
+                let mopts = bbshell.pattern.MatchOpts { nocase: st.opt_nocasematch, extglob: st.opt_extglob }
                 for arm in arms {
                     let hit = fallthrough
                     if !hit {
                         for pat_w in arm.patterns {
                             let pat = expand_word_pattern(pat_w, mut st)
-                            if bsh.pattern.match_pattern_with(pat, subject, mopts) {
+                            if bbshell.pattern.match_pattern_with(pat, subject, mopts) {
                                 hit = true
                                 break
                             }
@@ -7771,53 +7771,53 @@ pub fn exec_cmd(mut st: bsh.state.ShellState, cmd: bsh.ast.Cmd) -> i32 needs { b
     code
 }
 
-fn exec_coproc(name: str, body: bsh.ast.Cmd, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
+fn exec_coproc(name: str, body: bbshell.ast.Cmd, mut st: bbshell.state.ShellState) -> i32 needs { bbshell.sys.Native } {
     let p_in: [i32; 2] = [0, 0]
     let p_out: [i32; 2] = [0, 0]
-    if bsh.sys.Native.pipe(mut p_in) != 0 {
-        bsh.sys.write_stderr("bsh: coproc: pipe failed\n")
+    if bbshell.sys.Native.pipe(mut p_in) != 0 {
+        bbshell.sys.write_stderr("bbshell: coproc: pipe failed\n")
         return 1
     }
-    if bsh.sys.Native.pipe(mut p_out) != 0 {
-        let _ = bsh.sys.Native.close(p_in[0])
-        let _ = bsh.sys.Native.close(p_in[1])
-        bsh.sys.write_stderr("bsh: coproc: pipe failed\n")
+    if bbshell.sys.Native.pipe(mut p_out) != 0 {
+        let _ = bbshell.sys.Native.close(p_in[0])
+        let _ = bbshell.sys.Native.close(p_in[1])
+        bbshell.sys.write_stderr("bbshell: coproc: pipe failed\n")
         return 1
     }
-    let pid = bsh.sys.Native.fork()
+    let pid = bbshell.sys.Native.fork()
     if pid < 0 {
-        let _ = bsh.sys.Native.close(p_in[0])
-        let _ = bsh.sys.Native.close(p_in[1])
-        let _ = bsh.sys.Native.close(p_out[0])
-        let _ = bsh.sys.Native.close(p_out[1])
-        bsh.sys.write_stderr("bsh: coproc: fork failed\n")
+        let _ = bbshell.sys.Native.close(p_in[0])
+        let _ = bbshell.sys.Native.close(p_in[1])
+        let _ = bbshell.sys.Native.close(p_out[0])
+        let _ = bbshell.sys.Native.close(p_out[1])
+        bbshell.sys.write_stderr("bbshell: coproc: fork failed\n")
         return 1
     }
     if pid == 0 {
-        bsh.sys.Native.reset_child_signals()
+        bbshell.sys.Native.reset_child_signals()
         st.interactive = false
         st.shell_pgid = 0
         st.subshell_level = st.subshell_level + 1
         st.traps.clear()
-        let _ = bsh.sys.Native.close(p_in[1])
-        let _ = bsh.sys.Native.close(p_out[0])
+        let _ = bbshell.sys.Native.close(p_in[1])
+        let _ = bbshell.sys.Native.close(p_out[0])
         if p_in[0] != 0 {
-            let _ = bsh.sys.Native.dup2(p_in[0], 0)
-            let _ = bsh.sys.Native.close(p_in[0])
+            let _ = bbshell.sys.Native.dup2(p_in[0], 0)
+            let _ = bbshell.sys.Native.close(p_in[0])
         }
         if p_out[1] != 1 {
-            let _ = bsh.sys.Native.dup2(p_out[1], 1)
-            let _ = bsh.sys.Native.close(p_out[1])
+            let _ = bbshell.sys.Native.dup2(p_out[1], 1)
+            let _ = bbshell.sys.Native.close(p_out[1])
         }
         let c = exec_cmd(mut st, body)
         let fc = if st.should_exit { st.exit_code } else { c }
         run_exit_trap(mut st)
-        bsh.sys.Native.exit_now(fc)
+        bbshell.sys.Native.exit_now(fc)
         return fc
     }
-    let _ = bsh.sys.Native.close(p_in[0])
-    let _ = bsh.sys.Native.close(p_out[1])
-    bsh.sys.Native.set_nosigpipe(p_in[1])
+    let _ = bbshell.sys.Native.close(p_in[0])
+    let _ = bbshell.sys.Native.close(p_out[1])
+    bbshell.sys.Native.set_nosigpipe(p_in[1])
     let rfd_s = ""
     std.text.push_i64(mut rfd_s, p_out[0].to_i64())
     let wfd_s = ""
@@ -7853,7 +7853,7 @@ priv fn ends_with_line_cont(s: str) -> bool {
 /// Evaluates a shell script incrementally (top-level command by top-level command), matching GNU Bash:
 /// aliases defined on earlier lines take effect on later lines, and a syntax error later in the script
 /// does not prevent earlier commands from executing.
-pub fn eval_script_streaming(mut st: bsh.state.ShellState, src: str) -> i32 needs { bsh.sys.Native } {
+pub fn eval_script_streaming(mut st: bbshell.state.ShellState, src: str) -> i32 needs { bbshell.sys.Native } {
     if st.noexec {
         return eval_str(mut st, src)
     }
@@ -7887,26 +7887,26 @@ pub fn eval_script_streaming(mut st: bsh.state.ShellState, src: str) -> i32 need
         }
 
         let expanded = if st.opt_expand_aliases && st.aliases.len() > 0 {
-            bsh.alias.expand(buf, st.aliases)
+            bbshell.alias.expand(buf, st.aliases)
         } else {
             buf.clone()
         }
-        let parsed: Option<bsh.ast.Cmd> = try {
-            .Some(bsh.parser.parse_from_line(expanded, chunk_start_line, !is_last)?)
+        let parsed: Option<bbshell.ast.Cmd> = try {
+            .Some(bbshell.parser.parse_from_line(expanded, chunk_start_line, !is_last)?)
         } catch {
-            bsh.lexer.LexError { msg, pos, incomplete } => {
+            bbshell.lexer.LexError { msg, pos, incomplete } => {
                 if incomplete && !is_last {
                     continue
                 }
-                bsh.sys.write_stderr("bsh: syntax error at $pos: $msg\n")
+                bbshell.sys.write_stderr("bbshell: syntax error at $pos: $msg\n")
                 st.last_status = 2
                 return 2
             },
-            bsh.parser.ParseError { msg, incomplete } => {
+            bbshell.parser.ParseError { msg, incomplete } => {
                 if incomplete && !is_last {
                     continue
                 }
-                bsh.sys.write_stderr("bsh: syntax error: $msg\n")
+                bbshell.sys.write_stderr("bbshell: syntax error: $msg\n")
                 st.last_status = 2
                 return 2
             },
@@ -7921,20 +7921,20 @@ pub fn eval_script_streaming(mut st: bsh.state.ShellState, src: str) -> i32 need
     }
     if buf.trim().len() > 0 {
         let expanded = if st.opt_expand_aliases && st.aliases.len() > 0 {
-            bsh.alias.expand(buf, st.aliases)
+            bbshell.alias.expand(buf, st.aliases)
         } else {
             buf.clone()
         }
         let cmd = try {
-            bsh.parser.parse_from_line(expanded, chunk_start_line, false)?
+            bbshell.parser.parse_from_line(expanded, chunk_start_line, false)?
         } catch {
-            bsh.lexer.LexError { msg, pos, .. } => {
-                bsh.sys.write_stderr("bsh: syntax error at $pos: $msg\n")
+            bbshell.lexer.LexError { msg, pos, .. } => {
+                bbshell.sys.write_stderr("bbshell: syntax error at $pos: $msg\n")
                 st.last_status = 2
                 return 2
             },
-            bsh.parser.ParseError { msg, .. } => {
-                bsh.sys.write_stderr("bsh: syntax error: $msg\n")
+            bbshell.parser.ParseError { msg, .. } => {
+                bbshell.sys.write_stderr("bbshell: syntax error: $msg\n")
                 st.last_status = 2
                 return 2
             },
@@ -7944,22 +7944,22 @@ pub fn eval_script_streaming(mut st: bsh.state.ShellState, src: str) -> i32 need
     last
 }
 
-pub fn eval_str(mut st: bsh.state.ShellState, src: str) -> i32 needs { bsh.sys.Native } {
+pub fn eval_str(mut st: bbshell.state.ShellState, src: str) -> i32 needs { bbshell.sys.Native } {
     let expanded = if st.opt_expand_aliases {
-        bsh.alias.expand(src, st.aliases)
+        bbshell.alias.expand(src, st.aliases)
     } else {
         src.clone()
     }
     let cmd = try {
-        bsh.parser.parse(expanded)?
+        bbshell.parser.parse(expanded)?
     } catch {
-        bsh.lexer.LexError { msg, pos, .. } => {
-            bsh.sys.write_stderr("bsh: syntax error at $pos: $msg\n")
+        bbshell.lexer.LexError { msg, pos, .. } => {
+            bbshell.sys.write_stderr("bbshell: syntax error at $pos: $msg\n")
             st.last_status = 2
             return 2
         },
-        bsh.parser.ParseError { msg, .. } => {
-            bsh.sys.write_stderr("bsh: syntax error: $msg\n")
+        bbshell.parser.ParseError { msg, .. } => {
+            bbshell.sys.write_stderr("bbshell: syntax error: $msg\n")
             st.last_status = 2
             return 2
         },
@@ -7971,8 +7971,8 @@ pub fn eval_str(mut st: bsh.state.ShellState, src: str) -> i32 needs { bsh.sys.N
 }
 
 test "end-to-end shell execution" {
-    provide { bsh.sys.Native } {
-        let st = bsh.state.ShellState.new("bsh")
+    provide { bbshell.sys.Native } {
+        let st = bbshell.state.ShellState.new("bbshell")
         let out = capture_cmd_subst("x=1; sum=0; while [ $$x -le 5 ]; do sum=$$((sum + x)); x=$$((x + 1)); done; echo $$sum", mut st)
         assert out == "15"
 

@@ -1,7 +1,7 @@
 # Shared helper for extracting "scripts" keys from the nearest package.json.
-# Populates the global array `_BSH_PKG_SCRIPTS`.
+# Populates the global array `_BBSHELL_PKG_SCRIPTS`.
 
-_bsh_find_pkg_json() {
+_bbshell_find_pkg_json() {
     local dir="$PWD"
     while [ -n "$dir" ]; do
         if [ -f "$dir/package.json" ]; then
@@ -19,10 +19,10 @@ _bsh_find_pkg_json() {
     return 1
 }
 
-_bsh_pkg_json_scripts() {
-    _BSH_PKG_SCRIPTS=()
+_bbshell_pkg_json_scripts() {
+    _BBSHELL_PKG_SCRIPTS=()
     local pkg
-    pkg="$(_bsh_find_pkg_json)" || return 1
+    pkg="$(_bbshell_find_pkg_json)" || return 1
 
     local in_scripts=0
     local single_line=0
@@ -74,7 +74,7 @@ _bsh_pkg_json_scripts() {
                 case "$after_key" in
                     :*)
                         if [ -n "$key" ]; then
-                            _BSH_PKG_SCRIPTS+=("$key")
+                            _BBSHELL_PKG_SCRIPTS+=("$key")
                         fi
                         ;;
                 esac
@@ -83,7 +83,7 @@ _bsh_pkg_json_scripts() {
     done < "$pkg"
 
     # Fallback for minified single-line package.json
-    if [ "$single_line" -eq 1 ] && [ "${#_BSH_PKG_SCRIPTS[@]}" -eq 0 ]; then
+    if [ "$single_line" -eq 1 ] && [ "${#_BBSHELL_PKG_SCRIPTS[@]}" -eq 0 ]; then
         local out=""
         if command -v node >/dev/null 2>&1; then
             out="$(node -e 'try{const p=require(process.argv[1]);console.log(Object.keys(p.scripts||{}).join("\n"))}catch{}' "$pkg" 2>/dev/null)"
@@ -92,7 +92,7 @@ _bsh_pkg_json_scripts() {
         fi
         while IFS= read -r key; do
             if [ -n "$key" ]; then
-                _BSH_PKG_SCRIPTS+=("$key")
+                _BBSHELL_PKG_SCRIPTS+=("$key")
             fi
         done <<< "$out"
     fi

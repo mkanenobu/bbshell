@@ -1,4 +1,4 @@
-namespace bsh.state
+namespace bbshell.state
 
 @derive(Copy, Eq)
 pub enum JobStatus {
@@ -89,7 +89,7 @@ pub struct ShellState {
     scope_stack: Vec<Map<str, Option<VarCell>>>
     saved_opts_stack: Vec<Option<SavedOpts>>
     saved_opt_pos_stack: Vec<u64>
-    funcs: Map<str, bsh.ast.Cmd>
+    funcs: Map<str, bbshell.ast.Cmd>
     func_stack: Vec<str>
     call_lines: Vec<u64>
     call_files: Vec<str>
@@ -248,7 +248,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         scope_stack: Vec.new<Map<str, Option<VarCell>>>(),
         saved_opts_stack: Vec.new<Option<SavedOpts>>(),
         saved_opt_pos_stack: Vec.new<u64>(),
-        funcs: Map.new<str, bsh.ast.Cmd>(),
+        funcs: Map.new<str, bbshell.ast.Cmd>(),
         func_stack: Vec.new<str>(),
         call_lines: Vec.new<u64>(),
         call_files: Vec.new<str>(),
@@ -340,16 +340,16 @@ pub fn ShellState.resolve_nameref(st: ShellState, name: str) -> str {
     cur
 }
 
-pub fn ShellState.set_nameref(mut st: ShellState, name: str, target: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.set_nameref(mut st: ShellState, name: str, target: str) -> bool needs { bbshell.sys.Native } {
     if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $name: readonly variable\n")
         return false
     }
     st.vars.insert(name.clone(), VarCell { val: .Nameref(target.clone()), readonly: false, exported: false })
     true
 }
 
-pub fn ShellState.sync_funcname(mut st: ShellState) needs { bsh.sys.Native } {
+pub fn ShellState.sync_funcname(mut st: ShellState) needs { bbshell.sys.Native } {
     let n = st.func_stack.len()
     if n == 0 {
         let _ = st.vars.remove("FUNCNAME")
@@ -475,7 +475,7 @@ pub fn ShellState.save_local_opts(mut st: ShellState) {
     }
 }
 
-pub fn ShellState.pop_scope(mut st: ShellState) needs { bsh.sys.Native } {
+pub fn ShellState.pop_scope(mut st: ShellState) needs { bbshell.sys.Native } {
     let opts_opt: Option<Option<SavedOpts>> = try {
         .Some(st.saved_opts_stack.pop()?)
     } catch {
@@ -523,24 +523,24 @@ pub fn ShellState.pop_scope(mut st: ShellState) needs { bsh.sys.Native } {
                 if was_exp {
                     st.exported.insert(k.clone())
                     if scalar_v is .Some(sv) {
-                        let _ = bsh.sys.Native.setenv(k, sv)
+                        let _ = bbshell.sys.Native.setenv(k, sv)
                     }
                 } else {
                     let _ = st.exported.remove(k)
-                    let _ = bsh.sys.Native.unsetenv(k)
+                    let _ = bbshell.sys.Native.unsetenv(k)
                 }
             },
             .None => {
                 let _ = st.vars.remove(k)
                 let _ = st.exported.remove(k)
-                let _ = bsh.sys.Native.unsetenv(k)
+                let _ = bbshell.sys.Native.unsetenv(k)
             },
         }
     }
 }
 
 /// Saves `name` in the current function scope (for `local`) if not already saved there.
-pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bsh.sys.Native } {
+pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bbshell.sys.Native } {
     if st.scope_stack.len() == 0 {
         return
     }
@@ -549,7 +549,7 @@ pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bsh.sys.Nati
         let prev: Option<VarCell> = match st.vars.get_cloned(name) {
             .Some(c) => .Some(move c),
             .None => {
-                match bsh.sys.getenv_opt(name) {
+                match bbshell.sys.getenv_opt(name) {
                     .Some(ev) => .Some(VarCell { val: .Scalar(move ev), readonly: false, exported: true }),
                     .None => .None,
                 }
@@ -559,10 +559,10 @@ pub fn ShellState.mark_local(mut st: ShellState, name: str) needs { bsh.sys.Nati
     }
 }
 
-pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
-    st.start_sec = bsh.sys.Native.time_sec()
-    st.root_pid = bsh.sys.Native.getpid()
-    let cwd = bsh.sys.getcwd_str()
+pub fn ShellState.init_runtime(mut st: ShellState) needs { bbshell.sys.Native } {
+    st.start_sec = bbshell.sys.Native.time_sec()
+    st.root_pid = bbshell.sys.Native.getpid()
+    let cwd = bbshell.sys.getcwd_str()
     if cwd.len() > 0 {
         st.export_var("PWD", .Some(move cwd))
     }
@@ -571,7 +571,7 @@ pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
     std.text.push_i64(mut shlvl_s, shlvl)
     st.export_var("SHLVL", .Some(move shlvl_s))
     if st.get_var("BASH").is_none() {
-        st.set_var("BASH", "bsh")
+        st.set_var("BASH", "bbshell")
     }
     if st.get_var("IFS").is_none() {
         st.set_var("IFS", " \t\n")
@@ -582,7 +582,7 @@ pub fn ShellState.init_runtime(mut st: ShellState) needs { bsh.sys.Native } {
     bvi.elems.insert(2i64, "0")
     bvi.elems.insert(3i64, "1")
     bvi.elems.insert(4i64, "release")
-    bvi.elems.insert(5i64, "bsh")
+    bvi.elems.insert(5i64, "bbshell")
     bvi.max_key = 5
     st.vars.insert("BASH_VERSINFO", VarCell { val: .Indexed(move bvi), readonly: false, exported: false })
 }
@@ -598,7 +598,7 @@ pub fn ShellState.var_names_with_prefix(st: ShellState, prefix: str) -> Vec<str>
     out
 }
 
-pub fn ShellState.var_is_set(st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.var_is_set(st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     let resolved = st.resolve_nameref(name)
     if resolved == "BASH_VERSION" || resolved == "LINENO" || resolved == "SECONDS"
         || resolved == "RANDOM" || resolved == "UID" || resolved == "EUID"
@@ -615,7 +615,7 @@ pub fn ShellState.var_is_set(st: ShellState, name: str) -> bool needs { bsh.sys.
             .Nameref(_) => false,
         }
     }
-    bsh.sys.getenv_opt(resolved).is_some()
+    bbshell.sys.getenv_opt(resolved).is_some()
 }
 
 pub fn ShellState.is_integer_var(st: ShellState, name: str) -> bool {
@@ -633,7 +633,7 @@ pub struct VarAttrFlags {
     upper: bool = false
 }
 
-pub fn ShellState.set_var_attrs(mut st: ShellState, name: str, flags: VarAttrFlags) needs { bsh.sys.Native } {
+pub fn ShellState.set_var_attrs(mut st: ShellState, name: str, flags: VarAttrFlags) needs { bbshell.sys.Native } {
     let resolved = st.resolve_nameref(name)
     if st.vars.remove(resolved) is .Some(cell) {
         let c = cell
@@ -683,17 +683,17 @@ pub fn ShellState.clear_var_attrs(mut st: ShellState, name: str, flags: VarAttrF
     }
 }
 
-pub fn ShellState.unexport_var(mut st: ShellState, name: str) needs { bsh.sys.Native } {
+pub fn ShellState.unexport_var(mut st: ShellState, name: str) needs { bbshell.sys.Native } {
     let resolved = st.resolve_nameref(name)
     if st.vars.remove(resolved) is .Some(cell) {
         let c = cell
         c.exported = false
         st.vars.insert(resolved.clone(), move c)
-    } else if bsh.sys.getenv_opt(resolved) is .Some(ev) {
+    } else if bbshell.sys.getenv_opt(resolved) is .Some(ev) {
         st.vars.insert(resolved.clone(), VarCell { val: .Scalar(move ev), readonly: false, exported: false })
     }
     let _ = st.exported.remove(resolved)
-    let _ = bsh.sys.Native.unsetenv(resolved)
+    let _ = bbshell.sys.Native.unsetenv(resolved)
 }
 
 pub fn ShellState.is_readonly(st: ShellState, name: str) -> bool {
@@ -703,12 +703,12 @@ pub fn ShellState.is_readonly(st: ShellState, name: str) -> bool {
     }
 }
 
-pub fn ShellState.set_readonly(mut st: ShellState, name: str) needs { bsh.sys.Native } {
+pub fn ShellState.set_readonly(mut st: ShellState, name: str) needs { bbshell.sys.Native } {
     if st.vars.get_cloned(name) is .Some(cell) {
         let c = cell
         c.readonly = true
         st.vars.insert(name.clone(), move c)
-    } else if bsh.sys.getenv_opt(name) is .Some(ev) {
+    } else if bbshell.sys.getenv_opt(name) is .Some(ev) {
         st.vars.insert(name.clone(), VarCell { val: .Scalar(move ev), readonly: true, exported: true })
     } else {
         st.vars.insert(name.clone(), VarCell { val: .Scalar(""), readonly: true, exported: false })
@@ -731,14 +731,14 @@ pub fn ShellState.is_array(st: ShellState, name: str) -> bool {
     }
 }
 
-pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.sys.Native } {
+pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bbshell.sys.Native } {
     let resolved = st.resolve_nameref(name)
     if resolved == "BASH_VERSION" {
-        return .Some("5.2.0(1)-bsh")
+        return .Some("5.2.0(1)-bbshell")
     }
     if resolved == "BASHPID" {
         let s = ""
-        std.text.push_i64(mut s, bsh.sys.Native.getpid().to_i64())
+        std.text.push_i64(mut s, bbshell.sys.Native.getpid().to_i64())
         return .Some(move s)
     }
     if resolved == "BASH_SUBSHELL" {
@@ -747,18 +747,18 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
         return .Some(move s)
     }
     if resolved == "OSTYPE" {
-        return .Some(bsh.sys.ostype_str())
+        return .Some(bbshell.sys.ostype_str())
     }
     if resolved == "HOSTNAME" {
-        return .Some(bsh.sys.gethostname_str())
+        return .Some(bbshell.sys.gethostname_str())
     }
     if resolved == "EPOCHSECONDS" {
         let s = ""
-        std.text.push_i64(mut s, bsh.sys.Native.time_sec())
+        std.text.push_i64(mut s, bbshell.sys.Native.time_sec())
         return .Some(move s)
     }
     if resolved == "EPOCHREALTIME" {
-        let ms = bsh.sys.Native.time_ms()
+        let ms = bbshell.sys.Native.time_ms()
         let sec = ms / 1000
         let rem = ms % 1000
         let s = ""
@@ -777,16 +777,16 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
     }
     if resolved == "UID" {
         let s = ""
-        std.text.push_i64(mut s, bsh.sys.Native.getuid().to_i64())
+        std.text.push_i64(mut s, bbshell.sys.Native.getuid().to_i64())
         return .Some(move s)
     }
     if resolved == "EUID" {
         let s = ""
-        std.text.push_i64(mut s, bsh.sys.Native.geteuid().to_i64())
+        std.text.push_i64(mut s, bbshell.sys.Native.geteuid().to_i64())
         return .Some(move s)
     }
     if resolved == "SECONDS" {
-        let now = bsh.sys.Native.time_sec()
+        let now = bbshell.sys.Native.time_sec()
         let base = if st.start_sec == 0 { now } else { st.start_sec }
         let elapsed = if now >= base { now - base } else { 0i64 }
         let s = ""
@@ -811,14 +811,14 @@ pub fn ShellState.get_var(st: ShellState, name: str) -> Option<str> needs { bsh.
             .Nameref(_) => .None,
         }
     }
-    bsh.sys.getenv_opt(resolved)
+    bbshell.sys.getenv_opt(resolved)
 }
 
-pub fn ShellState.set_var(mut st: ShellState, name: str, val: str) needs { bsh.sys.Native } {
+pub fn ShellState.set_var(mut st: ShellState, name: str, val: str) needs { bbshell.sys.Native } {
     let _ = st.set_var_checked(name, val)
 }
 
-pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bool needs { bbshell.sys.Native } {
     let resolved = st.resolve_nameref(name)
     if resolved == "RANDOM" {
         let seed = std.num.parse_u64(val.trim()) ?? 1u64
@@ -827,7 +827,7 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
     }
     if resolved == "SECONDS" {
         let offset = std.num.parse_i64(val.trim()) ?? 0i64
-        st.start_sec = bsh.sys.Native.time_sec() - offset
+        st.start_sec = bbshell.sys.Native.time_sec() - offset
         return true
     }
     if resolved == "OPTIND" {
@@ -839,7 +839,7 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
     let is_upp = false
     if st.vars.get_view(resolved) is .Some(existing) {
         if existing.readonly {
-            bsh.sys.write_stderr("bsh: $resolved: readonly variable\n")
+            bbshell.sys.write_stderr("bbshell: $resolved: readonly variable\n")
             return false
         }
         exp = existing.exported
@@ -847,7 +847,7 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
         is_low = existing.lower
         is_upp = existing.upper
     } else {
-        exp = st.exported.contains(resolved) || bsh.sys.getenv_opt(resolved).is_some()
+        exp = st.exported.contains(resolved) || bbshell.sys.getenv_opt(resolved).is_some()
     }
     if st.allexport {
         exp = true
@@ -863,14 +863,14 @@ pub fn ShellState.set_var_checked(mut st: ShellState, name: str, val: str) -> bo
     })
     if exp {
         st.exported.insert(resolved.clone())
-        let _ = bsh.sys.Native.setenv(resolved, stored)
+        let _ = bbshell.sys.Native.setenv(resolved, stored)
     }
     true
 }
 
-pub fn ShellState.declare_indexed(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.declare_indexed(mut st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $name: readonly variable\n")
         return false
     }
     let exported = false
@@ -893,9 +893,9 @@ pub fn ShellState.declare_indexed(mut st: ShellState, name: str) -> bool needs {
     true
 }
 
-pub fn ShellState.declare_assoc(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.declare_assoc(mut st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $name: readonly variable\n")
         return false
     }
     let exported = false
@@ -913,10 +913,10 @@ pub fn ShellState.declare_assoc(mut st: ShellState, name: str) -> bool needs { b
     true
 }
 
-pub fn ShellState.clear_assoc_array(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.clear_assoc_array(mut st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     let exported = false
@@ -945,10 +945,10 @@ pub fn ShellState.indexed_next_key(st: ShellState, name: str) -> i64 {
     }
 }
 
-pub fn ShellState.clear_indexed_array(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.clear_indexed_array(mut st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     let exported = false
@@ -965,10 +965,10 @@ pub fn ShellState.clear_indexed_array(mut st: ShellState, name: str) -> bool nee
     true
 }
 
-pub fn ShellState.set_indexed_array(mut st: ShellState, name: str, items: Vec<str>) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.set_indexed_array(mut st: ShellState, name: str, items: Vec<str>) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     let exported = false
@@ -992,10 +992,10 @@ pub fn ShellState.set_indexed_array(mut st: ShellState, name: str, items: Vec<st
     true
 }
 
-pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec<str>) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec<str>) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     let exported = false
@@ -1032,10 +1032,10 @@ pub fn ShellState.append_indexed_array(mut st: ShellState, name: str, items: Vec
     true
 }
 
-pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val: str, append: bool) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val: str, append: bool) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     let exported = false
@@ -1064,7 +1064,7 @@ pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val:
     let target = resolve_indexed_key(arr, idx)
     if target < 0 {
         st.vars.insert(rname.clone(), VarCell { val: .Indexed(move arr), readonly: false, exported, integer, lower, upper })
-        bsh.sys.write_stderr("bsh: $rname: bad array subscript\n")
+        bbshell.sys.write_stderr("bbshell: $rname: bad array subscript\n")
         return false
     }
     let final_val = if append {
@@ -1085,10 +1085,10 @@ pub fn ShellState.set_indexed_elem(mut st: ShellState, name: str, idx: i64, val:
     true
 }
 
-pub fn ShellState.set_assoc_elem(mut st: ShellState, name: str, key: str, val: str, append: bool) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.set_assoc_elem(mut st: ShellState, name: str, key: str, val: str, append: bool) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     let exported = false
@@ -1130,7 +1130,7 @@ fn resolve_indexed_key(arr: IndexedArray, idx: i64) -> i64 {
     if arr.max_key < 0 { -1 } else { arr.max_key + 1 + idx }
 }
 
-pub fn ShellState.get_indexed_elem(st: ShellState, name: str, idx: i64) -> Option<str> needs { bsh.sys.Native } {
+pub fn ShellState.get_indexed_elem(st: ShellState, name: str, idx: i64) -> Option<str> needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.vars.get_view(rname) is .Some(c) {
         return match c.val {
@@ -1155,7 +1155,7 @@ pub fn ShellState.get_indexed_elem(st: ShellState, name: str, idx: i64) -> Optio
         }
     }
     if idx == 0 || idx == -1 {
-        return bsh.sys.getenv_opt(rname)
+        return bbshell.sys.getenv_opt(rname)
     }
     .None
 }
@@ -1173,7 +1173,7 @@ pub fn ShellState.get_assoc_elem(st: ShellState, name: str, key: str) -> Option<
     .None
 }
 
-pub fn ShellState.array_values(st: ShellState, name: str) -> Vec<str> needs { bsh.sys.Native } {
+pub fn ShellState.array_values(st: ShellState, name: str) -> Vec<str> needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     let out = Vec.new<str>()
     if st.vars.get_view(rname) is .Some(c) {
@@ -1203,13 +1203,13 @@ pub fn ShellState.array_values(st: ShellState, name: str) -> Vec<str> needs { bs
         }
         return out
     }
-    if bsh.sys.getenv_opt(rname) is .Some(ev) {
+    if bbshell.sys.getenv_opt(rname) is .Some(ev) {
         out.push(move ev)
     }
     out
 }
 
-pub fn ShellState.array_keys(st: ShellState, name: str) -> Vec<str> needs { bsh.sys.Native } {
+pub fn ShellState.array_keys(st: ShellState, name: str) -> Vec<str> needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     let out = Vec.new<str>()
     if st.vars.get_view(rname) is .Some(c) {
@@ -1237,13 +1237,13 @@ pub fn ShellState.array_keys(st: ShellState, name: str) -> Vec<str> needs { bsh.
         }
         return out
     }
-    if bsh.sys.getenv_opt(rname).is_some() {
+    if bbshell.sys.getenv_opt(rname).is_some() {
         out.push("0")
     }
     out
 }
 
-pub fn ShellState.array_len(st: ShellState, name: str) -> u64 needs { bsh.sys.Native } {
+pub fn ShellState.array_len(st: ShellState, name: str) -> u64 needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.vars.get_view(rname) is .Some(c) {
         return match c.val {
@@ -1253,13 +1253,13 @@ pub fn ShellState.array_len(st: ShellState, name: str) -> u64 needs { bsh.sys.Na
             .Nameref(_) => 0u64,
         }
     }
-    if bsh.sys.getenv_opt(rname).is_some() { 1u64 } else { 0u64 }
+    if bbshell.sys.getenv_opt(rname).is_some() { 1u64 } else { 0u64 }
 }
 
-pub fn ShellState.unset_elem(mut st: ShellState, name: str, key: str, idx_opt: Option<i64>) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.unset_elem(mut st: ShellState, name: str, key: str, idx_opt: Option<i64>) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: $rname: readonly variable\n")
         return false
     }
     if st.vars.remove(rname) is .Some(c) {
@@ -1294,20 +1294,20 @@ pub fn ShellState.unset_elem(mut st: ShellState, name: str, key: str, idx_opt: O
     true
 }
 
-pub fn ShellState.export_var(mut st: ShellState, name: str, val: Option<str>) needs { bsh.sys.Native } {
+pub fn ShellState.export_var(mut st: ShellState, name: str, val: Option<str>) needs { bbshell.sys.Native } {
     st.exported.insert(name.clone())
     match val {
         .Some(v) => {
             if st.is_readonly(name) {
-                bsh.sys.write_stderr("bsh: $name: readonly variable\n")
+                bbshell.sys.write_stderr("bbshell: $name: readonly variable\n")
                 return
             }
             st.vars.insert(name.clone(), VarCell { val: .Scalar(v.clone()), readonly: false, exported: true })
-            let _ = bsh.sys.Native.setenv(name, v)
+            let _ = bbshell.sys.Native.setenv(name, v)
         },
         .None => {
             if st.get_var(name) is .Some(existing) {
-                let _ = bsh.sys.Native.setenv(name, existing)
+                let _ = bbshell.sys.Native.setenv(name, existing)
                 if st.vars.get_cloned(name) is .Some(c) {
                     let nc = c
                     nc.exported = true
@@ -1318,43 +1318,43 @@ pub fn ShellState.export_var(mut st: ShellState, name: str, val: Option<str>) ne
     }
 }
 
-pub fn ShellState.unset_var(mut st: ShellState, name: str) needs { bsh.sys.Native } {
+pub fn ShellState.unset_var(mut st: ShellState, name: str) needs { bbshell.sys.Native } {
     let _ = st.unset_var_checked(name)
 }
 
-pub fn ShellState.unset_var_checked(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.unset_var_checked(mut st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     let rname = st.resolve_nameref(name)
     if st.is_readonly(rname) {
-        bsh.sys.write_stderr("bsh: unset: $rname: cannot unset: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: unset: $rname: cannot unset: readonly variable\n")
         return false
     }
     let _ = st.vars.remove(rname)
     let _ = st.exported.remove(rname)
-    let _ = bsh.sys.Native.unsetenv(rname)
+    let _ = bbshell.sys.Native.unsetenv(rname)
     true
 }
 
-pub fn ShellState.unset_nameref_itself(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+pub fn ShellState.unset_nameref_itself(mut st: ShellState, name: str) -> bool needs { bbshell.sys.Native } {
     if st.is_readonly(name) {
-        bsh.sys.write_stderr("bsh: unset: $name: cannot unset: readonly variable\n")
+        bbshell.sys.write_stderr("bbshell: unset: $name: cannot unset: readonly variable\n")
         return false
     }
     let _ = st.vars.remove(name)
     true
 }
 
-pub fn ShellState.ifs(st: ShellState) -> str needs { bsh.sys.Native } {
+pub fn ShellState.ifs(st: ShellState) -> str needs { bbshell.sys.Native } {
     st.get_var("IFS") ?? " \t\n"
 }
 
-pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bsh.sys.Native } {
+pub fn ShellState.get_param(st: ShellState, name: str) -> Option<str> needs { bbshell.sys.Native } {
     if name == "?" {
         let s = ""
         std.text.push_i64(mut s, st.last_status.to_i64())
         return .Some(move s)
     }
     if name == "$$" {
-        let pid = if st.root_pid > 0 { st.root_pid } else { bsh.sys.Native.getpid() }
+        let pid = if st.root_pid > 0 { st.root_pid } else { bbshell.sys.Native.getpid() }
         let s = ""
         std.text.push_i64(mut s, pid.to_i64())
         return .Some(move s)

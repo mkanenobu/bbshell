@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Official GNU Bash 5.3 test suite runner comparing bsh vs GNU Bash 5.3.
+"""Official GNU Bash 5.3 test suite runner comparing bbshell vs GNU Bash 5.3.
 
 Runs the GNU Bash `tests/*.tests` scripts corresponding to features implemented
-in bsh, executing each script in an isolated copy of the test directory with
+in bbshell, executing each script in an isolated copy of the test directory with
 `recho`, `zecho`, and `THIS_SH` configured, and comparing stdout + exit status
 against GNU Bash 5.3.
 
@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BSH = os.environ.get("BSH", os.path.join(REPO, "bsh"))
+BBSHELL = os.environ.get("BBSHELL", os.path.join(REPO, "bbshell"))
 BASH = os.environ.get("BASH_REF", "/opt/homebrew/bin/bash")
 if not os.path.exists(BASH):
     BASH = "/bin/bash"
@@ -128,29 +128,29 @@ def main():
         bindir = os.path.join(root, "_bin")
         make_helpers(bindir)
 
-        print(f"GNU Bash 5.3 Official Test Suite Comparison (bsh vs {BASH})")
+        print(f"GNU Bash 5.3 Official Test Suite Comparison (bbshell vs {BASH})")
         print("=" * 78)
-        print(f"{'Test Suite':<24} {'BashRC':>6} {'BshRC':>6} {'Status':>8} {'LineSim':>9}  Notes")
+        print(f"{'Test Suite':<24} {'BashRC':>6} {'BbbshellellRC':>6} {'Status':>8} {'LineSim':>9}  Notes")
         print("-" * 78)
 
         for path in files:
             tname = os.path.basename(path)
             total_suites += 1
-            with tempfile.TemporaryDirectory() as d_bash, tempfile.TemporaryDirectory() as d_bsh:
+            with tempfile.TemporaryDirectory() as d_bash, tempfile.TemporaryDirectory() as d_bbshell:
                 w_bash = os.path.join(d_bash, "t")
-                w_bsh = os.path.join(d_bsh, "t")
+                w_bbshell = os.path.join(d_bbshell, "t")
                 shutil.copytree(TESTS_DIR, w_bash)
-                shutil.copytree(TESTS_DIR, w_bsh)
+                shutil.copytree(TESTS_DIR, w_bbshell)
                 t_bash = os.path.join(d_bash, "tmp")
-                t_bsh = os.path.join(d_bsh, "tmp")
+                t_bbshell = os.path.join(d_bbshell, "tmp")
                 os.makedirs(t_bash)
-                os.makedirs(t_bsh)
+                os.makedirs(t_bbshell)
 
                 b_rc, b_out, b_err = run_suite(BASH, tname, w_bash, bindir, t_bash, args.timeout)
-                s_rc, s_out, s_err = run_suite(BSH, tname, w_bsh, bindir, t_bsh, args.timeout)
+                s_rc, s_out, s_err = run_suite(BBSHELL, tname, w_bbshell, bindir, t_bbshell, args.timeout)
 
                 b_norm = b_out.replace(d_bash.encode(), b"<TMP>").replace(BASH.encode(), b"<SH>")
-                s_norm = s_out.replace(d_bsh.encode(), b"<TMP>").replace(BSH.encode(), b"<SH>")
+                s_norm = s_out.replace(d_bbshell.encode(), b"<TMP>").replace(BBSHELL.encode(), b"<SH>")
 
                 sim = line_match_ratio(b_norm, s_norm)
                 ratios.append(sim)
@@ -169,7 +169,7 @@ def main():
                         status = "BASH_TO"
                     else:
                         status = "DIFF"
-                    note = f"bash_lines={len(b_norm.splitlines())} bsh_lines={len(s_norm.splitlines())}"
+                    note = f"bash_lines={len(b_norm.splitlines())} bbshell_lines={len(s_norm.splitlines())}"
                     if b"blood trap:" in s_err:
                         note += " TRAP!"
                     diffs.append((tname, b_rc, s_rc, b_norm, s_norm, s_err))
@@ -183,12 +183,12 @@ def main():
     if diffs and args.show_diff > 0:
         print(f"\nFirst {min(len(diffs), args.show_diff)} diffs (first 12 lines each):")
         for tname, b_rc, s_rc, b_norm, s_norm, s_err in diffs[: args.show_diff]:
-            print(f"\n=== {tname} (bash rc={b_rc}, bsh rc={s_rc}) ===")
+            print(f"\n=== {tname} (bash rc={b_rc}, bbshell rc={s_rc}) ===")
             u = list(difflib.unified_diff(
                 b_norm.decode("utf-8", "replace").splitlines(),
                 s_norm.decode("utf-8", "replace").splitlines(),
                 fromfile="bash",
-                tofile="bsh",
+                tofile="bbshell",
                 lineterm="",
                 n=1,
             ))

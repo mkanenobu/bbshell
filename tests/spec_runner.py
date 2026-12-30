@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Oils (OSH) `.test.sh` compatible spec test runner comparing bsh vs GNU Bash.
+"""Oils (OSH) `.test.sh` compatible spec test runner comparing bbshell vs GNU Bash.
 
 Parses standard Oils spec test files (`#### Case title` sections with
 `## STDOUT:`, `## status:`, `## N-I bash`, etc.) and runs each case in an
-isolated temp directory with an `argv.py` helper on PATH, comparing `bsh`
+isolated temp directory with an `argv.py` helper on PATH, comparing `bbshell`
 directly against GNU Bash 5.x (stdout + exit code).
 
 Usage:
@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BSH = os.environ.get("BSH", os.path.join(REPO, "bsh"))
+BBSHELL = os.environ.get("BBSHELL", os.path.join(REPO, "bbshell"))
 BASH = os.environ.get("BASH_REF", "/opt/homebrew/bin/bash")
 if not os.path.exists(BASH):
     BASH = "/bin/bash"
@@ -129,7 +129,7 @@ def main():
         bindir = make_helper_bin(helper_root)
         base_path = f"{bindir}:/opt/homebrew/bin:/usr/bin:/bin"
 
-        print(f"Oils Spec Compatibility Matrix (bsh vs {BASH})")
+        print(f"Oils Spec Compatibility Matrix (bbshell vs {BASH})")
         print("=" * 72)
         print(f"{'Spec File':<30} {'Pass':>6} {'Fail':>6} {'Skip':>6} {'Rate':>8}")
         print("-" * 72)
@@ -152,15 +152,15 @@ def main():
                     f_skip += 1
                     continue
 
-                with tempfile.TemporaryDirectory() as d_bash, tempfile.TemporaryDirectory() as d_bsh:
+                with tempfile.TemporaryDirectory() as d_bash, tempfile.TemporaryDirectory() as d_bbshell:
                     env_bash = {"PATH": base_path, "HOME": d_bash, "TMP": d_bash, "LC_ALL": "C"}
-                    env_bsh = {"PATH": base_path, "HOME": d_bsh, "TMP": d_bsh, "LC_ALL": "C"}
+                    env_bbshell = {"PATH": base_path, "HOME": d_bbshell, "TMP": d_bbshell, "LC_ALL": "C"}
                     b_rc, b_out, b_err = run_case(BASH, code, d_bash, env_bash)
-                    s_rc, s_out, s_err = run_case(BSH, code, d_bsh, env_bsh)
+                    s_rc, s_out, s_err = run_case(BBSHELL, code, d_bbshell, env_bbshell)
 
                     # Normalize temp dir paths in stdout when comparing
                     b_out_n = b_out.replace(d_bash.encode(), b"<TMP>")
-                    s_out_n = s_out.replace(d_bsh.encode(), b"<TMP>")
+                    s_out_n = s_out.replace(d_bbshell.encode(), b"<TMP>")
 
                     if b_rc == s_rc and b_out_n == s_out_n:
                         f_pass += 1
@@ -187,9 +187,9 @@ def main():
             for ln in code.strip().splitlines()[:8]:
                 print(f"    {ln}")
             print(f"  bash: rc={bref[0]} out={bref[1]!r}")
-            print(f"  bsh : rc={sref[0]} out={sref[1]!r}")
+            print(f"  bbshell : rc={sref[0]} out={sref[1]!r}")
             if sref[2]:
-                print(f"  bsh stderr: {sref[2][:200]!r}")
+                print(f"  bbshell stderr: {sref[2][:200]!r}")
 
     return 0 if grand_fail == 0 else 1
 

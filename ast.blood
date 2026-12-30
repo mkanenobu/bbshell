@@ -1,4 +1,4 @@
-namespace bsh.ast
+namespace bbshell.ast
 
 pub enum ParamOp {
     Plain,

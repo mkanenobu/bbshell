@@ -1,4 +1,4 @@
-namespace bsh.lexer
+namespace bbshell.lexer
 
 @derive(Show)
 pub struct LexError {
@@ -8,7 +8,7 @@ pub struct LexError {
 }
 
 pub enum Token {
-    Word(bsh.ast.Word),
+    Word(bbshell.ast.Word),
     IoNumber(i32),
     FdVar(str), // {varname}>file automatic FD allocation
     Pipe,       // |
@@ -110,7 +110,7 @@ fn Lexer.skip_blanks_and_comments(mut l: Lexer) {
     }
 }
 
-fn push_lit(mut parts: Vec<bsh.ast.WordPart>, mut buf: std.bytes.Bytes) {
+fn push_lit(mut parts: Vec<bbshell.ast.WordPart>, mut buf: std.bytes.Bytes) {
     if buf.len() > 0 {
         let s = std.text.from_utf8_lossy(buf.view_of())
         parts.push(.Literal(move s))
@@ -424,8 +424,8 @@ fn Lexer.read_bracket_subscript(mut l: Lexer) -> str fails { LexError } {
 }
 
 /// Reads a Word up to either `}` or `/` (when `stop_on_slash` is true), returning `(word, hit_slash)`.
-priv fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool, in_dq: bool) -> (bsh.ast.Word, bool) fails { LexError } {
-    let parts = Vec.new<bsh.ast.WordPart>()
+priv fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool, in_dq: bool) -> (bbshell.ast.Word, bool) fails { LexError } {
+    let parts = Vec.new<bbshell.ast.WordPart>()
     let lit = std.bytes.Bytes.new()
     let start = l.pos
     while !l.at_end() {
@@ -433,12 +433,12 @@ priv fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool, 
         if c == '}' {
             l.pos = l.pos + 1
             push_lit(mut parts, mut lit)
-            return (bsh.ast.Word.new(move parts), false)
+            return (bbshell.ast.Word.new(move parts), false)
         }
         if stop_on_slash && c == '/' && (parts.len() > 0 || lit.len() > 0) {
             l.pos = l.pos + 1
             push_lit(mut parts, mut lit)
-            return (bsh.ast.Word.new(move parts), true)
+            return (bbshell.ast.Word.new(move parts), true)
         }
         if c == '\'' && !in_dq {
             push_lit(mut parts, mut lit)
@@ -472,7 +472,7 @@ priv fn Lexer.read_word_until_brace_or_slash(mut l: Lexer, stop_on_slash: bool, 
 
 /// Scans from `start` (right after `${`) to the matching `}`, respecting quotes, escapes, and nested `{...}`.
 /// Used for bash-compatible deferred bad-substitution errors (e.g., zsh-only `${(M)...}` inside `if [[ -n $ZSH_VERSION ]]`).
-fn Lexer.skip_balanced_braced_param(mut l: Lexer, start: u64) -> bsh.ast.WordPart fails { LexError } {
+fn Lexer.skip_balanced_braced_param(mut l: Lexer, start: u64) -> bbshell.ast.WordPart fails { LexError } {
     l.pos = start
     let depth: u64 = 1
     let in_sq = false
@@ -526,7 +526,7 @@ fn Lexer.skip_balanced_braced_param(mut l: Lexer, start: u64) -> bsh.ast.WordPar
 }
 
 /// Read `${...}` starting just after `${`.
-priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart fails { LexError } {
+priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bbshell.ast.WordPart fails { LexError } {
     let start = l.pos
     let is_len = false
     let is_bang = false
@@ -585,11 +585,11 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
     if l.peek() == '}' {
         l.pos = l.pos + 1
         let op = if is_len {
-            bsh.ast.ParamOp.Length
+            bbshell.ast.ParamOp.Length
         } else if is_bang {
-            if subscript.is_some() { bsh.ast.ParamOp.Keys } else { bsh.ast.ParamOp.Indirect }
+            if subscript.is_some() { bbshell.ast.ParamOp.Keys } else { bbshell.ast.ParamOp.Indirect }
         } else {
-            bsh.ast.ParamOp.Plain
+            bbshell.ast.ParamOp.Plain
         }
         return .Param { name, subscript, op }
     }
@@ -607,7 +607,7 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
         let rep = if pat_res.1 {
             l.read_word_until_brace(in_dq)?
         } else {
-            bsh.ast.Word.new(Vec.new<bsh.ast.WordPart>())
+            bbshell.ast.Word.new(Vec.new<bbshell.ast.WordPart>())
         }
         return .Param { name, subscript, op: .Replace { pat: pat_res.0, rep, all } }
     }
@@ -618,7 +618,7 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
         if l.at_end() {
             fail LexError { msg: "unterminated $${...}", pos: start, incomplete: true }
         }
-        let pat_opt: Option<bsh.ast.Word> = if l.peek() == '}' {
+        let pat_opt: Option<bbshell.ast.Word> = if l.peek() == '}' {
             l.pos = l.pos + 1
             .None
         } else {
@@ -775,24 +775,24 @@ priv fn Lexer.read_braced_param(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart f
     // Parse word inside ${VAR:opWORD} up to matching '}'
     let word = l.read_word_until_brace(in_dq)?
     let op = match op_kind {
-        1u8 => bsh.ast.ParamOp.Default(move word),
-        2u8 => bsh.ast.ParamOp.DefaultUnset(move word),
-        3u8 => bsh.ast.ParamOp.Assign(move word),
-        4u8 => bsh.ast.ParamOp.Alt(move word),
-        5u8 => bsh.ast.ParamOp.Error(move word),
-        6u8 => bsh.ast.ParamOp.TrimPrefixShort(move word),
-        7u8 => bsh.ast.ParamOp.TrimPrefixLong(move word),
-        8u8 => bsh.ast.ParamOp.TrimSuffixShort(move word),
-        10u8 => bsh.ast.ParamOp.AssignUnset(move word),
-        11u8 => bsh.ast.ParamOp.AltUnset(move word),
-        12u8 => bsh.ast.ParamOp.ErrorUnset(move word),
-        _ => bsh.ast.ParamOp.TrimSuffixLong(move word),
+        1u8 => bbshell.ast.ParamOp.Default(move word),
+        2u8 => bbshell.ast.ParamOp.DefaultUnset(move word),
+        3u8 => bbshell.ast.ParamOp.Assign(move word),
+        4u8 => bbshell.ast.ParamOp.Alt(move word),
+        5u8 => bbshell.ast.ParamOp.Error(move word),
+        6u8 => bbshell.ast.ParamOp.TrimPrefixShort(move word),
+        7u8 => bbshell.ast.ParamOp.TrimPrefixLong(move word),
+        8u8 => bbshell.ast.ParamOp.TrimSuffixShort(move word),
+        10u8 => bbshell.ast.ParamOp.AssignUnset(move word),
+        11u8 => bbshell.ast.ParamOp.AltUnset(move word),
+        12u8 => bbshell.ast.ParamOp.ErrorUnset(move word),
+        _ => bbshell.ast.ParamOp.TrimSuffixLong(move word),
     }
     .Param { name, subscript, op }
 }
 
-priv fn Lexer.read_word_until_brace(mut l: Lexer, in_dq: bool) -> bsh.ast.Word fails { LexError } {
-    let parts = Vec.new<bsh.ast.WordPart>()
+priv fn Lexer.read_word_until_brace(mut l: Lexer, in_dq: bool) -> bbshell.ast.Word fails { LexError } {
+    let parts = Vec.new<bbshell.ast.WordPart>()
     let lit = std.bytes.Bytes.new()
     let start = l.pos
     while !l.at_end() {
@@ -800,7 +800,7 @@ priv fn Lexer.read_word_until_brace(mut l: Lexer, in_dq: bool) -> bsh.ast.Word f
         if c == '}' {
             l.pos = l.pos + 1
             push_lit(mut parts, mut lit)
-            return bsh.ast.Word.new(move parts)
+            return bbshell.ast.Word.new(move parts)
         } else if c == '\'' && !in_dq {
             push_lit(mut parts, mut lit)
             parts.push(l.read_single_quoted()?)
@@ -839,7 +839,7 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// Read ANSI-C quoted string `$'...'` starting at the opening `'`.
-fn Lexer.read_ansi_c_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
+fn Lexer.read_ansi_c_quoted(mut l: Lexer) -> bbshell.ast.WordPart fails { LexError } {
     let open = l.pos
     l.pos = l.pos + 1 // skip '\''
     let out = std.bytes.Bytes.new()
@@ -946,7 +946,7 @@ priv fn Lexer.read_nofork_comsub(mut l: Lexer) -> str fails { LexError } {
 }
 
 /// Read `$...` starting AT `$`.
-priv fn Lexer.read_dollar_ctx(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart fails { LexError } {
+priv fn Lexer.read_dollar_ctx(mut l: Lexer, in_dq: bool) -> bbshell.ast.WordPart fails { LexError } {
     l.pos = l.pos + 1 // skip '$'
     if l.at_end() {
         return .Literal("$$")
@@ -997,11 +997,11 @@ priv fn Lexer.read_dollar_ctx(mut l: Lexer, in_dq: bool) -> bsh.ast.WordPart fai
     .Literal("$$")
 }
 
-fn Lexer.read_dollar(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
+fn Lexer.read_dollar(mut l: Lexer) -> bbshell.ast.WordPart fails { LexError } {
     l.read_dollar_ctx(false)?
 }
 
-fn Lexer.read_single_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
+fn Lexer.read_single_quoted(mut l: Lexer) -> bbshell.ast.WordPart fails { LexError } {
     let open = l.pos
     l.pos = l.pos + 1 // skip opening '\''
     let start = l.pos
@@ -1016,10 +1016,10 @@ fn Lexer.read_single_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError }
     fail LexError { msg: "unterminated single quote", pos: open, incomplete: true }
 }
 
-fn Lexer.read_double_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
+fn Lexer.read_double_quoted(mut l: Lexer) -> bbshell.ast.WordPart fails { LexError } {
     let open = l.pos
     l.pos = l.pos + 1 // skip opening '"'
-    let inner = Vec.new<bsh.ast.WordPart>()
+    let inner = Vec.new<bbshell.ast.WordPart>()
     let lit = std.bytes.Bytes.new()
     while !l.at_end() {
         let c = l.peek()
@@ -1053,7 +1053,7 @@ fn Lexer.read_double_quoted(mut l: Lexer) -> bsh.ast.WordPart fails { LexError }
     fail LexError { msg: "unterminated double quote", pos: open, incomplete: true }
 }
 
-fn Lexer.read_backtick(mut l: Lexer) -> bsh.ast.WordPart fails { LexError } {
+fn Lexer.read_backtick(mut l: Lexer) -> bbshell.ast.WordPart fails { LexError } {
     let open = l.pos
     l.pos = l.pos + 1 // skip '`'
     let buf = std.bytes.Bytes.new()
@@ -1110,7 +1110,7 @@ fn Lexer.read_extglob_group(mut l: Lexer, mut lit: std.bytes.Bytes) {
 
 fn Lexer.read_word(mut l: Lexer) -> Token fails { LexError } {
     let word_start = l.pos
-    let parts = Vec.new<bsh.ast.WordPart>()
+    let parts = Vec.new<bbshell.ast.WordPart>()
     let lit = std.bytes.Bytes.new()
     let all_digits = true
     let has_quote_or_esc = false
@@ -1211,7 +1211,7 @@ fn Lexer.read_word(mut l: Lexer) -> Token fails { LexError } {
     }
 
     push_lit(mut parts, mut lit)
-    .Word(bsh.ast.Word.new(move parts))
+    .Word(bbshell.ast.Word.new(move parts))
 }
 
 pub fn Lexer.next_token(mut l: Lexer) -> Token fails { LexError } {
@@ -1347,7 +1347,7 @@ struct PendingHereDoc {
     expand: bool
 }
 
-fn word_delimiter_text(w: bsh.ast.Word) -> str {
+fn word_delimiter_text(w: bbshell.ast.Word) -> str {
     let out = ""
     for p in w.parts {
         match p {
@@ -1412,9 +1412,9 @@ priv fn Lexer.read_heredoc_body(mut l: Lexer, delim: str, strip_tabs: bool, expa
 }
 
 /// Parses an unquoted here-document body into WordParts (`$var`, `${...}`, `$(...)`, `$((...))`, `\`).
-pub fn parse_heredoc_parts(body: str) -> Vec<bsh.ast.WordPart> fails { LexError } {
+pub fn parse_heredoc_parts(body: str) -> Vec<bbshell.ast.WordPart> fails { LexError } {
     let l = Lexer.new(body)
-    let parts = Vec.new<bsh.ast.WordPart>()
+    let parts = Vec.new<bbshell.ast.WordPart>()
     let lit = std.bytes.Bytes.new()
     while !l.at_end() {
         let c = l.peek()
@@ -1450,7 +1450,7 @@ fn Lexer.read_regex_word(mut l: Lexer) -> Token fails { LexError } {
     if l.at_end() {
         return .Eof
     }
-    let parts = Vec.new<bsh.ast.WordPart>()
+    let parts = Vec.new<bbshell.ast.WordPart>()
     let lit = std.bytes.Bytes.new()
     let paren_depth: u64 = 0
     while !l.at_end() {
@@ -1497,7 +1497,7 @@ fn Lexer.read_regex_word(mut l: Lexer) -> Token fails { LexError } {
         }
     }
     push_lit(mut parts, mut lit)
-    .Word(bsh.ast.Word.new(move parts))
+    .Word(bbshell.ast.Word.new(move parts))
 }
 
 pub fn tokenize_from_line(src: str, start_line: u64, require_heredoc_delim: bool) -> (Vec<Token>, Vec<u64>) fails { LexError } {

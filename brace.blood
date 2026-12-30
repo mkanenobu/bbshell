@@ -1,4 +1,4 @@
-namespace bsh.brace
+namespace bbshell.brace
 
 /// Finds the matching `}` for an unquoted `{` at `open_idx`, respecting nested `{...}`.
 fn find_matching_brace(s: str, open_idx: u64) -> Option<u64> {
@@ -202,7 +202,7 @@ pub fn expand_literal(s: str) -> Vec<str> {
 }
 
 /// Expands a Word into 1 or more Words if its unquoted Literal parts contain bash brace expressions.
-pub fn expand_word(w: bsh.ast.Word) -> Vec<bsh.ast.Word> {
+pub fn expand_word(w: bbshell.ast.Word) -> Vec<bbshell.ast.Word> {
     // Fast check: does any unquoted Literal part contain '{'?
     let has_brace = for p in w.parts {
         if p is .Literal(lit) {
@@ -212,13 +212,13 @@ pub fn expand_word(w: bsh.ast.Word) -> Vec<bsh.ast.Word> {
         }
     } else { false }
     if !has_brace {
-        let out = Vec.new<bsh.ast.Word>()
+        let out = Vec.new<bbshell.ast.Word>()
         out.push(w.clone())
         return out
     }
     // Expand each Literal part's braces across the WordPart sequence (Cartesian product)
-    let acc = Vec.new<Vec<bsh.ast.WordPart>>()
-    acc.push(Vec.new<bsh.ast.WordPart>())
+    let acc = Vec.new<Vec<bbshell.ast.WordPart>>()
+    acc.push(Vec.new<bbshell.ast.WordPart>())
     for p in w.parts {
         match p {
             .Literal(lit) => {
@@ -228,7 +228,7 @@ pub fn expand_word(w: bsh.ast.Word) -> Vec<bsh.ast.Word> {
                         v.push(.Literal(alts[0].clone()))
                     }
                 } else {
-                    let next = Vec.new<Vec<bsh.ast.WordPart>>()
+                    let next = Vec.new<Vec<bbshell.ast.WordPart>>()
                     for base in acc {
                         for a in alts {
                             let c = base.clone()
@@ -246,9 +246,9 @@ pub fn expand_word(w: bsh.ast.Word) -> Vec<bsh.ast.Word> {
             },
         }
     }
-    let words = Vec.new<bsh.ast.Word>()
+    let words = Vec.new<bbshell.ast.Word>()
     for parts in move acc {
-        words.push(bsh.ast.Word.new(move parts))
+        words.push(bbshell.ast.Word.new(move parts))
     }
     words
 }

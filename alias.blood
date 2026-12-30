@@ -1,4 +1,4 @@
-namespace bsh.alias
+namespace bbshell.alias
 
 fn is_blank(b: u8) -> bool {
     b == ' ' || b == '\t' || b == '\r'

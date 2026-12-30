@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grammar-based Differential Fuzzer comparing bsh against GNU Bash 5.x.
+"""Grammar-based Differential Fuzzer comparing bbshell against GNU Bash 5.x.
 
 Generates randomized tricky shell snippets across:
   - quoting, escaping, ANSI-C $'...', and IFS word splitting
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BSH = os.environ.get("BSH", os.path.join(REPO, "bsh"))
+BBSHELL = os.environ.get("BBSHELL", os.path.join(REPO, "bbshell"))
 BASH = os.environ.get("BASH_REF", "/opt/homebrew/bin/bash")
 if not os.path.exists(BASH):
     BASH = "/bin/bash"
@@ -193,7 +193,7 @@ def main():
         seen_scripts.add(script)
 
         b_rc, b_out, b_err = run_shell(BASH, script)
-        s_rc, s_out, s_err = run_shell(BSH, script)
+        s_rc, s_out, s_err = run_shell(BBSHELL, script)
 
         if b_rc == s_rc and b_out == s_out:
             stats[cat][0] += 1
@@ -221,9 +221,9 @@ def main():
             print(f"\n[{idx}] ({cat}) script:")
             print(f"  {script}")
             print(f"  bash: rc={bref[0]} stdout={bref[1]!r}")
-            print(f"  bsh : rc={sref[0]} stdout={sref[1]!r}")
+            print(f"  bbshell : rc={sref[0]} stdout={sref[1]!r}")
             if sref[2]:
-                print(f"  bsh stderr: {sref[2]!r}")
+                print(f"  bbshell stderr: {sref[2]!r}")
 
     return 0 if total_f == 0 else 1
 

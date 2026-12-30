@@ -1,4 +1,4 @@
-namespace bsh.floatfmt
+namespace bbshell.floatfmt
 
 // Pure-Blood C99/Bash `printf` floating-point formatter (`%f`, `%F`, `%e`, `%E`, `%g`, `%G`).
 // Uses exact decimal significand + exponent arithmetic with round-half-to-even so there is

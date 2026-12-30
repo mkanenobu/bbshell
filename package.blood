@@ -1,11 +1,11 @@
 Package {
-    name: "bsh"
+    name: "bbshell"
     version: "0.1.0"
-    entry: "bsh.main"
+    entry: "bbshell.main"
     ffi: Ffi {
-        symbols: ["bsh_*"]
+        symbols: ["bbshell_*"]
         common: Link {
-            c_sources: ["csrc/bsh_shim.c"]
+            c_sources: ["csrc/bbshell_shim.c"]
         }
     }
 }

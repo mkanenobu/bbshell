@@ -1,4 +1,4 @@
-namespace bsh.parser
+namespace bbshell.parser
 
 @derive(Show)
 pub struct ParseError {
@@ -7,12 +7,12 @@ pub struct ParseError {
 }
 
 struct Parser {
-    tokens: Vec<bsh.lexer.Token>
+    tokens: Vec<bbshell.lexer.Token>
     lines: Vec<u64>
     pos: u64
 }
 
-fn Parser.new(move tokens: Vec<bsh.lexer.Token>, move lines: Vec<u64>) -> Parser {
+fn Parser.new(move tokens: Vec<bbshell.lexer.Token>, move lines: Vec<u64>) -> Parser {
     Parser { tokens, lines, pos: 0 }
 }
 
@@ -88,7 +88,7 @@ fn is_valid_func_name(s: str) -> bool {
 }
 
 /// Checks if a Word starts with `NAME=`, `NAME+=`, `NAME[sub]=`, or `NAME[sub]+=` (even if `sub` contains `$var`).
-fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
+fn split_assignment(w: bbshell.ast.Word) -> Option<bbshell.ast.Assign> {
     if w.parts.len() == 0 {
         return .None
     }
@@ -105,8 +105,8 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
         if !is_valid_var_name(name) {
             return .None
         }
-        let sub_parts = Vec.new<bsh.ast.WordPart>()
-        let val_parts = Vec.new<bsh.ast.WordPart>()
+        let sub_parts = Vec.new<bbshell.ast.WordPart>()
+        let val_parts = Vec.new<bbshell.ast.WordPart>()
         let found_eq = false
         let append = false
 
@@ -177,11 +177,11 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
         if !found_eq {
             return .None
         }
-        return .Some(bsh.ast.Assign {
+        return .Some(bbshell.ast.Assign {
             name,
-            subscript: .Some(bsh.ast.Word.new(move sub_parts)),
+            subscript: .Some(bbshell.ast.Word.new(move sub_parts)),
             append,
-            value: bsh.ast.Word.new(move val_parts),
+            value: bbshell.ast.Word.new(move val_parts),
             array_items: .None,
         })
     }
@@ -196,7 +196,7 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
     if !is_valid_var_name(name) {
         return .None
     }
-    let val_parts = Vec.new<bsh.ast.WordPart>()
+    let val_parts = Vec.new<bbshell.ast.WordPart>()
     if eq0 + 1 < first_lit.len() {
         val_parts.push(.Literal(first_lit[eq0 + 1..first_lit.len()].clone()))
     }
@@ -205,20 +205,20 @@ fn split_assignment(w: bsh.ast.Word) -> Option<bsh.ast.Assign> {
         val_parts.push(w.parts[i].clone())
         i = i + 1
     }
-    .Some(bsh.ast.Assign {
+    .Some(bbshell.ast.Assign {
         name,
         subscript: .None,
         append,
-        value: bsh.ast.Word.new(move val_parts),
+        value: bbshell.ast.Word.new(move val_parts),
         array_items: .None,
     })
 }
 
-fn is_redir_op(t: bsh.lexer.Token) -> bool {
+fn is_redir_op(t: bbshell.lexer.Token) -> bool {
     t is .Less | .Great | .GreatPipe | .DGreat | .LessGreat | .GreatAnd | .LessAnd | .AndGreat | .AndDGreat | .TLess | .HereDoc { .. }
 }
 
-fn token_to_redir_kind(t: bsh.lexer.Token) -> Option<bsh.ast.RedirKind> {
+fn token_to_redir_kind(t: bbshell.lexer.Token) -> Option<bbshell.ast.RedirKind> {
     match t {
         .Less => .Some(.Read),
         .Great => .Some(.Write),
@@ -234,7 +234,7 @@ fn token_to_redir_kind(t: bsh.lexer.Token) -> Option<bsh.ast.RedirKind> {
     }
 }
 
-fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseError } {
+fn Parser.try_parse_redir(mut p: Parser) -> Option<bbshell.ast.Redir> fails { ParseError } {
     if p.pos >= p.tokens.len() {
         return .None
     }
@@ -267,11 +267,11 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
         let b = body.clone()
         let e = expand
         p.pos = p.pos + 1
-        return .Some(bsh.ast.Redir {
+        return .Some(bbshell.ast.Redir {
             fd,
             fd_var,
             kind: .HereDoc,
-            target: bsh.ast.Word.literal(""),
+            target: bbshell.ast.Word.literal(""),
             heredoc_body: b,
             heredoc_expand: e,
         })
@@ -291,11 +291,11 @@ fn Parser.try_parse_redir(mut p: Parser) -> Option<bsh.ast.Redir> fails { ParseE
         },
         _ => fail ParseError { msg: "expected word after redirection operator" },
     }
-    .Some(bsh.ast.Redir { fd, fd_var, kind, target })
+    .Some(bbshell.ast.Redir { fd, fd_var, kind, target })
 }
 
-fn Parser.parse_trailing_redirs(mut p: Parser) -> Vec<bsh.ast.Redir> fails { ParseError } {
-    let redirs = Vec.new<bsh.ast.Redir>()
+fn Parser.parse_trailing_redirs(mut p: Parser) -> Vec<bbshell.ast.Redir> fails { ParseError } {
+    let redirs = Vec.new<bbshell.ast.Redir>()
     loop {
         match p.try_parse_redir()? {
             .Some(r) => redirs.push(move r),
@@ -316,13 +316,13 @@ fn Parser.is_compound_stop(p: Parser) -> bool {
 }
 
 /// Parses a sequence of commands separated by `;`, `&`, or newlines until EOF or a stop keyword.
-fn Parser.parse_compound_list(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_compound_list(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.skip_newlines()
     if p.is_compound_stop() {
         return .Empty
     }
     let first = p.parse_and_or()?
-    let rest = Vec.new<bsh.ast.ListItem>()
+    let rest = Vec.new<bbshell.ast.ListItem>()
     // Handle terminator immediately following `first`
     let has_sep = false
     if p.pos < p.tokens.len() {
@@ -361,7 +361,7 @@ fn Parser.parse_compound_list(mut p: Parser) -> bsh.ast.Cmd fails { ParseError }
                     _ => {},
                 }
             }
-            rest.push(bsh.ast.ListItem { op: .Seq, cmd: move next })
+            rest.push(bbshell.ast.ListItem { op: .Seq, cmd: move next })
             if !more { break }
         }
     }
@@ -371,12 +371,12 @@ fn Parser.parse_compound_list(mut p: Parser) -> bsh.ast.Cmd fails { ParseError }
     .List { first: Box.new(move first), rest }
 }
 
-fn Parser.parse_and_or(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_and_or(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     let first = p.parse_pipeline()?
-    let rest = Vec.new<bsh.ast.ListItem>()
+    let rest = Vec.new<bbshell.ast.ListItem>()
     loop {
         if p.pos >= p.tokens.len() { break }
-        let op: Option<bsh.ast.ListOp> = match p.tokens[p.pos] {
+        let op: Option<bbshell.ast.ListOp> = match p.tokens[p.pos] {
             .AndIf => { p.pos = p.pos + 1; .Some(.And) },
             .OrIf => { p.pos = p.pos + 1; .Some(.Or) },
             _ => .None,
@@ -387,7 +387,7 @@ fn Parser.parse_and_or(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
             fail ParseError { msg: "unexpected end of input after logical operator", incomplete: true }
         }
         let next = p.parse_pipeline()?
-        rest.push(bsh.ast.ListItem { op: lop, cmd: move next })
+        rest.push(bbshell.ast.ListItem { op: lop, cmd: move next })
     }
     if rest.len() == 0 {
         return first
@@ -395,7 +395,7 @@ fn Parser.parse_and_or(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .List { first: Box.new(move first), rest }
 }
 
-fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_pipeline(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     if p.peek_is_kw("time") {
         p.pos = p.pos + 1
         let posix = false
@@ -420,14 +420,14 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         if !negated {
             return .Empty
         }
-        let cmds = Vec.new<bsh.ast.Cmd>()
+        let cmds = Vec.new<bbshell.ast.Cmd>()
         cmds.push(.Empty)
         let ms = Vec.new<bool>()
         ms.push(false)
         return .Pipeline { negated: true, cmds, merge_stderr: ms }
     }
     let first = p.parse_command()?
-    let cmds = Vec.new<bsh.ast.Cmd>()
+    let cmds = Vec.new<bbshell.ast.Cmd>()
     let merge_stderr = Vec.new<bool>()
     cmds.push(move first)
     while p.pos < p.tokens.len() && (p.tokens[p.pos] is .Pipe | .PipeAmp) {
@@ -447,7 +447,7 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Pipeline { negated, cmds, merge_stderr }
 }
 
-fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_command(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     if p.pos >= p.tokens.len() || p.peek_is_eof() {
         fail ParseError { msg: "unexpected end of input", incomplete: true }
     }
@@ -544,7 +544,7 @@ fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     p.parse_simple()?
 }
 
-fn Parser.parse_subshell(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_subshell(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.pos = p.pos + 1 // '('
     let body = p.parse_compound_list()?
     p.skip_newlines()
@@ -556,7 +556,7 @@ fn Parser.parse_subshell(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Subshell { body: Box.new(move body), redirs }
 }
 
-fn Parser.parse_group(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_group(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.pos = p.pos + 1 // '{'
     let body = p.parse_compound_list()?
     p.skip_newlines()
@@ -565,23 +565,23 @@ fn Parser.parse_group(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Group { body: Box.new(move body), redirs }
 }
 
-fn Parser.parse_if(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_if(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.expect_kw("if")?
-    let branches = Vec.new<bsh.ast.IfBranch>()
+    let branches = Vec.new<bbshell.ast.IfBranch>()
     let cond = p.parse_compound_list()?
     p.expect_kw("then")?
     let body = p.parse_compound_list()?
-    branches.push(bsh.ast.IfBranch { cond: Box.new(move cond), body: Box.new(move body) })
+    branches.push(bbshell.ast.IfBranch { cond: Box.new(move cond), body: Box.new(move body) })
 
     while p.peek_is_kw("elif") {
         p.pos = p.pos + 1
         let econd = p.parse_compound_list()?
         p.expect_kw("then")?
         let ebody = p.parse_compound_list()?
-        branches.push(bsh.ast.IfBranch { cond: Box.new(move econd), body: Box.new(move ebody) })
+        branches.push(bbshell.ast.IfBranch { cond: Box.new(move econd), body: Box.new(move ebody) })
     }
 
-    let else_body: Option<Box<bsh.ast.Cmd>> = if p.peek_is_kw("else") {
+    let else_body: Option<Box<bbshell.ast.Cmd>> = if p.peek_is_kw("else") {
         p.pos = p.pos + 1
         .Some(Box.new(p.parse_compound_list()?))
     } else {
@@ -592,7 +592,7 @@ fn Parser.parse_if(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .If { branches, else_body, redirs }
 }
 
-fn Parser.parse_while(mut p: Parser, until: bool) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_while(mut p: Parser, until: bool) -> bbshell.ast.Cmd fails { ParseError } {
     p.pos = p.pos + 1 // 'while' or 'until'
     let cond = p.parse_compound_list()?
     p.expect_kw("do")?
@@ -624,7 +624,7 @@ fn split_for_arith_header(expr: str) -> Option<(str, str, str)> {
     .Some((parts[0].clone(), parts[1].clone(), parts[2].clone()))
 }
 
-fn Parser.parse_select(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_select(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.expect_kw("select")?
     let .Some(var_name) = p.peek_word_text() else {
         fail ParseError { msg: "expected variable name after 'select'" }
@@ -634,9 +634,9 @@ fn Parser.parse_select(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     }
     p.pos = p.pos + 1
     p.skip_newlines()
-    let words: Option<Vec<bsh.ast.Word>> = if p.peek_is_kw("in") {
+    let words: Option<Vec<bbshell.ast.Word>> = if p.peek_is_kw("in") {
         p.pos = p.pos + 1
-        let ws = Vec.new<bsh.ast.Word>()
+        let ws = Vec.new<bbshell.ast.Word>()
         while p.pos < p.tokens.len() {
             match p.tokens[p.pos] {
                 .Word(w) => {
@@ -664,7 +664,7 @@ fn Parser.parse_select(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Select { var_name, words, body: Box.new(move body), redirs }
 }
 
-fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_for(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.expect_kw("for")?
     // Bash C-style: `for (( init; cond; step )); do ... done`
     if p.pos < p.tokens.len() {
@@ -702,9 +702,9 @@ fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     p.pos = p.pos + 1
     p.skip_newlines()
 
-    let words: Option<Vec<bsh.ast.Word>> = if p.peek_is_kw("in") {
+    let words: Option<Vec<bbshell.ast.Word>> = if p.peek_is_kw("in") {
         p.pos = p.pos + 1
-        let ws = Vec.new<bsh.ast.Word>()
+        let ws = Vec.new<bbshell.ast.Word>()
         while p.pos < p.tokens.len() {
             match p.tokens[p.pos] {
                 .Word(w) => {
@@ -733,7 +733,7 @@ fn Parser.parse_for(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .For { var_name, words, body: Box.new(move body), redirs }
 }
 
-fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_case(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     p.expect_kw("case")?
     if p.pos >= p.tokens.len() {
         fail ParseError { msg: "expected word after 'case'" }
@@ -747,7 +747,7 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     }
     p.skip_newlines()
     p.expect_kw("in")?
-    let arms = Vec.new<bsh.ast.CaseArm>()
+    let arms = Vec.new<bbshell.ast.CaseArm>()
     loop {
         p.skip_newlines()
         if p.peek_is_kw("esac") {
@@ -761,7 +761,7 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         if p.tokens[p.pos] is .LParen {
             p.pos = p.pos + 1
         }
-        let pats = Vec.new<bsh.ast.Word>()
+        let pats = Vec.new<bbshell.ast.Word>()
         loop {
             if p.pos >= p.tokens.len() {
                 fail ParseError { msg: "unexpected EOF in case pattern" }
@@ -785,7 +785,7 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         p.pos = p.pos + 1
         let body = p.parse_compound_list()?
         p.skip_newlines()
-        let term = bsh.ast.CaseTerm.Break
+        let term = bbshell.ast.CaseTerm.Break
         if p.pos < p.tokens.len() {
             match p.tokens[p.pos] {
                 .DSemi => { term = .Break; p.pos = p.pos + 1 },
@@ -794,7 +794,7 @@ fn Parser.parse_case(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
                 _ => {},
             }
         }
-        arms.push(bsh.ast.CaseArm { patterns: move pats, body: Box.new(move body), term })
+        arms.push(bbshell.ast.CaseArm { patterns: move pats, body: Box.new(move body), term })
     }
     let redirs = p.parse_trailing_redirs()?
     .Case { word, arms, redirs }
@@ -825,7 +825,7 @@ fn Parser.peek_cond_binary_op(p: Parser) -> Option<str> {
     }
 }
 
-fn Parser.parse_cond_cmd(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_cond_cmd(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     let line = p.cur_line()
     p.expect_kw("[[")?
     p.skip_newlines()
@@ -836,7 +836,7 @@ fn Parser.parse_cond_cmd(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .CondCmd { expr: Box.new(move expr), redirs, line }
 }
 
-fn Parser.parse_cond_or(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+fn Parser.parse_cond_or(mut p: Parser) -> bbshell.ast.CondExpr fails { ParseError } {
     let lhs = p.parse_cond_and()?
     loop {
         p.skip_newlines()
@@ -852,7 +852,7 @@ fn Parser.parse_cond_or(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } 
     lhs
 }
 
-fn Parser.parse_cond_and(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+fn Parser.parse_cond_and(mut p: Parser) -> bbshell.ast.CondExpr fails { ParseError } {
     let lhs = p.parse_cond_not()?
     loop {
         p.skip_newlines()
@@ -868,7 +868,7 @@ fn Parser.parse_cond_and(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError }
     lhs
 }
 
-fn Parser.parse_cond_not(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+fn Parser.parse_cond_not(mut p: Parser) -> bbshell.ast.CondExpr fails { ParseError } {
     p.skip_newlines()
     if p.peek_is_kw("!") {
         p.pos = p.pos + 1
@@ -878,7 +878,7 @@ fn Parser.parse_cond_not(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError }
     p.parse_cond_primary()?
 }
 
-fn Parser.parse_cond_primary(mut p: Parser) -> bsh.ast.CondExpr fails { ParseError } {
+fn Parser.parse_cond_primary(mut p: Parser) -> bbshell.ast.CondExpr fails { ParseError } {
     p.skip_newlines()
     if p.pos >= p.tokens.len() || p.peek_is_eof() {
         fail ParseError { msg: "expected expression inside [[ ... ]]", incomplete: true }
@@ -940,16 +940,16 @@ fn Parser.parse_cond_primary(mut p: Parser) -> bsh.ast.CondExpr fails { ParseErr
     .NonEmpty(lhs)
 }
 
-fn is_decl_builtin(w: bsh.ast.Word) -> bool {
+fn is_decl_builtin(w: bbshell.ast.Word) -> bool {
     match w.as_plain_literal() {
         .Some(s) => s == "declare" || s == "typeset" || s == "local" || s == "readonly" || s == "export",
         .None => false,
     }
 }
 
-fn Parser.parse_array_literal(mut p: Parser) -> (Vec<bsh.ast.Word>, bool) fails { ParseError } {
+fn Parser.parse_array_literal(mut p: Parser) -> (Vec<bbshell.ast.Word>, bool) fails { ParseError } {
     p.pos = p.pos + 1 // skip '('
-    let items = Vec.new<bsh.ast.Word>()
+    let items = Vec.new<bbshell.ast.Word>()
     let bad = false
     loop {
         p.skip_newlines()
@@ -985,12 +985,12 @@ fn Parser.parse_array_literal(mut p: Parser) -> (Vec<bsh.ast.Word>, bool) fails 
     (move items, bad)
 }
 
-fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
+fn Parser.parse_simple(mut p: Parser) -> bbshell.ast.Cmd fails { ParseError } {
     let line = p.cur_line()
-    let assigns = Vec.new<bsh.ast.Assign>()
-    let words = Vec.new<bsh.ast.Word>()
-    let decl_assigns = Vec.new<bsh.ast.Assign>()
-    let redirs = Vec.new<bsh.ast.Redir>()
+    let assigns = Vec.new<bbshell.ast.Assign>()
+    let words = Vec.new<bbshell.ast.Word>()
+    let decl_assigns = Vec.new<bbshell.ast.Assign>()
+    let redirs = Vec.new<bbshell.ast.Redir>()
 
     loop {
         if p.pos >= p.tokens.len() { break }
@@ -1039,8 +1039,8 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Simple { assigns, words, decl_assigns, redirs, line }
 }
 
-pub fn parse_from_line(src: str, start_line: u64, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
-    let lexed = bsh.lexer.tokenize_from_line(src, start_line, require_heredoc_delim)?
+pub fn parse_from_line(src: str, start_line: u64, require_heredoc_delim: bool) -> bbshell.ast.Cmd fails { bbshell.lexer.LexError, ParseError } {
+    let lexed = bbshell.lexer.tokenize_from_line(src, start_line, require_heredoc_delim)?
     let p = Parser.new(move lexed.0, move lexed.1)
     let cmd = p.parse_compound_list()?
     p.skip_newlines()
@@ -1050,11 +1050,11 @@ pub fn parse_from_line(src: str, start_line: u64, require_heredoc_delim: bool) -
     cmd
 }
 
-pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bbshell.ast.Cmd fails { bbshell.lexer.LexError, ParseError } {
     parse_from_line(src, 1u64, require_heredoc_delim)?
 }
 
-pub fn parse(src: str) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+pub fn parse(src: str) -> bbshell.ast.Cmd fails { bbshell.lexer.LexError, ParseError } {
     parse_with_mode(src, false)?
 }
 

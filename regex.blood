@@ -1,4 +1,4 @@
-namespace bsh.regex
+namespace bbshell.regex
 
 // Pure-Blood POSIX Extended Regular Expression (ERE) engine using a PikeVM NFA.
 // Guarantees linear time per start position (no catastrophic backtracking),

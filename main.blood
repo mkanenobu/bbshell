@@ -1,4 +1,4 @@
-namespace bsh
+namespace bbshell
 
 fn ends_with_unescaped_backslash(s: str) -> bool {
     let n = s.len()
@@ -22,22 +22,22 @@ struct StartupOpts {
     custom_rc: Option<str>
 }
 
-fn source_if_readable(path: str, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
-    if path.len() > 0 && bsh.sys.Native.stat_test(path, 1) != 0 && bsh.sys.Native.stat_test(path, 3) != 0 {
-        let _ = bsh.exec.source_file(path, mut st)
+fn source_if_readable(path: str, mut st: bbshell.state.ShellState) -> bool needs { bbshell.sys.Native } {
+    if path.len() > 0 && bbshell.sys.Native.stat_test(path, 1) != 0 && bbshell.sys.Native.stat_test(path, 3) != 0 {
+        let _ = bbshell.exec.source_file(path, mut st)
         return true
     }
     false
 }
 
-fn init_interactive_defaults(mut st: bsh.state.ShellState) needs { bsh.sys.Native } {
+fn init_interactive_defaults(mut st: bbshell.state.ShellState) needs { bbshell.sys.Native } {
     st.opt_expand_aliases = true
     st.seto_extra.insert("emacs", true)
     st.seto_extra.insert("monitor", true)
     st.seto_extra.insert("history", true)
     st.seto_extra.insert("histexpand", true)
     if st.get_var("PS1").is_none() {
-        st.set_var("PS1", "bsh$$ ")
+        st.set_var("PS1", "bbshell$$ ")
     }
     if st.get_var("PS2").is_none() {
         st.set_var("PS2", "> ")
@@ -46,20 +46,20 @@ fn init_interactive_defaults(mut st: bsh.state.ShellState) needs { bsh.sys.Nativ
     let loaded_inputrc = false
     if st.get_var("INPUTRC") is .Some(irc) {
         if irc.len() > 0 {
-            loaded_inputrc = bsh.exec.load_inputrc_file(irc, mut st)
+            loaded_inputrc = bbshell.exec.load_inputrc_file(irc, mut st)
         }
     }
     if !loaded_inputrc {
         if st.get_var("HOME") is .Some(home) {
-            loaded_inputrc = bsh.exec.load_inputrc_file("$home/.inputrc", mut st)
+            loaded_inputrc = bbshell.exec.load_inputrc_file("$home/.inputrc", mut st)
         }
     }
     if !loaded_inputrc {
-        let _ = bsh.exec.load_inputrc_file("/etc/inputrc", mut st)
+        let _ = bbshell.exec.load_inputrc_file("/etc/inputrc", mut st)
     }
 }
 
-fn load_startup_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { bsh.sys.Native } {
+fn load_startup_files(mut st: bbshell.state.ShellState, opts: StartupOpts) needs { bbshell.sys.Native } {
     st.shopt_extra.insert("login_shell", opts.is_login)
     if st.interactive {
         init_interactive_defaults(mut st)
@@ -88,7 +88,7 @@ fn load_startup_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { b
                 if st.get_var("HOME") is .Some(home) {
                     let _ = source_if_readable("$home/.bashrc", mut st)
                     if st.should_exit { return }
-                    let _ = source_if_readable("$home/.bshrc", mut st)
+                    let _ = source_if_readable("$home/.bbbshellellrc", mut st)
                 }
             }
         }
@@ -101,7 +101,7 @@ fn load_startup_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { b
     }
 }
 
-fn run_logout_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { bsh.sys.Native } {
+fn run_logout_files(mut st: bbshell.state.ShellState, opts: StartupOpts) needs { bbshell.sys.Native } {
     if opts.is_login && opts.load_profile {
         if st.get_var("HOME") is .Some(home) {
             let _ = source_if_readable("$home/.bash_logout", mut st)
@@ -110,13 +110,13 @@ fn run_logout_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { bsh
     }
 }
 
-fn default_histfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn default_histfile(st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     if st.get_var("HISTFILE") is .Some(hf) {
         return hf
     }
     if st.get_var("HOME") is .Some(home) {
         let p = home.clone()
-        p.push("/.bsh_history")
+        p.push("/.bbbshellell_history")
         return p
     }
     ""
@@ -159,7 +159,7 @@ fn format_prompt_dir(cwd: str, home: str, basename_only: bool) -> str {
 
 /// Expands bash PS1/PS2 backslash escapes (`\u`, `\h`, `\H`, `\w`, `\W`, `\$`, `\[`, `\]`, `\e`, `\033`, `\n`)
 /// and optional `promptvars` (`$VAR`, `$(...)`).
-fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+fn expand_prompt(raw: str, mut st: bbshell.state.ShellState) -> str needs { bbshell.sys.Native } {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     let n = raw.len()
@@ -171,20 +171,20 @@ fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.
                 out.push_str(st.get_var("USER") ?? "user")
                 i = i + 2
             } else if next == 'h' {
-                let host = bsh.sys.gethostname_str()
+                let host = bbshell.sys.gethostname_str()
                 let dot = host.find(".") ?? host.len()
                 out.push_str(host[0..dot])
                 i = i + 2
             } else if next == 'H' {
-                out.push_str(bsh.sys.gethostname_str())
+                out.push_str(bbshell.sys.gethostname_str())
                 i = i + 2
             } else if next == 'w' || next == 'W' {
-                let cwd = st.get_var("PWD") ?? bsh.sys.getcwd_str()
+                let cwd = st.get_var("PWD") ?? bbshell.sys.getcwd_str()
                 let home = st.get_var("HOME") ?? ""
                 out.push_str(format_prompt_dir(cwd, home, next == 'W'))
                 i = i + 2
             } else if next == '$' {
-                out.push_byte(if bsh.sys.Native.geteuid() == 0 { '#' } else { '$' })
+                out.push_byte(if bbshell.sys.Native.geteuid() == 0 { '#' } else { '$' })
                 i = i + 2
             } else if next == '[' {
                 out.push_byte(1u8)
@@ -208,13 +208,13 @@ fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.
                 out.push_byte('\\')
                 i = i + 2
             } else if next == 's' {
-                out.push_str("bsh")
+                out.push_str("bbshell")
                 i = i + 2
             } else if next == 'D' && i + 2 < n && raw.byte(i + 2) == '{' {
                 let close = raw[i + 3..n].find("}") ?? (n - (i + 3))
                 if i + 3 + close < n {
                     let dfmt = raw[i + 3..i + 3 + close].clone()
-                    out.push_str(bsh.sys.strftime_str(dfmt))
+                    out.push_str(bbshell.sys.strftime_str(dfmt))
                     i = i + 3 + close + 1
                 } else {
                     out.push_byte('\\')
@@ -239,21 +239,21 @@ fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.
     let pvars = st.shopt_extra.get_cloned("promptvars") ?? true
     if pvars && stage1.contains("$") {
         let saved = st.last_status
-        let expanded = bsh.exec.expand_prompt_vars(stage1, mut st)
+        let expanded = bbshell.exec.expand_prompt_vars(stage1, mut st)
         st.last_status = saved
         return expanded
     }
     stage1
 }
 
-fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.sys.Native } {
+fn run_repl(mut st: bbshell.state.ShellState, opts: StartupOpts) -> i32 needs { bbshell.sys.Native } {
     st.interactive = true
-    bsh.sys.Native.setup_interactive_signals()
-    let mypid = bsh.sys.Native.getpid()
-    let _ = bsh.sys.Native.setpgid(mypid, mypid)
-    st.shell_pgid = bsh.sys.Native.getpgrp()
+    bbshell.sys.Native.setup_interactive_signals()
+    let mypid = bbshell.sys.Native.getpid()
+    let _ = bbshell.sys.Native.setpgid(mypid, mypid)
+    st.shell_pgid = bbshell.sys.Native.getpgrp()
     if st.shell_pgid > 0 {
-        let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+        let _ = bbshell.sys.Native.tcsetpgrp(0, st.shell_pgid)
     }
 
     load_startup_files(mut st, opts)
@@ -261,7 +261,7 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
         return st.exit_code
     }
 
-    let ed = bsh.readline.Editor.new()
+    let ed = bbshell.readline.Editor.new()
     let histfile = default_histfile(st)
     let init_hsize = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
     if histfile.len() > 0 {
@@ -275,11 +275,11 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
     let buf = ""
     loop {
         if buf.len() == 0 {
-            bsh.exec.reap_jobs(mut st, true)
+            bbshell.exec.reap_jobs(mut st, true)
             if st.get_var("PROMPT_COMMAND") is .Some(pc) {
                 if pc.trim().len() > 0 {
                     let saved_status = st.last_status
-                    let _ = bsh.exec.eval_str(mut st, pc)
+                    let _ = bbshell.exec.eval_str(mut st, pc)
                     st.last_status = saved_status
                     if st.history_dirty {
                         ed.sync_from(st.history)
@@ -292,12 +292,12 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
             }
         }
         let raw_prompt = if buf.len() == 0 {
-            st.get_var("PS1") ?? "bsh$$ "
+            st.get_var("PS1") ?? "bbshell$$ "
         } else {
             st.get_var("PS2") ?? "> "
         }
         if st.shell_pgid > 0 {
-            let _ = bsh.sys.Native.tcsetpgrp(0, st.shell_pgid)
+            let _ = bbshell.sys.Native.tcsetpgrp(0, st.shell_pgid)
         }
         let prompt = expand_prompt(raw_prompt, mut st)
         let line = match ed.readline(prompt, mut st) {
@@ -309,7 +309,7 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
             },
             .Eof => {
                 if buf.len() > 0 {
-                    bsh.sys.write_stderr("bsh: syntax error: unexpected end of file\n")
+                    bbshell.sys.write_stderr("bbshell: syntax error: unexpected end of file\n")
                     buf = ""
                     st.last_status = 2
                     continue
@@ -330,24 +330,24 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
             continue
         }
 
-        let expanded = bsh.alias.expand(buf, st.aliases)
-        let parsed: Option<bsh.ast.Cmd> = try {
-            .Some(bsh.parser.parse_with_mode(expanded, true)?)
+        let expanded = bbshell.alias.expand(buf, st.aliases)
+        let parsed: Option<bbshell.ast.Cmd> = try {
+            .Some(bbshell.parser.parse_with_mode(expanded, true)?)
         } catch {
-            bsh.lexer.LexError { msg, pos, incomplete } => {
+            bbshell.lexer.LexError { msg, pos, incomplete } => {
                 if incomplete {
                     continue
                 }
-                bsh.sys.write_stderr("bsh: syntax error at $pos: $msg\n")
+                bbshell.sys.write_stderr("bbshell: syntax error at $pos: $msg\n")
                 st.last_status = 2
                 buf = ""
                 .None
             },
-            bsh.parser.ParseError { msg, incomplete } => {
+            bbshell.parser.ParseError { msg, incomplete } => {
                 if incomplete {
                     continue
                 }
-                bsh.sys.write_stderr("bsh: syntax error: $msg\n")
+                bbshell.sys.write_stderr("bbshell: syntax error: $msg\n")
                 st.last_status = 2
                 buf = ""
                 .None
@@ -364,7 +364,7 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
                 st.history.push(buf.clone())
                 let cur_hf = default_histfile(st)
                 if cur_hf.len() > 0 {
-                    let w = bsh.readline.append_history_line_file(cur_hf, buf)
+                    let w = bbshell.readline.append_history_line_file(cur_hf, buf)
                     st.history_appended_count = st.history.len()
                     st.history_file_offset = st.history_file_offset + w
                 }
@@ -373,7 +373,7 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
                 st.history_appended_count = st.history.len()
             }
             buf = ""
-            let _ = bsh.exec.exec_cmd(mut st, cmd)
+            let _ = bbshell.exec.exec_cmd(mut st, cmd)
             if st.history_dirty {
                 ed.sync_from(st.history)
                 st.history_dirty = false
@@ -386,7 +386,7 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
     st.last_status
 }
 
-fn apply_shell_opt(mut st: bsh.state.ShellState, opt: str, enable: bool) {
+fn apply_shell_opt(mut st: bbshell.state.ShellState, opt: str, enable: bool) {
     if opt == "pipefail" { st.pipefail = enable }
     else if opt == "errexit" { st.errexit = enable }
     else if opt == "nounset" { st.nounset = enable }
@@ -400,9 +400,9 @@ fn apply_shell_opt(mut st: bsh.state.ShellState, opt: str, enable: bool) {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
-    provide { bsh.sys.Native } {
+    provide { bbshell.sys.Native } {
         let args = std.os.args()
-        let st = bsh.state.ShellState.new("bsh")
+        let st = bbshell.state.ShellState.new("bbshell")
         st.init_runtime()
 
         let cmd_str: Option<str> = .None
@@ -423,7 +423,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 break
             }
             if a == "--version" {
-                bsh.sys.write_stdout("bsh 0.1.0 (Blood bash-compatible shell)\n")
+                bbshell.sys.write_stdout("bbshell 0.1.0\n")
                 return 0u8
             }
             if a == "--norc" {
@@ -494,7 +494,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
             break
         }
 
-        // Case 1: bsh [flags] -c <command> [arg0 args...]
+        // Case 1: bbshell [flags] -c <command> [arg0 args...]
         if cmd_str is .Some(script) {
             if opts.force_interactive { st.interactive = true }
             if i < args.len() {
@@ -506,14 +506,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 }
             }
             load_startup_files(mut st, opts)
-            let code = if st.should_exit { st.exit_code } else { bsh.exec.eval_str(mut st, script) }
+            let code = if st.should_exit { st.exit_code } else { bbshell.exec.eval_str(mut st, script) }
             let final_code = if st.should_exit { st.exit_code } else { code }
-            bsh.exec.run_exit_trap(mut st)
+            bbshell.exec.run_exit_trap(mut st)
             run_logout_files(mut st, opts)
             return (final_code & 255).to_u8()
         }
 
-        // Case 2: bsh [flags] -s [args...] (stdin script with positional args)
+        // Case 2: bbshell [flags] -s [args...] (stdin script with positional args)
         if read_stdin {
             if opts.force_interactive { st.interactive = true }
             while i < args.len() {
@@ -524,16 +524,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
             let code = if st.should_exit {
                 st.exit_code
             } else {
-                let script = bsh.sys.read_all_fd(0)
-                bsh.exec.eval_script_streaming(mut st, script)
+                let script = bbshell.sys.read_all_fd(0)
+                bbshell.exec.eval_script_streaming(mut st, script)
             }
             let final_code = if st.should_exit { st.exit_code } else { code }
-            bsh.exec.run_exit_trap(mut st)
+            bbshell.exec.run_exit_trap(mut st)
             run_logout_files(mut st, opts)
             return (final_code & 255).to_u8()
         }
 
-        // Case 3: bsh [flags] <script_file> [args...]
+        // Case 3: bbshell [flags] <script_file> [args...]
         if i < args.len() {
             let path = args[i]
             st.arg0 = path.clone()
@@ -548,26 +548,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 std.sys.Fs.read_text(path)?
             } catch {
                 std.sys.IoError { .. } => {
-                    bsh.sys.write_stderr("bsh: $path: cannot read file\n")
+                    bbshell.sys.write_stderr("bbshell: $path: cannot read file\n")
                     return 127u8
                 },
                 std.Malformed { .. } => {
-                    bsh.sys.write_stderr("bsh: $path: invalid UTF-8\n")
+                    bbshell.sys.write_stderr("bbshell: $path: invalid UTF-8\n")
                     return 1u8
                 },
             }
             load_startup_files(mut st, opts)
-            let code = if st.should_exit { st.exit_code } else { bsh.exec.eval_script_streaming(mut st, content) }
+            let code = if st.should_exit { st.exit_code } else { bbshell.exec.eval_script_streaming(mut st, content) }
             let final_code = if st.should_exit { st.exit_code } else { code }
-            bsh.exec.run_exit_trap(mut st)
+            bbshell.exec.run_exit_trap(mut st)
             run_logout_files(mut st, opts)
             return (final_code & 255).to_u8()
         }
 
         // Case 4: Interactive TTY (or -i) -> Readline REPL
-        if opts.force_interactive || bsh.sys.Native.isatty(0) != 0 {
+        if opts.force_interactive || bbshell.sys.Native.isatty(0) != 0 {
             let code = run_repl(mut st, opts)
-            bsh.exec.run_exit_trap(mut st)
+            bbshell.exec.run_exit_trap(mut st)
             run_logout_files(mut st, opts)
             return (code & 255).to_u8()
         }
@@ -577,11 +577,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
         let code = if st.should_exit {
             st.exit_code
         } else {
-            let script = bsh.sys.read_all_fd(0)
-            bsh.exec.eval_str(mut st, script)
+            let script = bbshell.sys.read_all_fd(0)
+            bbshell.exec.eval_str(mut st, script)
         }
         let final_code = if st.should_exit { st.exit_code } else { code }
-        bsh.exec.run_exit_trap(mut st)
+        bbshell.exec.run_exit_trap(mut st)
         run_logout_files(mut st, opts)
         (final_code & 255).to_u8()
     }

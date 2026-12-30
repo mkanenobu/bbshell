@@ -1,4 +1,4 @@
-namespace bsh.pattern
+namespace bbshell.pattern
 
 /// Matches a POSIX shell glob pattern (`*`, `?`, `[...]`, `\x`) against `text`.
 priv fn match_pattern(pat: str, text: str) -> bool {
@@ -710,9 +710,9 @@ test "shell pattern matching, prefix/suffix stripping, and bash extglob" {
     assert !match_pattern("[!0-9]", "5")
     assert match_pattern("[!0-9]", "a")
 
-    let path = "/usr/local/bin/bsh"
-    assert strip_prefix_short(path, "*/", false) == "usr/local/bin/bsh"
-    assert strip_prefix_long(path, "*/", false) == "bsh"
+    let path = "/usr/local/bin/bbshell"
+    assert strip_prefix_short(path, "*/", false) == "usr/local/bin/bbshell"
+    assert strip_prefix_long(path, "*/", false) == "bbshell"
     assert strip_suffix_short(path, "/*", false) == "/usr/local/bin"
     assert strip_suffix_long(path, "/*", false) == ""
 

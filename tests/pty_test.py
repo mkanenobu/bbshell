@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Permanent PTY interactive regression suite for bsh.
+"""Permanent PTY interactive regression suite for bbshell.
 
 Tests Readline editing, UTF-8, Ctrl-R 23-line preview, bind -x / fzf,
 ~/.inputrc case-insensitive Tab completion, programmable completion,
@@ -18,7 +18,7 @@ import termios
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BSH = os.environ.get("BSH", os.path.join(REPO, "bsh"))
+BBSHELL = os.environ.get("BBSHELL", os.path.join(REPO, "bbshell"))
 
 passed = 0
 failed = 0
@@ -85,7 +85,7 @@ def make_env(td, **extra):
     env = dict(os.environ)
     env["HOME"] = td
     env["HISTFILE"] = os.path.join(td, "hist")
-    env["PS1"] = "BSH$ "
+    env["PS1"] = "BBSHELL$ "
     env["TERM"] = "xterm-256color"
     env.pop("INPUTRC", None)
     env.pop("TMUX", None)
@@ -95,7 +95,7 @@ def make_env(td, **extra):
 
 def test_readline_editing_and_ctrl_c():
     with tempfile.TemporaryDirectory() as td:
-        p, m = spawn_pty([BSH, "--norc", "-i"], make_env(td))
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td))
         read_all(m, 0.35)
         # Type text, Ctrl-A, insert prefix, Enter
         os.write(m, b"world\x01echo hello \r")
@@ -104,7 +104,7 @@ def test_readline_editing_and_ctrl_c():
         # Ctrl-C discards current line cleanly
         os.write(m, b"should_not_run\x03")
         o2 = read_all(m, 0.35)
-        assert b"^C" in o2 and b"BSH$ " in o2, f"got {o2!r}"
+        assert b"^C" in o2 and b"BBSHELL$ " in o2, f"got {o2!r}"
         close_pty(p, m)
 
 
@@ -114,7 +114,7 @@ def test_ctrl_r_23_line_preview_and_height_cap():
         with open(hf, "w") as f:
             for i in range(1, 31):
                 f.write(f"echo cmd_{i:02d}\n")
-        p, m = spawn_pty([BSH, "--norc", "-i"], make_env(td), rows=30, cols=80)
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td), rows=30, cols=80)
         read_all(m, 0.35)
         os.write(m, b"\x12")
         out = read_all(m, 0.4)
@@ -134,7 +134,7 @@ def test_ctrl_r_23_line_preview_and_height_cap():
 
 def test_bind_x_shell_widget():
     with tempfile.TemporaryDirectory() as td:
-        p, m = spawn_pty([BSH, "--norc", "-i"], make_env(td))
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td))
         read_all(m, 0.3)
         os.write(m, b'my_w() { READLINE_LINE="echo w_${READLINE_LINE}"; READLINE_POINT=0x7fffffff; }\r')
         read_all(m, 0.3)
@@ -160,7 +160,7 @@ def test_inputrc_case_insensitive_completion():
         open(os.path.join(work, "README.md"), "w").close()
         open(os.path.join(work, "readme.txt"), "w").close()
 
-        p, m = spawn_pty([BSH, "--norc", "-i"], make_env(td), cwd=work)
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td), cwd=work)
         read_all(m, 0.35)
         os.write(m, b"cd doc\t")
         assert b"cd Documents/" in read_all(m, 0.3)
@@ -180,7 +180,7 @@ def test_inputrc_case_insensitive_completion():
 
 def test_programmable_completion():
     with tempfile.TemporaryDirectory() as td:
-        p, m = spawn_pty([BSH, "--norc", "-i"], make_env(td))
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td))
         read_all(m, 0.3)
         os.write(m, b'_mycomp() { COMPREPLY=($(compgen -W "alpha beta gamma" -- "${COMP_WORDS[COMP_CWORD]}")); }\r')
         read_all(m, 0.3)
@@ -202,7 +202,7 @@ def test_dynamic_ps1_status_and_prompt_command():
                 "PROMPT_COMMAND='pc_count=$((pc_count + 1))'\n"
                 "PS1='[rc=$?:pc=$pc_count]$ '\n"
             )
-        p, m = spawn_pty([BSH, "--rcfile", rc, "-i"], make_env(td))
+        p, m = spawn_pty([BBSHELL, "--rcfile", rc, "-i"], make_env(td))
         o0 = read_all(m, 0.35)
         assert b"[rc=0:pc=1]$ " in o0, f"bad initial PS1: {o0!r}"
         os.write(m, b"false\r")
@@ -213,7 +213,7 @@ def test_dynamic_ps1_status_and_prompt_command():
 
 def test_job_control_bg_and_fg():
     with tempfile.TemporaryDirectory() as td:
-        p, m = spawn_pty([BSH, "--norc", "-i"], make_env(td))
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td))
         read_all(m, 0.3)
         os.write(m, b"sleep 0.3 &\r")
         o1 = read_all(m, 0.25)
@@ -237,7 +237,7 @@ def test_fzf_ctrl_r_if_installed():
         rc = os.path.join(td, "rc")
         with open(rc, "w") as f:
             f.write(f'source "{fzf_kb}"\nPS1="FZF$ "\n')
-        p, m = spawn_pty([BSH, "--rcfile", rc, "-i"], make_env(td))
+        p, m = spawn_pty([BBSHELL, "--rcfile", rc, "-i"], make_env(td))
         read_all(m, 0.5)
         os.write(m, b"\x12")
         read_all(m, 0.9)
@@ -296,10 +296,10 @@ def test_pluggable_task_runner_completions():
         os.chmod(exec_plugin, 0o755)
 
         env = make_env(td)
-        env["BSH_COMPLETION_DIRS"] = custom_dir
+        env["BBSHELL_COMPLETION_DIRS"] = custom_dir
 
         # 1. Bundled make.sh plugin from project root
-        p, m = spawn_pty([BSH, "--norc", "-i"], env, cwd=proj)
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], env, cwd=proj)
         read_all(m, 0.35)
         os.write(m, b"make dep\t")
         o_make = read_all(m, 0.4)
@@ -322,14 +322,14 @@ def test_pluggable_task_runner_completions():
         os.write(m, b"\x03")
         read_all(m, 0.2)
 
-        # 3. Custom .sh plugin from BSH_COMPLETION_DIRS
+        # 3. Custom .sh plugin from BBSHELL_COMPLETION_DIRS
         os.write(m, b"myrun custom-t\t")
         o_sh = read_all(m, 0.4)
         assert b"myrun custom-task " in o_sh, f"custom .sh plugin failed: {o_sh!r}"
         os.write(m, b"\x03")
         read_all(m, 0.2)
 
-        # 4. Custom executable plugin from BSH_COMPLETION_DIRS
+        # 4. Custom executable plugin from BBSHELL_COMPLETION_DIRS
         os.write(m, b"exectool deploy-s\t")
         o_ex = read_all(m, 0.4)
         assert b"exectool deploy-staging " in o_ex, f"custom executable plugin failed: {o_ex!r}"

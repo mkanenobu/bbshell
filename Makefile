@@ -1,7 +1,7 @@
 BLOOD      ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
 BASH_REF   ?= $(shell [ -x /opt/homebrew/bin/bash ] && echo /opt/homebrew/bin/bash || echo /bin/bash)
 PYTHON     ?= python3
-BIN        ?= $(CURDIR)/bsh
+BIN        ?= $(CURDIR)/bbshell
 
 FUZZ_COUNT ?= 400
 FUZZ_SEED  ?= 42
@@ -14,11 +14,11 @@ TIMEOUT    ?= 5.0
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-build: ## Build release binary (./bsh)
-	$(BLOOD) build bsh.main --release -o $(BIN)
+build: ## Build release binary (./bbshell)
+	$(BLOOD) build bbshell.main --release -o $(BIN)
 
-dev: ## Build debug binary (./bsh)
-	$(BLOOD) build bsh.main --dev -o $(BIN)
+dev: ## Build debug binary (./bbshell)
+	$(BLOOD) build bbshell.main --dev -o $(BIN)
 
 check: ## Type & borrow check Blood sources
 	$(BLOOD) check
@@ -29,28 +29,28 @@ lint: ## Run Blood linter
 unit: ## Run Blood unit tests
 	$(BLOOD) test
 
-test-diff: build ## Run POSIX & Bash differential tests (GNU Bash + self-hosted bsh)
+test-diff: build ## Run POSIX & Bash differential tests (GNU Bash + self-hosted bbshell)
 	$(BASH_REF) tests/diff_test.sh
 	$(BIN) tests/diff_test.sh
 
 test-pty: build ## Run interactive PTY regression tests (Readline, Ctrl-R, fzf, inputrc)
-	BSH=$(BIN) $(PYTHON) tests/pty_test.py
+	BBSHELL=$(BIN) $(PYTHON) tests/pty_test.py
 
 test-fuzz: build ## Run differential fuzzer (FUZZ_COUNT=400 FUZZ_SEED=42)
-	BSH=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/fuzz_diff.py --count $(FUZZ_COUNT) --seed $(FUZZ_SEED)
+	BBSHELL=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/fuzz_diff.py --count $(FUZZ_COUNT) --seed $(FUZZ_SEED)
 
 test-spec: build ## Run Oils (OSH) spec suite (optional: SPEC=arith)
 ifdef SPEC
-	BSH=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/spec_runner.py tests/spec/$(SPEC).test.sh $(SPEC_ARGS)
+	BBSHELL=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/spec_runner.py tests/spec/$(SPEC).test.sh $(SPEC_ARGS)
 else
-	BSH=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/spec_runner.py $(SPEC_ARGS)
+	BBSHELL=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/spec_runner.py $(SPEC_ARGS)
 endif
 
 test-bash: build ## Run GNU Bash 5.3 official suites (optional: SUITE=parser TIMEOUT=5.0)
 ifdef SUITE
-	BSH=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/bash_tests_runner.py tests/bash_tests/$(SUITE).tests --timeout $(TIMEOUT) $(BASH_TEST_ARGS)
+	BBSHELL=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/bash_tests_runner.py tests/bash_tests/$(SUITE).tests --timeout $(TIMEOUT) $(BASH_TEST_ARGS)
 else
-	BSH=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/bash_tests_runner.py --timeout $(TIMEOUT) $(BASH_TEST_ARGS)
+	BBSHELL=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/bash_tests_runner.py --timeout $(TIMEOUT) $(BASH_TEST_ARGS)
 endif
 
 test: check lint unit build test-diff test-pty test-fuzz ## Run full regression suite (must pass 100%)
@@ -59,7 +59,7 @@ test-all: test ## Run regression suite plus Oils spec & GNU Bash official compat
 	-$(MAKE) test-spec
 	-$(MAKE) test-bash
 
-run: build ## Build and launch interactive bsh
+run: build ## Build and launch interactive bbshell
 	$(BIN)
 
 clean: ## Remove built binary

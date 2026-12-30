@@ -1,6 +1,6 @@
 # Pluggable completion for cargo (subcommands + Cargo.toml bins/examples).
 
-_bsh_comp_cargo() {
+_bbshell_comp_cargo() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local prev=""
     if [ "$COMP_CWORD" -gt 0 ]; then
@@ -46,4 +46,4 @@ _bsh_comp_cargo() {
     esac
 }
 
-complete -o default -F _bsh_comp_cargo cargo
+complete -o default -F _bbshell_comp_cargo cargo

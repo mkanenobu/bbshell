@@ -1,6 +1,6 @@
 # Pluggable completion for just (justfile recipes).
 
-_bsh_comp_just() {
+_bbshell_comp_just() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local prev=""
     if [ "$COMP_CWORD" -gt 0 ]; then
@@ -64,4 +64,4 @@ _bsh_comp_just() {
     done < "$jf"
 }
 
-complete -o default -F _bsh_comp_just just
+complete -o default -F _bbshell_comp_just just
