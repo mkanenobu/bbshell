@@ -524,6 +524,35 @@ int64_t bsh_read_fd(int32_t fd, uint8_t *buf, size_t len) {
     return (int64_t)n;
 }
 
+int64_t bsh_lseek_set(int32_t fd, int64_t offset) {
+    off_t r = lseek(fd, (off_t)offset, SEEK_SET);
+    return (r < 0) ? -1 : (int64_t)r;
+}
+
+int64_t bsh_file_size(const uint8_t *path_ptr, size_t path_len) {
+    char *path = dup_cstr(path_ptr, path_len);
+    if (!path) return -1;
+    struct stat st;
+    int64_t res = (stat(path, &st) == 0 && S_ISREG(st.st_mode)) ? (int64_t)st.st_size : -1;
+    free(path);
+    return res;
+}
+
+int64_t bsh_strftime(const uint8_t *fmt_ptr, size_t fmt_len, uint8_t *out, size_t out_cap) {
+    if (!out || out_cap == 0) return -1;
+    char *fmt = dup_cstr(fmt_ptr, fmt_len);
+    if (!fmt) return -1;
+    time_t now = time(NULL);
+    struct tm tm_buf;
+    if (!localtime_r(&now, &tm_buf)) {
+        free(fmt);
+        return -1;
+    }
+    size_t n = strftime((char *)out, out_cap, fmt[0] ? fmt : "%X", &tm_buf);
+    free(fmt);
+    return (int64_t)n;
+}
+
 /* timeout_ms >= 0: poll up to timeout_ms then read 1 byte (>=0 byte, -1 EOF/err, -2 timeout).
    timeout_ms == -1: blocking read 1 byte (>=0 byte, -1 EOF/err).
    timeout_ms == -3: non-consuming readiness probe (returns 1 if data/EOF ready, 0 otherwise). */

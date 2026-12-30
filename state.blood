@@ -85,6 +85,9 @@ pub struct ShellState {
     completions: Map<str, CompSpec>
     key_bindings: Map<str, str>
     history: Vec<str>
+    history_appended_count: u64
+    history_file_offset: u64
+    history_dirty: bool
     dir_stack: Vec<str>
     jobs: Vec<Job>
     next_job_id: u64
@@ -197,6 +200,9 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         completions: Map.new<str, CompSpec>(),
         key_bindings: Map.new<str, str>(),
         history: Vec.new<str>(),
+        history_appended_count: 0,
+        history_file_offset: 0,
+        history_dirty: false,
         dir_stack: Vec.new<str>(),
         jobs: Vec.new<Job>(),
         next_job_id: 1,

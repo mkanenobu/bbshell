@@ -190,6 +190,17 @@ fn expand_prompt(raw: str, mut st: bsh.state.ShellState) -> str needs { bsh.sys.
             } else if next == 's' {
                 out.push_str("bsh")
                 i = i + 2
+            } else if next == 'D' && i + 2 < n && raw.byte(i + 2) == '{' {
+                let close = raw[i + 3..n].find("}") ?? (n - (i + 3))
+                if i + 3 + close < n {
+                    let dfmt = raw[i + 3..i + 3 + close].clone()
+                    out.push_str(bsh.sys.strftime_str(dfmt))
+                    i = i + 3 + close + 1
+                } else {
+                    out.push_byte('\\')
+                    out.push_byte('D')
+                    i = i + 2
+                }
             } else if next >= '0' && next <= '7' {
                 let oct = parse_octal_escape(raw, i + 1)
                 out.push_byte(oct.0)
@@ -234,8 +245,11 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
     let histfile = default_histfile(st)
     let init_hsize = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
     if histfile.len() > 0 {
-        ed.load_history_file(histfile, init_hsize)
+        let off = ed.load_history_file(histfile, init_hsize)
         st.history = ed.history_entries()
+        st.history_file_offset = off
+        st.history_appended_count = st.history.len()
+        st.history_dirty = false
     }
 
     let buf = ""
@@ -247,7 +261,10 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
                     let saved_status = st.last_status
                     let _ = bsh.exec.eval_str(mut st, pc)
                     st.last_status = saved_status
-                    ed.sync_from(st.history)
+                    if st.history_dirty {
+                        ed.sync_from(st.history)
+                        st.history_dirty = false
+                    }
                     if st.should_exit {
                         return st.exit_code
                     }
@@ -317,17 +334,27 @@ fn run_repl(mut st: bsh.state.ShellState, opts: StartupOpts) -> i32 needs { bsh.
         if parsed is .Some(cmd) {
             let hc = st.get_var("HISTCONTROL") ?? "ignoredups"
             let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
-            let before_len = ed.history_entries().len()
+            let before_len = ed.history_len()
             ed.add_history_with_policy(buf, hc, hsz)
-            let cur_hist = ed.history_entries()
-            st.history = cur_hist.clone()
-            let cur_hf = default_histfile(st)
-            if cur_hf.len() > 0 && cur_hist.len() > before_len {
-                bsh.readline.append_history_line_file(cur_hf, buf)
+            let after_len = ed.history_len()
+            if after_len > before_len {
+                st.history.push(buf.clone())
+                let cur_hf = default_histfile(st)
+                if cur_hf.len() > 0 {
+                    let w = bsh.readline.append_history_line_file(cur_hf, buf)
+                    st.history_appended_count = st.history.len()
+                    st.history_file_offset = st.history_file_offset + w
+                }
+            } else if after_len != st.history.len() {
+                st.history = ed.history_entries()
+                st.history_appended_count = st.history.len()
             }
             buf = ""
             let _ = bsh.exec.exec_cmd(mut st, cmd)
-            ed.sync_from(st.history)
+            if st.history_dirty {
+                ed.sync_from(st.history)
+                st.history_dirty = false
+            }
             if st.should_exit {
                 return st.exit_code
             }

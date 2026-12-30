@@ -4362,21 +4362,56 @@ fn builtin_history(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { 
         let a1 = args[1]
         if a1 == "-c" {
             st.history.clear()
+            st.history_appended_count = 0
+            st.history_dirty = true
             return 0
         }
-        if a1 == "-w" || a1 == "-a" {
+        if a1 == "-w" {
             let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
             if path.len() == 0 { return 1 }
-            return if bsh.readline.write_history_file(path, st.history) { 0 } else { 1 }
+            let ok = bsh.readline.write_history_file(path, st.history)
+            if ok {
+                st.history_appended_count = st.history.len()
+                let fsz = bsh.sys.Native.file_size(path)
+                if fsz >= 0 { st.history_file_offset = fsz.to_u64() }
+            }
+            return if ok { 0 } else { 1 }
         }
-        if a1 == "-r" || a1 == "-n" {
+        if a1 == "-a" {
             let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
             if path.len() == 0 { return 1 }
-            let ed = bsh.readline.Editor.new()
-            ed.sync_from(st.history)
+            if st.history_appended_count >= st.history.len() {
+                return 0
+            }
+            let w = bsh.readline.append_history_slice_file(path, st.history, st.history_appended_count)
+            if w < 0 { return 1 }
+            st.history_appended_count = st.history.len()
+            let fsz = bsh.sys.Native.file_size(path)
+            if fsz >= 0 { st.history_file_offset = fsz.to_u64() }
+            return 0
+        }
+        if a1 == "-n" {
+            let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
+            if path.len() == 0 { return 1 }
+            let fsz = bsh.sys.Native.file_size(path)
+            if fsz < 0 || fsz.to_u64() <= st.history_file_offset {
+                return 0
+            }
             let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
-            ed.load_history_file(path, hsz)
-            st.history = ed.history_entries()
+            let new_off = bsh.readline.read_history_lines_from(path, st.history_file_offset, hsz, mut st.history)
+            st.history_file_offset = new_off
+            st.history_appended_count = st.history.len()
+            st.history_dirty = true
+            return 0
+        }
+        if a1 == "-r" {
+            let path = if args.len() > 2 { args[2].clone() } else { resolve_histfile(st) }
+            if path.len() == 0 { return 1 }
+            let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
+            let new_off = bsh.readline.read_history_lines_from(path, 0u64, hsz, mut st.history)
+            st.history_file_offset = new_off
+            st.history_appended_count = st.history.len()
+            st.history_dirty = true
             return 0
         }
     }
@@ -4922,8 +4957,9 @@ fn exec_simple_inner(
         bsh.sys.write_stderr("bsh: fork failed\n")
         return 1
     }
+    let use_job_tty = st.interactive && st.shell_pgid > 0 && bsh.sys.Native.isatty(0) != 0
     if pid == 0 {
-        if st.interactive {
+        if use_job_tty {
             let mypid = bsh.sys.Native.getpid()
             let _ = bsh.sys.Native.setpgid(mypid, mypid)
             let _ = bsh.sys.Native.tcsetpgrp(0, mypid)
@@ -4942,7 +4978,7 @@ fn exec_simple_inner(
         bsh.sys.Native.exit_now(err_code)
         return err_code
     }
-    if st.interactive {
+    if use_job_tty {
         let _ = bsh.sys.Native.setpgid(pid, pid)
         let _ = bsh.sys.Native.tcsetpgrp(0, pid)
         let kind: i32 = 0
