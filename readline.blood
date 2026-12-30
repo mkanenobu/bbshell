@@ -1010,12 +1010,63 @@ pub fn unescape_shell_path(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-fn longest_common_prefix(items: Vec<str>) -> str {
+@derive(Copy)
+enum CaseMode {
+    Exact,
+    IgnoreCase,
+    MapCase,
+}
+
+priv fn case_mode_of(st: bsh.state.ShellState) -> CaseMode {
+    if !st.rl_completion_ignore_case {
+        .Exact
+    } else if st.rl_completion_map_case {
+        .MapCase
+    } else {
+        .IgnoreCase
+    }
+}
+
+priv fn fold_comp_byte(b: u8, mode: CaseMode) -> u8 {
+    match mode {
+        .Exact => b,
+        .IgnoreCase => if b >= 'A' && b <= 'Z' { b + 32u8 } else { b },
+        .MapCase => if b >= 'A' && b <= 'Z' { b + 32u8 } else if b == '-' { '_' } else { b },
+    }
+}
+
+priv fn starts_with_mode(s: str, prefix: str, mode: CaseMode) -> bool {
+    if mode is .Exact {
+        return s.starts_with(prefix)
+    }
+    if prefix.len() > s.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < prefix.len() {
+        if fold_comp_byte(s.byte(i), mode) != fold_comp_byte(prefix.byte(i), mode) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn longest_common_prefix(items: Vec<str>, mode: CaseMode) -> str {
     if items.len() == 0 { return "" }
     let lcp = items[0].clone()
     let i: u64 = 1
     while i < items.len() {
-        let common = std.bytes.common_prefix_len(lcp, items[i])
+        let common: u64 = if mode is .Exact {
+            std.bytes.common_prefix_len(lcp, items[i])
+        } else {
+            let lim = if lcp.len() < items[i].len() { lcp.len() } else { items[i].len() }
+            let k: u64 = 0
+            while k < lim && fold_comp_byte(lcp.byte(k), mode) == fold_comp_byte(items[i].byte(k), mode) {
+                k = k + 1
+            }
+            k
+        }
         let safe = lcp.floor_char_boundary(common)
         lcp = lcp[0..safe].clone()
         if lcp.len() == 0 { break }
@@ -1074,14 +1125,15 @@ fn collect_var_completions(word: str, st: bsh.state.ShellState) -> Vec<str> {
     specials.push("PATH"); specials.push("PIPESTATUS"); specials.push("PS1")
     specials.push("PS2"); specials.push("PWD"); specials.push("RANDOM"); specials.push("SECONDS")
 
+    let mode = case_mode_of(st)
     st.vars.for_each { k, _ =>
-        if k.starts_with(prefix) && seen.insert(k.clone()) {
+        if starts_with_mode(k, prefix, mode) && seen.insert(k.clone()) {
             let cand = if braced { "$${$k}" } else { "$$$k" }
             out.push(move cand)
         }
     }
     for sp in specials {
-        if sp.starts_with(prefix) && seen.insert(sp.clone()) {
+        if starts_with_mode(sp, prefix, mode) && seen.insert(sp.clone()) {
             let cand = if braced { "$${$sp}" } else { "$$$sp" }
             out.push(move cand)
         }
@@ -1187,6 +1239,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
     let cmd_name = if words.len() > 0 { words[0].clone() } else { "" }
     let prev_word = if cword > 0 && cword - 1 < words.len() { words[cword - 1].clone() } else { "" }
 
+    let mode = case_mode_of(st)
     let seen = Set.new<str>()
     let out = Vec.new<str>()
     let nospace = false
@@ -1203,7 +1256,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
             if spec.wordlist is .Some(wl) {
                 for w in wl.split(" ") {
                     let tw = w.trim()
-                    if tw.len() > 0 && tw.starts_with(word) && seen.insert(tw.clone()) {
+                    if tw.len() > 0 && starts_with_mode(tw, word, mode) && seen.insert(tw.clone()) {
                         out.push(move tw)
                     }
                 }
@@ -1232,7 +1285,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                 for ent in bsh.sys.list_dir_entries(".") {
                     let is_d = ent.ends_with("/")
                     if spec.dirs && !is_d { continue }
-                    if ent.starts_with(word) && seen.insert(ent.clone()) {
+                    if starts_with_mode(ent, word, mode) && seen.insert(ent.clone()) {
                         out.push(escape_shell_path(ent))
                     }
                 }
@@ -1247,17 +1300,17 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
     // 3. Command position completion
     if is_cmd_pos && !word.contains("/") && !word.starts_with(".") && !word.starts_with("~") {
         for b in builtin_names() {
-            if b.starts_with(word) && seen.insert(b.clone()) {
+            if starts_with_mode(b, word, mode) && seen.insert(b.clone()) {
                 out.push(b.clone())
             }
         }
         st.funcs.for_each { k, _ =>
-            if k.starts_with(word) && seen.insert(k.clone()) {
+            if starts_with_mode(k, word, mode) && seen.insert(k.clone()) {
                 out.push(k.clone())
             }
         }
         st.aliases.for_each { k, _ =>
-            if k.starts_with(word) && seen.insert(k.clone()) {
+            if starts_with_mode(k, word, mode) && seen.insert(k.clone()) {
                 out.push(k.clone())
             }
         }
@@ -1267,7 +1320,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
                 if dir.len() == 0 { continue }
                 for ent in bsh.sys.list_dir_entries(dir) {
                     if ent.ends_with("/") { continue }
-                    if ent.starts_with(word) && seen.insert(ent.clone()) {
+                    if starts_with_mode(ent, word, mode) && seen.insert(ent.clone()) {
                         out.push(ent.clone())
                     }
                 }
@@ -1309,7 +1362,7 @@ fn collect_completions(line: str, cursor: u64, word: str, mut st: bsh.state.Shel
     let show_hidden = base_prefix.starts_with(".")
     for ent in bsh.sys.list_dir_entries(lookup_dir) {
         if !show_hidden && ent.starts_with(".") { continue }
-        if ent.starts_with(base_prefix) {
+        if starts_with_mode(ent, base_prefix, mode) {
             let raw_cand = dir_prefix.clone()
             raw_cand.push(ent)
             out.push(escape_shell_path(raw_cand))
@@ -1338,8 +1391,8 @@ fn Editor.apply_completion(mut ed: Editor, mut st: bsh.state.ShellState) -> bool
         ed.last_was_tab = false
         return false
     }
-    let lcp = longest_common_prefix(cands)
-    if lcp.len() > word.len() {
+    let lcp = longest_common_prefix(cands, case_mode_of(st))
+    if lcp.len() > word.len() || (st.rl_completion_ignore_case && lcp.len() == word.len() && lcp != word && !ed.last_was_tab) {
         ed.push_undo()
         ed.buf.replace_range(ws, ed.buf.cursor, lcp)
         ed.last_was_tab = true
@@ -1926,4 +1979,14 @@ test "readline history navigation and Ctrl-R reverse search" {
     sh_binds.insert("\\C-r", "__fzf_history__")
     let sh_act = ed.handle_key(.CtrlR, empty_bind, sh_binds)
     assert sh_act is .RunShellCmd(_)
+
+    // Case-insensitive & map-case completion helpers
+    assert starts_with_mode("Documents/", "doc", .IgnoreCase)
+    assert !starts_with_mode("Documents/", "doc", .Exact)
+    assert starts_with_mode("my_dir/", "MY-D", .MapCase)
+    let mix = Vec.new<str>()
+    mix.push("README.md")
+    mix.push("readme.txt")
+    assert longest_common_prefix(mix, .IgnoreCase) == "README."
+    assert longest_common_prefix(mix, .Exact) == ""
 }

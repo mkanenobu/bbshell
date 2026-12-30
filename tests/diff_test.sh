@@ -236,6 +236,7 @@ run_bash_case "mapfile -t -d '' NUL-delimited and -O origin" 'mapfile -t -d "" -
 run_bash_case "history -s, fc -lnr, and history -d match GNU Bash" 'history -c; history -s "alpha one"; history -s "beta two"; history -s "gamma three"; fc -lnr -2147483648; history -d 2; echo "---"; fc -ln -2147483648'
 run_bash_case "temp prefix assignment exports to command builtin child" 'last_hist=42 command env | grep "^last_hist=42$"; echo "after:${last_hist:-unset}"'
 run_bash_case "bind -x and bind -X shell command bindings" 'bind -m emacs-standard -x "\"\C-r\": __test_hist__" 2>/dev/null; bind -X 2>/dev/null | grep -q "__test_hist__" && echo bind_x_ok'
+run_bash_case "bind set completion-ignore-case on/off and bind -v" 'bind "set completion-ignore-case on" 2>/dev/null; bind -v 2>/dev/null | grep "^set completion-ignore-case "; bind "set completion-ignore-case off" 2>/dev/null; bind -v 2>/dev/null | grep "^set completion-ignore-case "'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

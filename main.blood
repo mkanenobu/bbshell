@@ -37,6 +37,21 @@ fn init_interactive_defaults(mut st: bsh.state.ShellState) needs { bsh.sys.Nativ
     if st.get_var("PS2").is_none() {
         st.set_var("PS2", "> ")
     }
+    // Load GNU Readline init file ($INPUTRC -> ~/.inputrc -> /etc/inputrc)
+    let loaded_inputrc = false
+    if st.get_var("INPUTRC") is .Some(irc) {
+        if irc.len() > 0 {
+            loaded_inputrc = bsh.exec.load_inputrc_file(irc, mut st)
+        }
+    }
+    if !loaded_inputrc {
+        if st.get_var("HOME") is .Some(home) {
+            loaded_inputrc = bsh.exec.load_inputrc_file("$home/.inputrc", mut st)
+        }
+    }
+    if !loaded_inputrc {
+        let _ = bsh.exec.load_inputrc_file("/etc/inputrc", mut st)
+    }
 }
 
 fn load_startup_files(mut st: bsh.state.ShellState, opts: StartupOpts) needs { bsh.sys.Native } {

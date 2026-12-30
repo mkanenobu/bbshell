@@ -4629,6 +4629,74 @@ fn unquote_bind_x(s: str) -> str {
     s.clone()
 }
 
+fn ascii_eq_icase(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let la = if ca >= 'A' && ca <= 'Z' { ca + 32u8 } else { ca }
+        let lb = if cb >= 'A' && cb <= 'Z' { cb + 32u8 } else { cb }
+        if la != lb { return false }
+        i = i + 1
+    }
+    true
+}
+
+fn parse_rl_bool(val: str) -> Option<bool> {
+    let v = val.trim()
+    if ascii_eq_icase(v, "on") || v == "1" || ascii_eq_icase(v, "true") {
+        return .Some(true)
+    }
+    if ascii_eq_icase(v, "off") || v == "0" || ascii_eq_icase(v, "false") {
+        return .Some(false)
+    }
+    .None
+}
+
+fn apply_readline_set(spec: str, mut st: bsh.state.ShellState) {
+    let trimmed = spec.trim()
+    if trimmed.len() <= 4 { return }
+    let rest = trimmed[3..trimmed.len()].trim()
+    let sp: u64 = 0
+    while sp < rest.len() && rest.byte(sp) != ' ' && rest.byte(sp) != '\t' {
+        sp = sp + 1
+    }
+    if sp == 0 || sp >= rest.len() { return }
+    let var_name = rest[0..sp]
+    let val_str = rest[sp..rest.len()].trim()
+    let .Some(flag) = parse_rl_bool(val_str) else { return }
+    if ascii_eq_icase(var_name, "completion-ignore-case") {
+        st.rl_completion_ignore_case = flag
+    } else if ascii_eq_icase(var_name, "completion-map-case") {
+        st.rl_completion_map_case = flag
+    }
+}
+
+/// Loads a GNU Readline inputrc file (e.g. `~/.inputrc` or `bind -f <file>`).
+pub fn load_inputrc_file(path: str, mut st: bsh.state.ShellState) -> bool needs { bsh.sys.Native } {
+    if path.len() == 0 { return false }
+    let fd = bsh.sys.Native.open_redir(path, 0)
+    if fd < 0 { return false }
+    let content = bsh.sys.read_all_fd(fd)
+    let _ = bsh.sys.Native.close(fd)
+    for raw_line in content.split("\n") {
+        let line = raw_line.trim()
+        if line.len() == 0 || line.starts_with("#") || line.starts_with("$$") {
+            continue
+        }
+        if line.starts_with("set ") || line.starts_with("set\t") {
+            apply_readline_set(line, mut st)
+            continue
+        }
+        if parse_bind_spec(line) is .Some(pair) {
+            let _ = st.shell_bindings.remove(pair.0)
+            st.key_bindings.insert(pair.0, pair.1)
+        }
+    }
+    true
+}
+
 fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     if args.len() <= 1 || args[1] == "-p" || args[1] == "-P" {
         st.key_bindings.for_each { k, v =>
@@ -4639,6 +4707,18 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
     if args[1] == "-X" {
         st.shell_bindings.for_each { k, v =>
             bsh.sys.write_stdout("\"$k\": \"$v\"\n")
+        }
+        return 0
+    }
+    if args[1] == "-v" || args[1] == "-V" {
+        let ic = if st.rl_completion_ignore_case { "on" } else { "off" }
+        let mc = if st.rl_completion_map_case { "on" } else { "off" }
+        if args[1] == "-v" {
+            bsh.sys.write_stdout("set completion-ignore-case $ic\n")
+            bsh.sys.write_stdout("set completion-map-case $mc\n")
+        } else {
+            bsh.sys.write_stdout("completion-ignore-case is set to `$ic'\n")
+            bsh.sys.write_stdout("completion-map-case is set to `$mc'\n")
         }
         return 0
     }
@@ -4674,7 +4754,14 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             i = i + 1
             continue
         }
-        if a == "-f" || a == "-q" || a == "-u" {
+        if a == "-f" && i + 1 < args.len() {
+            if !load_inputrc_file(args[i + 1], mut st) {
+                rc = 1
+            }
+            i = i + 2
+            continue
+        }
+        if a == "-q" || a == "-u" {
             i = i + (if i + 1 < args.len() { 2u64 } else { 1u64 })
             continue
         }
@@ -4682,7 +4769,8 @@ fn builtin_bind(args: Vec<str>, mut st: bsh.state.ShellState) -> i32 needs { bsh
             i = i + 1
             continue
         }
-        if a.starts_with("set ") {
+        if a.starts_with("set ") || a.starts_with("set\t") {
+            apply_readline_set(a, mut st)
             i = i + 1
             continue
         }

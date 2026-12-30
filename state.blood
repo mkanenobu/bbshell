@@ -85,6 +85,8 @@ pub struct ShellState {
     completions: Map<str, CompSpec>
     key_bindings: Map<str, str>
     shell_bindings: Map<str, str>
+    rl_completion_ignore_case: bool
+    rl_completion_map_case: bool
     history: Vec<str>
     history_appended_count: u64
     history_file_offset: u64
@@ -201,6 +203,8 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         completions: Map.new<str, CompSpec>(),
         key_bindings: Map.new<str, str>(),
         shell_bindings: Map.new<str, str>(),
+        rl_completion_ignore_case: false,
+        rl_completion_map_case: false,
         history: Vec.new<str>(),
         history_appended_count: 0,
         history_file_offset: 0,
