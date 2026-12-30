@@ -14,6 +14,18 @@ fn ends_with_unescaped_backslash(s: str) -> bool {
     (count & 1u64) == 1u64
 }
 
+fn default_histfile(st: bsh.state.ShellState) -> str needs { bsh.sys.Native } {
+    if st.get_var("HISTFILE") is .Some(hf) {
+        return hf
+    }
+    if st.get_var("HOME") is .Some(home) {
+        let p = home.clone()
+        p.push("/.bsh_history")
+        return p
+    }
+    ""
+}
+
 fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     st.interactive = true
     bsh.sys.Native.setup_interactive_signals()
@@ -25,6 +37,13 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
     }
 
     let ed = bsh.readline.Editor.new()
+    let histfile = default_histfile(st)
+    let init_hsize = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
+    if histfile.len() > 0 {
+        ed.load_history_file(histfile, init_hsize)
+        st.history = ed.history_entries()
+    }
+
     let buf = ""
     loop {
         if buf.len() == 0 {
@@ -90,10 +109,19 @@ fn run_repl(mut st: bsh.state.ShellState) -> i32 needs { bsh.sys.Native } {
         }
 
         if parsed is .Some(cmd) {
-            ed.add_history(buf)
-            st.history = ed.history_entries()
+            let hc = st.get_var("HISTCONTROL") ?? "ignoredups"
+            let hsz = std.num.parse_u64((st.get_var("HISTSIZE") ?? "1000").trim()) ?? 1000u64
+            let before_len = ed.history_entries().len()
+            ed.add_history_with_policy(buf, hc, hsz)
+            let cur_hist = ed.history_entries()
+            st.history = cur_hist.clone()
+            let cur_hf = default_histfile(st)
+            if cur_hf.len() > 0 && cur_hist.len() > before_len {
+                bsh.readline.append_history_line_file(cur_hf, buf)
+            }
             buf = ""
             let _ = bsh.exec.exec_cmd(mut st, cmd)
+            ed.sync_from(st.history)
             if st.should_exit {
                 return st.exit_code
             }

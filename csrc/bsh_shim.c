@@ -1,4 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <dirent.h>
 #include <errno.h>
@@ -32,6 +36,12 @@ static char *dup_cstr(const uint8_t *ptr, size_t len) {
 
 static struct termios g_orig_termios;
 static int g_raw_active = 0;
+static volatile sig_atomic_t g_winch_seen = 0;
+
+static void winch_handler(int sig) {
+    (void)sig;
+    g_winch_seen = 1;
+}
 
 int32_t bsh_tty_raw_enter(void) {
     if (!isatty(STDIN_FILENO)) return -1;
@@ -44,6 +54,14 @@ int32_t bsh_tty_raw_enter(void) {
     raw.c_cc[VMIN] = 1;
     raw.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) return -1;
+#ifdef SIGWINCH
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = winch_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGWINCH, &sa, NULL);
+#endif
+    g_winch_seen = 0;
     g_raw_active = 1;
     return 0;
 }
@@ -51,6 +69,9 @@ int32_t bsh_tty_raw_enter(void) {
 void bsh_tty_raw_leave(void) {
     if (g_raw_active) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_orig_termios);
+#ifdef SIGWINCH
+        signal(SIGWINCH, SIG_DFL);
+#endif
         g_raw_active = 0;
     }
 }
@@ -61,6 +82,25 @@ int32_t bsh_tty_cols(void) {
         return (int32_t)ws.ws_col;
     }
     return 80;
+}
+
+/* Reads 1 byte from stdin: >=0 byte value, -1 EOF/error, -2 SIGWINCH resize occurred. */
+int32_t bsh_tty_read_byte(void) {
+    if (g_winch_seen) {
+        g_winch_seen = 0;
+        return -2;
+    }
+    uint8_t ch = 0;
+    ssize_t n = read(STDIN_FILENO, &ch, 1);
+    if (n == 1) return (int32_t)ch;
+    if (n < 0 && errno == EINTR) {
+        if (g_winch_seen) {
+            g_winch_seen = 0;
+            return -2;
+        }
+        return -2;
+    }
+    return -1;
 }
 
 /* Directory listing helper for Tab completion (NUL-separated names; dirs suffixed with '/'). */

@@ -61,6 +61,7 @@ pub struct ShellState {
     traps: Map<str, str>
     aliases: Map<str, str>
     completions: Map<str, CompSpec>
+    key_bindings: Map<str, str>
     history: Vec<str>
     jobs: Vec<Job>
     next_job_id: u64
@@ -113,6 +114,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         traps: Map.new<str, str>(),
         aliases: Map.new<str, str>(),
         completions: Map.new<str, CompSpec>(),
+        key_bindings: Map.new<str, str>(),
         history: Vec.new<str>(),
         jobs: Vec.new<Job>(),
         next_job_id: 1,
