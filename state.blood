@@ -125,6 +125,7 @@ pub struct ShellState {
     opt_failglob: bool
     glob_failed: bool
     arith_failed: bool
+    exec_direct: bool
     comp_nospace: bool
     shopt_extra: Map<str, bool>
     lineno: u64
@@ -245,6 +246,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         opt_failglob: false,
         glob_failed: false,
         arith_failed: false,
+        exec_direct: false,
         comp_nospace: false,
         shopt_extra: default_shopt_extra(),
         lineno: 1,

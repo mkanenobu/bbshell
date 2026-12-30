@@ -444,8 +444,29 @@ int32_t bsh_pipe(int32_t *fds, size_t len) {
     return 0;
 }
 
+static int32_t g_saved_fds[64];
+static size_t g_saved_fd_count = 0;
+
 int32_t bsh_dup(int32_t oldfd) {
-    return (int32_t)dup(oldfd);
+#ifdef F_DUPFD_CLOEXEC
+    int fd = fcntl(oldfd, F_DUPFD_CLOEXEC, 10);
+#else
+    int fd = fcntl(oldfd, F_DUPFD, 10);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+    if (fd >= 0 && g_saved_fd_count < 64) {
+        g_saved_fds[g_saved_fd_count++] = (int32_t)fd;
+    }
+    return (int32_t)fd;
+}
+
+void bsh_close_saved_fds(void) {
+    for (size_t i = 0; i < g_saved_fd_count; i++) {
+        if (g_saved_fds[i] >= 0) {
+            close(g_saved_fds[i]);
+        }
+    }
+    g_saved_fd_count = 0;
 }
 
 int32_t bsh_dup2(int32_t oldfd, int32_t newfd) {
@@ -495,6 +516,13 @@ int32_t bsh_setrlimit_val(int32_t kind, int64_t val, int32_t set_soft, int32_t s
 }
 
 int32_t bsh_close(int32_t fd) {
+    for (size_t i = 0; i < g_saved_fd_count; i++) {
+        if (g_saved_fds[i] == fd) {
+            g_saved_fds[i] = g_saved_fds[g_saved_fd_count - 1];
+            g_saved_fd_count--;
+            break;
+        }
+    }
     return (int32_t)close(fd);
 }
 

@@ -409,10 +409,22 @@ fn Parser.parse_pipeline(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
         let inner = p.parse_pipeline()?
         return .Time { posix, cmd: Box.new(move inner) }
     }
+    let saw_bang = false
     let negated = false
-    if p.peek_is_kw("!") {
-        negated = true
+    while p.peek_is_kw("!") {
+        saw_bang = true
+        negated = !negated
         p.pos = p.pos + 1
+    }
+    if saw_bang && (p.peek_is_eof() || p.is_compound_stop() || (p.tokens[p.pos] is .Semi | .Newline | .AndIf | .OrIf | .Amp)) {
+        if !negated {
+            return .Empty
+        }
+        let cmds = Vec.new<bsh.ast.Cmd>()
+        cmds.push(.Empty)
+        let ms = Vec.new<bool>()
+        ms.push(false)
+        return .Pipeline { negated: true, cmds, merge_stderr: ms }
     }
     let first = p.parse_command()?
     let cmds = Vec.new<bsh.ast.Cmd>()
@@ -1008,8 +1020,8 @@ fn Parser.parse_simple(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     .Simple { assigns, words, decl_assigns, redirs, line }
 }
 
-pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
-    let lexed = bsh.lexer.tokenize_with_lines(src, require_heredoc_delim)?
+pub fn parse_from_line(src: str, start_line: u64, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+    let lexed = bsh.lexer.tokenize_from_line(src, start_line, require_heredoc_delim)?
     let p = Parser.new(move lexed.0, move lexed.1)
     let cmd = p.parse_compound_list()?
     p.skip_newlines()
@@ -1017,6 +1029,10 @@ pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fai
         fail ParseError { msg: "unexpected trailing token" }
     }
     cmd
+}
+
+pub fn parse_with_mode(src: str, require_heredoc_delim: bool) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {
+    parse_from_line(src, 1u64, require_heredoc_delim)?
 }
 
 pub fn parse(src: str) -> bsh.ast.Cmd fails { bsh.lexer.LexError, ParseError } {

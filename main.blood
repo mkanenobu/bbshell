@@ -514,7 +514,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 st.exit_code
             } else {
                 let script = bsh.sys.read_all_fd(0)
-                bsh.exec.eval_str(mut st, script)
+                bsh.exec.eval_script_streaming(mut st, script)
             }
             let final_code = if st.should_exit { st.exit_code } else { code }
             bsh.exec.run_exit_trap(mut st)
@@ -546,7 +546,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
                 },
             }
             load_startup_files(mut st, opts)
-            let code = if st.should_exit { st.exit_code } else { bsh.exec.eval_str(mut st, content) }
+            let code = if st.should_exit { st.exit_code } else { bsh.exec.eval_script_streaming(mut st, content) }
             let final_code = if st.should_exit { st.exit_code } else { code }
             bsh.exec.run_exit_trap(mut st)
             run_logout_files(mut st, opts)
