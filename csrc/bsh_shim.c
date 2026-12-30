@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <poll.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdint.h>
@@ -478,6 +479,45 @@ int64_t bsh_read_fd(int32_t fd, uint8_t *buf, size_t len) {
         n = read(fd, buf, len);
     } while (n < 0 && errno == EINTR);
     return (int64_t)n;
+}
+
+/* timeout_ms >= 0: poll up to timeout_ms then read 1 byte (>=0 byte, -1 EOF/err, -2 timeout).
+   timeout_ms == -1: blocking read 1 byte (>=0 byte, -1 EOF/err).
+   timeout_ms == -3: non-consuming readiness probe (returns 1 if data/EOF ready, 0 otherwise). */
+int32_t bsh_read_byte_timeout(int32_t fd, int32_t timeout_ms) {
+    if (timeout_ms == -3) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int r = poll(&pfd, 1, 0);
+        return (r > 0) ? 1 : 0;
+    }
+    if (timeout_ms >= 0) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int r = poll(&pfd, 1, timeout_ms);
+        if (r == 0) return -2;
+        if (r < 0) return -1;
+    }
+    uint8_t ch = 0;
+    ssize_t n;
+    do {
+        n = read(fd, &ch, 1);
+    } while (n < 0 && errno == EINTR);
+    if (n == 1) return (int32_t)ch;
+    return -1;
+}
+
+int32_t bsh_tty_set_echo(int32_t fd, int32_t enable) {
+    if (!isatty(fd)) return 0;
+    struct termios t;
+    if (tcgetattr(fd, &t) != 0) return -1;
+    if (enable) t.c_lflag |= (unsigned long)ECHO;
+    else t.c_lflag &= ~(unsigned long)ECHO;
+    return tcsetattr(fd, TCSANOW, &t) == 0 ? 0 : -1;
 }
 
 int64_t bsh_write_fd(int32_t fd, const uint8_t *buf, size_t len) {

@@ -190,6 +190,13 @@ run_bash_case "cd -P, cd -L, cd --, pwd -P" 'orig=$(pwd -P); cd -P /tmp && cd -L
 run_bash_case "shopt standard names and shopt -o" 'shopt -s histappend checkwinsize; shopt -q histappend && echo ha_ok; shopt -oq posix || echo not_posix; shopt -so pipefail; shopt -oq pipefail && echo pf_ok'
 run_bash_case "printf --, -v var, and %q" 'printf -- " (%s)\n" main; printf -v out "%s=%03d" key 7; echo "$out"; printf "%q\n" "a b"'
 run_bash_case "\$- active flags include e, u, C, f" 'set -euCf; [[ $- == *e* && $- == *u* && $- == *C* && $- == *f* ]] && echo flags_ok'
+run_bash_case "shopt -s globstar ** recursive glob" 'd=/tmp/bsh_gs_$$; rm -rf "$d"; mkdir -p "$d/a/b"; touch "$d/top.txt" "$d/a/mid.txt" "$d/a/b/deep.txt"; shopt -s globstar; (cd "$d" && printf "%s\n" **/*.txt | sort); rm -rf "$d"'
+run_bash_case "shopt -s globstar **/ dir-only glob" 'd=/tmp/bsh_gsd_$$; rm -rf "$d"; mkdir -p "$d/x/y"; touch "$d/f.txt"; shopt -s globstar; (cd "$d" && printf "%s\n" **/ | sort); rm -rf "$d"'
+run_bash_case "shopt -s failglob errors on unmatched glob" 'shopt -s failglob; out=$({ echo /tmp/bsh_definitely_no_match_xyz_*; } 2>/dev/null); echo "rc=$?:out=$out"'
+run_bash_case "sparse indexed array literals and += append" 'a=([2]=two [5]=five six); a+=([10]=ten eleven [2]+=!); echo "k=(${!a[@]}) v=(${a[@]})"'
+run_bash_case "associative array += append and [k]+=v" 'declare -A m=([k1]=v1); m+=([k2]=v2 [k1]+=_x); echo "${m[k1]}:${m[k2]}"'
+run_bash_case "read -t timeout and -u fd" 'read -t 0.05 x < <(sleep 0.25); echo "to=$?"; exec 3<<<"from_fd3"; read -r -u 3 v; exec 3<&-; echo "u=$v"'
+run_bash_case "coproc default COPROC and named coproc" 'coproc { read -r a; echo "def:$a"; }; echo "hi" >&${COPROC[1]}; read -r -u ${COPROC[0]} r1; wait "$COPROC_PID"; coproc MYCP { read -r b; echo "named:$b"; }; echo "yo" >&${MYCP[1]}; read -r -u ${MYCP[0]} r2; wait "$MYCP_PID"; echo "$r1|$r2"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

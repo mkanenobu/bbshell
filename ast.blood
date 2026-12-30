@@ -220,4 +220,8 @@ pub enum Cmd {
         name: str,
         body: Box<Cmd>,
     },
+    Coproc {
+        name: str,
+        body: Box<Cmd>,
+    },
 }

@@ -94,6 +94,7 @@ pub struct ShellState {
     opt_expand_aliases: bool
     opt_extglob: bool
     opt_failglob: bool
+    glob_failed: bool
     shopt_extra: Map<str, bool>
     lineno: u64
     opt_char_pos: u64
@@ -198,6 +199,7 @@ pub fn ShellState.new(arg0: str) -> ShellState {
         opt_expand_aliases: true,
         opt_extglob: false,
         opt_failglob: false,
+        glob_failed: false,
         shopt_extra: default_shopt_extra(),
         lineno: 1,
         opt_char_pos: 0,
@@ -628,6 +630,28 @@ pub fn ShellState.declare_assoc(mut st: ShellState, name: str) -> bool needs { b
         if c.val is .Assoc(_) { return true }
     }
     st.vars.insert(name.clone(), VarCell { val: .Assoc(Map.new<str, str>()), readonly: false, exported: false })
+    true
+}
+
+pub fn ShellState.indexed_next_key(st: ShellState, name: str) -> i64 {
+    let rname = st.resolve_nameref(name)
+    match st.vars.get_view(rname) {
+        .Some(c) => match c.val {
+            .Indexed(arr) => arr.max_key + 1,
+            .Scalar(_) => 1i64,
+            .Assoc(_) | .Nameref(_) => 0i64,
+        },
+        .None => 0i64,
+    }
+}
+
+pub fn ShellState.clear_indexed_array(mut st: ShellState, name: str) -> bool needs { bsh.sys.Native } {
+    let rname = st.resolve_nameref(name)
+    if st.is_readonly(rname) {
+        bsh.sys.write_stderr("bsh: $rname: readonly variable\n")
+        return false
+    }
+    st.vars.insert(rname.clone(), VarCell { val: .Indexed(IndexedArray.new()), readonly: false, exported: false })
     true
 }
 

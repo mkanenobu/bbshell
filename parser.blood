@@ -442,6 +442,33 @@ fn Parser.parse_command(mut p: Parser) -> bsh.ast.Cmd fails { ParseError } {
     if p.peek_is_kw("[[") {
         return p.parse_cond_cmd()?
     }
+    if p.peek_is_kw("coproc") {
+        p.pos = p.pos + 1
+        let cp_name = "COPROC"
+        if p.pos + 1 < p.tokens.len() {
+            if p.peek_word_text() is .Some(cand) {
+                if is_valid_var_name(cand) {
+                    let next_tok = p.tokens[p.pos + 1]
+                    let next_is_compound = match next_tok {
+                        .LParen | .ArithCmd(_) => true,
+                        .Word(nw) => {
+                            match nw.as_plain_literal() {
+                                .Some(kw) => kw == "{" || kw == "[[" || kw == "if" || kw == "while" || kw == "until" || kw == "for" || kw == "case",
+                                .None => false,
+                            }
+                        },
+                        _ => false,
+                    }
+                    if next_is_compound {
+                        cp_name = cand
+                        p.pos = p.pos + 1
+                    }
+                }
+            }
+        }
+        let body = p.parse_command()?
+        return .Coproc { name: cp_name, body: Box.new(move body) }
+    }
     if p.peek_is_kw("function") {
         p.pos = p.pos + 1
         let .Some(name) = p.peek_word_text() else {

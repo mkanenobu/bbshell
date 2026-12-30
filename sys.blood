@@ -39,6 +39,8 @@ pub extern service Native {
     fn close(fd: i32) -> i32 = "bsh_close"
     fn open_redir(path: [u8], mode: i32) -> i32 = "bsh_open_redir"
     fn read_fd(fd: i32, mut buf: [u8]) -> i64 = "bsh_read_fd"
+    fn read_byte_timeout(fd: i32, timeout_ms: i32) -> i32 = "bsh_read_byte_timeout"
+    fn tty_set_echo(fd: i32, enable: i32) -> i32 = "bsh_tty_set_echo"
     fn write_fd(fd: i32, buf: [u8]) -> i64 = "bsh_write_fd"
 
     fn chdir(path: [u8]) -> i32 = "bsh_chdir"
