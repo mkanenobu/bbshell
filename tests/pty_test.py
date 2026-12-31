@@ -121,19 +121,35 @@ def test_ctrl_r_23_line_preview_and_height_cap():
                 f.write(f"echo cmd_{i:02d}\n")
         p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td), rows=30, cols=80)
         read_all(m, 0.35)
+        # 1. Open Ctrl-R reverse picker: 23 candidates + 1 status line below query prompt
         os.write(m, b"\x12")
         out = read_all(m, 0.4)
         assert b"\x1b[7m> echo cmd_30" in out, f"missing top match: {out!r}"
-        assert b"\x1b[2m  echo cmd_08" in out, f"missing 23rd match: {out!r}"
+        assert b"echo cmd_08" in out, f"missing 23rd match: {out!r}"
         assert b"echo cmd_07" not in out, f"exceeded 23 lines: {out!r}"
-        assert b"\x1b[23A" in out, f"missing cursor restore: {out!r}"
-        # Step older with Up and execute
-        os.write(m, b"\x1b[A")
+        assert b"30/30 (score)" in out, f"missing fzf-style status line: {out!r}"
+        assert b"\x1b[24A" in out, f"missing cursor restore: {out!r}"
+        # 2. Down moves selection downward in reverse layout, Enter pastes into line (no auto-exec)
+        os.write(m, b"\x1b[B")
         o2 = read_all(m, 0.3)
-        assert b"\x1b[7m> echo cmd_29" in o2, f"Up failed: {o2!r}"
+        assert b"\x1b[7m> echo cmd_29" in o2, f"Down failed: {o2!r}"
         os.write(m, b"\r")
-        o3 = read_all(m, 0.35)
-        assert b"\r\ncmd_29\r\n" in o3, f"Exec failed: {o3!r}"
+        o3 = read_all(m, 0.3)
+        assert b"BBSHELL$ echo cmd_29" in o3, f"Enter did not paste into line: {o3!r}"
+        assert b"\r\ncmd_29\r\n" not in o3, f"Enter should paste without auto-executing: {o3!r}"
+        # 3. Second Enter executes the pasted line
+        os.write(m, b"\r")
+        o4 = read_all(m, 0.35)
+        assert b"\r\ncmd_29\r\n" in o4, f"Exec after paste failed: {o4!r}"
+        # 4. Pre-typed line is inherited as fuzzy query, and Esc restores original text
+        os.write(m, b"ec 15\x12")
+        o5 = read_all(m, 0.35)
+        assert b"\x1b[7m> echo cmd_15" in o5, f"fuzzy query inheritance failed: {o5!r}"
+        os.write(m, b"\x1b")
+        o6 = read_all(m, 0.3)
+        assert b"BBSHELL$ ec 15" in o6, f"Esc did not restore original line: {o6!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
         close_pty(p, m)
 
 
@@ -385,7 +401,7 @@ def test_interactive_pipeline_job_control():
 def main():
     print("Running PTY interactive regression tests...")
     run_test("Readline editing, Ctrl-A, and Ctrl-C", test_readline_editing_and_ctrl_c)
-    run_test("Ctrl-R 23-line preview, Up selection, and execution", test_ctrl_r_23_line_preview_and_height_cap)
+    run_test("Ctrl-R fzf-style reverse 23-line preview, fuzzy query, paste, and Esc restore", test_ctrl_r_23_line_preview_and_height_cap)
     run_test("bind -x shell widget with READLINE_LINE/POINT", test_bind_x_shell_widget)
     run_test("~/.inputrc case-insensitive dir/file/LCP completion", test_inputrc_case_insensitive_completion)
     run_test("Programmable completion (complete -F / COMPREPLY)", test_programmable_completion)

@@ -51,6 +51,7 @@ pub const Key = union(enum) {
     ctrl_e,
     ctrl_f,
     ctrl_g,
+    ctrl_j,
     ctrl_k,
     ctrl_l,
     ctrl_n,
@@ -394,6 +395,12 @@ const UndoSnapshot = struct {
     cursor: usize,
 };
 
+const SearchHit = struct {
+    hist_idx: usize,
+    rank: usize, // 0 = newest unique entry
+    score: i32,
+};
+
 const StepAction = union(enum) {
     continue_edit,
     accept: []u8,
@@ -422,7 +429,11 @@ pub const Editor = struct {
     draft: []u8 = &.{},
     search_mode: bool = false,
     search_query: std.ArrayList(u8) = .empty,
-    search_match: ?usize = null,
+    search_unique: std.ArrayList(usize) = .empty,
+    search_results: std.ArrayList(SearchHit) = .empty,
+    search_selected: usize = 0,
+    search_scroll: usize = 0,
+    search_sort_by_score: bool = true,
     search_saved_text: []u8 = &.{},
     search_saved_cursor: usize = 0,
     rendered_cursor_row: usize = 0,
@@ -632,26 +643,67 @@ pub const Editor = struct {
         }
     }
 
-    fn findHistoryMatch(self: *const Editor, query: []const u8, from_idx: usize) ?usize {
-        if (self.history.items.len == 0) return null;
-        var i = if (from_idx >= self.history.items.len) self.history.items.len else from_idx + 1;
-        while (i > 0) {
-            i -= 1;
-            if (query.len == 0 or std.mem.indexOf(u8, self.history.items[i], query) != null) {
-                return i;
-            }
+    fn enterSearchMode(self: *Editor) void {
+        self.search_mode = true;
+        self.setSearchSavedText(self.buf.text());
+        self.search_saved_cursor = self.buf.cursor;
+        // Inherit current command line as initial query (matches fzf --query "$READLINE_LINE")
+        self.search_query.clearRetainingCapacity();
+        if (self.buf.text().len > 0) {
+            self.search_query.appendSlice(self.alloc, self.buf.text()) catch {};
         }
-        return null;
+        self.search_sort_by_score = true;
+        self.search_selected = 0;
+        self.search_scroll = 0;
+        self.buildUniqueHistory();
+        self.refreshSearchResults();
     }
 
-    fn findHistoryMatchForward(self: *const Editor, query: []const u8, from_idx: usize) ?usize {
-        var i = from_idx;
-        while (i < self.history.items.len) : (i += 1) {
-            if (query.len == 0 or std.mem.indexOf(u8, self.history.items[i], query) != null) {
-                return i;
+    fn buildUniqueHistory(self: *Editor) void {
+        self.search_unique.clearRetainingCapacity();
+        if (self.history.items.len == 0) return;
+        var seen = std.StringHashMap(void).init(self.alloc);
+        defer seen.deinit();
+        var i = self.history.items.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = self.history.items[i];
+            if (entry.len == 0) continue;
+            const gop = seen.getOrPut(entry) catch continue;
+            if (!gop.found_existing) {
+                self.search_unique.append(self.alloc, i) catch break;
             }
         }
-        return null;
+    }
+
+    fn refreshSearchResults(self: *Editor) void {
+        self.search_results.clearRetainingCapacity();
+        const query = std.mem.trim(u8, self.search_query.items, " \t");
+        const has_query = query.len > 0;
+        for (self.search_unique.items, 0..) |hidx, rank| {
+            const cmd = self.history.items[hidx];
+            if (!has_query) {
+                self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = 0 }) catch break;
+            } else if (matchFzfQuery(cmd, query)) |sc| {
+                self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = sc }) catch break;
+            }
+        }
+        if (has_query and self.search_sort_by_score and self.search_results.items.len > 1) {
+            std.mem.sort(SearchHit, self.search_results.items, {}, struct {
+                fn lt(_: void, a: SearchHit, b: SearchHit) bool {
+                    if (a.score != b.score) return a.score > b.score;
+                    return a.rank < b.rank; // --scheme=history: newer wins ties
+                }
+            }.lt);
+        }
+        self.search_selected = 0;
+        self.search_scroll = 0;
+    }
+
+    fn selectedSearchCommand(self: *const Editor) ?[]const u8 {
+        if (self.search_results.items.len == 0) return null;
+        const idx = @min(self.search_selected, self.search_results.items.len - 1);
+        return self.history.items[self.search_results.items[idx].hist_idx];
     }
 
     fn doYankLastArg(self: *Editor) void {
@@ -673,13 +725,6 @@ pub const Editor = struct {
         self.yank_arg_hist_idx = hidx;
         self.yank_arg_start = start;
         self.yank_arg_end = start + arg.len;
-    }
-
-    fn updateSearch(self: *Editor, from_idx: usize) void {
-        self.search_match = self.findHistoryMatch(self.search_query.items, from_idx);
-        if (self.search_match) |idx| {
-            self.buf.set(self.history.items[idx]);
-        }
     }
 
     fn runNamedAction(self: *Editor, action: []const u8) StepAction {
@@ -759,11 +804,7 @@ pub const Editor = struct {
         if (std.mem.eql(u8, action, "clear-screen")) return .clear_screen;
         if (std.mem.eql(u8, action, "complete")) return .complete;
         if (std.mem.eql(u8, action, "reverse-search-history")) {
-            self.search_mode = true;
-            self.search_query.clearRetainingCapacity();
-            self.setSearchSavedText(self.buf.text());
-            self.search_saved_cursor = self.buf.cursor;
-            self.updateSearch(self.history.items.len);
+            self.enterSearchMode();
             return .continue_edit;
         }
         return .continue_edit;
@@ -772,72 +813,84 @@ pub const Editor = struct {
     fn handleSearchKey(
         self: *Editor,
         key: Key,
-        bindings: *const std.StringHashMap([]u8),
-        shell_bindings: *const std.StringHashMap([]u8),
+        _: *const std.StringHashMap([]u8),
+        _: *const std.StringHashMap([]u8),
     ) StepAction {
         switch (key) {
             .resize => return .continue_edit,
-            .ctrl_r, .up, .ctrl_p => {
-                if (self.search_match) |idx| {
-                    if (idx > 0) {
-                        if (self.findHistoryMatch(self.search_query.items, idx - 1)) |older| {
-                            self.search_match = older;
-                            self.buf.set(self.history.items[older]);
-                        }
-                    }
-                } else {
-                    self.updateSearch(self.history.items.len);
+            // fzf --reverse: top = newest/best, Down/Ctrl-N/Ctrl-J moves down, Up/Ctrl-P/Ctrl-K moves up
+            .down, .ctrl_n, .ctrl_j => {
+                if (self.search_results.items.len > 0 and self.search_selected + 1 < self.search_results.items.len) {
+                    self.search_selected += 1;
                 }
                 return .continue_edit;
             },
-            .ctrl_s, .down, .ctrl_n => {
-                if (self.search_match) |idx| {
-                    if (idx + 1 < self.history.items.len) {
-                        if (self.findHistoryMatchForward(self.search_query.items, idx + 1)) |newer| {
-                            self.search_match = newer;
-                            self.buf.set(self.history.items[newer]);
-                        }
-                    }
-                } else {
-                    self.updateSearch(self.history.items.len);
+            .up, .ctrl_p, .ctrl_k => {
+                if (self.search_selected > 0) {
+                    self.search_selected -= 1;
                 }
+                return .continue_edit;
+            },
+            // fzf key-bindings.bash: --bind=ctrl-r:toggle-sort
+            .ctrl_r => {
+                self.search_sort_by_score = !self.search_sort_by_score;
+                self.refreshSearchResults();
                 return .continue_edit;
             },
             .backspace => {
                 if (self.search_query.items.len > 0) {
                     const p = prevCharPos(self.search_query.items, self.search_query.items.len);
                     self.search_query.shrinkRetainingCapacity(p);
-                    self.updateSearch(self.history.items.len);
+                    self.refreshSearchResults();
+                }
+                return .continue_edit;
+            },
+            .ctrl_w => {
+                if (self.search_query.items.len > 0) {
+                    var p = self.search_query.items.len;
+                    while (p > 0 and (self.search_query.items[p - 1] == ' ' or self.search_query.items[p - 1] == '\t')) : (p -= 1) {}
+                    while (p > 0 and self.search_query.items[p - 1] != ' ' and self.search_query.items[p - 1] != '\t') : (p -= 1) {}
+                    self.search_query.shrinkRetainingCapacity(p);
+                    self.refreshSearchResults();
+                }
+                return .continue_edit;
+            },
+            .ctrl_u => {
+                if (self.search_query.items.len > 0) {
+                    self.search_query.clearRetainingCapacity();
+                    self.refreshSearchResults();
                 }
                 return .continue_edit;
             },
             .char => |ch| {
                 self.search_query.appendSlice(self.alloc, ch.asSlice()) catch {};
-                self.updateSearch(self.history.items.len);
+                self.refreshSearchResults();
                 return .continue_edit;
             },
-            .enter => {
+            // fzf Ctrl-R: Enter / Tab pastes selected command onto command line for editing (does not auto-execute)
+            .enter, .tab => {
                 self.search_mode = false;
-                const line: []u8 = if (self.buf.text().len > 0)
-                    (self.alloc.dupe(u8, self.buf.text()) catch &.{})
-                else
-                    &.{};
-                return .{ .accept = line };
+                if (self.selectedSearchCommand()) |chosen| {
+                    self.pushUndo();
+                    self.buf.set(chosen);
+                } else {
+                    self.buf.set(self.search_saved_text);
+                    self.buf.cursor = @min(self.search_saved_cursor, self.buf.text().len);
+                }
+                self.search_unique.clearRetainingCapacity();
+                self.search_results.clearRetainingCapacity();
+                return .continue_edit;
             },
-            .ctrl_g, .ctrl_c => {
+            // fzf cancel: Esc / Ctrl-C / Ctrl-G restores original command line
+            .esc, .ctrl_c, .ctrl_g => {
                 self.search_mode = false;
                 self.buf.set(self.search_saved_text);
                 self.buf.cursor = @min(self.search_saved_cursor, self.buf.text().len);
-                return if (key == .ctrl_c) .interrupt else .continue_edit;
-            },
-            .esc => {
-                self.search_mode = false;
+                self.search_unique.clearRetainingCapacity();
+                self.search_results.clearRetainingCapacity();
                 return .continue_edit;
             },
-            else => {
-                self.search_mode = false;
-                return self.handleNormalKey(key, bindings, shell_bindings);
-            },
+            else => return .continue_edit,
         }
     }
 
@@ -875,7 +928,7 @@ pub const Editor = struct {
                 self.buf.insert(ch.asSlice());
                 return .continue_edit;
             },
-            .enter => {
+            .enter, .ctrl_j => {
                 const line: []u8 = if (self.buf.text().len > 0)
                     (self.alloc.dupe(u8, self.buf.text()) catch &.{})
                 else
@@ -983,11 +1036,7 @@ pub const Editor = struct {
             },
             .ctrl_l => return .clear_screen,
             .ctrl_r, .ctrl_s => {
-                self.search_mode = true;
-                self.search_query.clearRetainingCapacity();
-                self.setSearchSavedText(self.buf.text());
-                self.search_saved_cursor = self.buf.cursor;
-                self.updateSearch(self.history.items.len);
+                self.enterSearchMode();
                 return .continue_edit;
             },
             .eof => return .eof,
@@ -1082,7 +1131,10 @@ pub const Editor = struct {
         self.setDraft("");
         self.search_mode = false;
         self.search_query.clearRetainingCapacity();
-        self.search_match = null;
+        self.search_unique.clearRetainingCapacity();
+        self.search_results.clearRetainingCapacity();
+        self.search_selected = 0;
+        self.search_scroll = 0;
         self.rendered_cursor_row = 0;
         self.last_was_yank = false;
         self.last_was_tab = false;
@@ -1800,11 +1852,13 @@ fn readByteFd0() ?u8 {
 }
 
 fn readEscapeKey() Key {
-    const r1 = readTtyRawByte();
-    if (r1 < 0) return if (r1 == -2) .resize else .esc;
+    // Use a short timeout (25ms) so a lone Esc keypress returns .esc immediately
+    // while multi-byte arrow/Alt escape sequences (\x1b[A, \x1bb, etc.) still decode cleanly.
+    const r1 = sys.bbshell_read_byte_timeout(0, 25);
+    if (r1 < 0) return .esc;
     const b1: u8 = @intCast(r1 & 0xFF);
     if (b1 == '[') {
-        const r2 = readTtyRawByte();
+        const r2 = sys.bbshell_read_byte_timeout(0, 25);
         if (r2 < 0) return .esc;
         const b2: u8 = @intCast(r2 & 0xFF);
         switch (b2) {
@@ -1866,7 +1920,8 @@ fn readTtyKey() Key {
     if (r == -2) return .resize;
     if (r < 0) return .eof;
     const b: u8 = @intCast(r & 0xFF);
-    if (b == 13 or b == 10) return .enter;
+    if (b == 13) return .enter;
+    if (b == 10) return .ctrl_j;
     if (b == 127 or b == 8) return .backspace;
     if (b == 9) return .tab;
     if (b == 1) return .ctrl_a;
@@ -1936,32 +1991,239 @@ fn truncatePreviewLine(alloc: std.mem.Allocator, s: []const u8, max_cols: usize)
     return out.toOwnedSlice(alloc) catch &.{};
 }
 
-/// Collects up to `max_items` matching history entries starting from the active match downward.
-fn collectSearchPreview(alloc: std.mem.Allocator, ed: *const Editor, max_items: usize) [][]const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    if (ed.history.items.len == 0 or max_items == 0) return &.{};
-    const active_idx = ed.search_match orelse return &.{};
+// ---- fzf-style Smart-Case / Fuzzy / Extended History Matcher ----
 
-    var seen = std.StringHashMap(void).init(alloc);
-    defer seen.deinit();
-    const active_cmd = ed.history.items[active_idx];
-    seen.put(active_cmd, {}) catch {};
-    out.append(alloc, active_cmd) catch {};
+inline fn toLowerAscii(b: u8) u8 {
+    return if (b >= 'A' and b <= 'Z') b + 32 else b;
+}
 
-    var i = active_idx;
-    var scanned: usize = 0;
-    while (i > 0 and out.items.len < max_items and scanned < 20000) {
-        i -= 1;
-        scanned += 1;
-        const cand = ed.history.items[i];
-        if (ed.search_query.items.len == 0 or std.mem.indexOf(u8, cand, ed.search_query.items) != null) {
-            if (!seen.contains(cand)) {
-                seen.put(cand, {}) catch {};
-                out.append(alloc, cand) catch {};
+inline fn eqCharCase(a: u8, b: u8, case_sensitive: bool) bool {
+    return if (case_sensitive) a == b else toLowerAscii(a) == toLowerAscii(b);
+}
+
+fn hasUpperAscii(s: []const u8) bool {
+    for (s) |b| {
+        if (b >= 'A' and b <= 'Z') return true;
+    }
+    return false;
+}
+
+inline fn isBoundaryDelim(b: u8) bool {
+    return b == ' ' or b == '\t' or b == '/' or b == '-' or b == '_' or b == '.' or b == ':' or b == '=';
+}
+
+fn indexOfCase(haystack: []const u8, needle: []const u8, case_sensitive: bool) ?usize {
+    if (needle.len == 0) return 0;
+    if (needle.len > haystack.len) return null;
+    if (case_sensitive) return std.mem.indexOf(u8, haystack, needle);
+    const first = toLowerAscii(needle[0]);
+    const limit = haystack.len - needle.len + 1;
+    var i: usize = 0;
+    while (i < limit) : (i += 1) {
+        if (toLowerAscii(haystack[i]) != first) continue;
+        var ok = true;
+        var j: usize = 1;
+        while (j < needle.len) : (j += 1) {
+            if (toLowerAscii(haystack[i + j]) != toLowerAscii(needle[j])) {
+                ok = false;
+                break;
             }
         }
+        if (ok) return i;
     }
-    return out.toOwnedSlice(alloc) catch &.{};
+    return null;
+}
+
+fn boundaryBonus(text: []const u8, idx: usize) i32 {
+    if (idx == 0) return 16;
+    const prev = text[idx - 1];
+    if (isBoundaryDelim(prev)) return 12;
+    if (prev >= 'a' and prev <= 'z' and text[idx] >= 'A' and text[idx] <= 'Z') return 8;
+    return 0;
+}
+
+fn fuzzySubseqScore(text: []const u8, needle: []const u8, case_sensitive: bool, mask: ?[]bool) ?i32 {
+    if (needle.len == 0) return 0;
+    if (needle.len > text.len) return null;
+
+    // Fast path: contiguous match gets high score + boundary bonus
+    if (indexOfCase(text, needle, case_sensitive)) |pos| {
+        if (mask) |m| {
+            const end = @min(pos + needle.len, m.len);
+            for (pos..end) |k| m[k] = true;
+        }
+        const b_bonus = boundaryBonus(text, pos);
+        const pos_pen: i32 = @intCast(@min(pos, 64));
+        return 120 + b_bonus + @as(i32, @intCast(@min(needle.len, 32))) * 8 - pos_pen;
+    }
+
+    // Greedy forward fuzzy subsequence match with word-boundary & consecutive bonuses
+    var ti: usize = 0;
+    var prev_match: ?usize = null;
+    var score: i32 = 40;
+    var first_pos: usize = 0;
+    for (needle, 0..) |nb, ni| {
+        var found: ?usize = null;
+        while (ti < text.len) : (ti += 1) {
+            if (eqCharCase(text[ti], nb, case_sensitive)) {
+                found = ti;
+                ti += 1;
+                break;
+            }
+        }
+        const mpos = found orelse return null;
+        if (ni == 0) first_pos = mpos;
+        if (mask) |m| {
+            if (mpos < m.len) m[mpos] = true;
+        }
+        score += boundaryBonus(text, mpos);
+        if (prev_match) |pm| {
+            if (mpos == pm + 1) {
+                score += 12;
+            } else {
+                const gap: i32 = @intCast(@min(mpos - pm - 1, 20));
+                score -= gap;
+            }
+        }
+        prev_match = mpos;
+    }
+    const start_pen: i32 = @intCast(@min(first_pos, 32));
+    return score - start_pen;
+}
+
+fn matchSingleToken(text: []const u8, raw_tok: []const u8, mask: ?[]bool) ?i32 {
+    if (raw_tok.len == 0) return 0;
+    var negated = false;
+    var tok = raw_tok;
+    if (tok[0] == '!' and tok.len > 1) {
+        negated = true;
+        tok = tok[1..];
+    }
+
+    var exact = false;
+    var prefix = false;
+    var suffix = false;
+    if (tok.len > 1 and tok[0] == '\'') {
+        exact = true;
+        tok = tok[1..];
+    } else if (tok.len > 1 and tok[0] == '^') {
+        prefix = true;
+        tok = tok[1..];
+    }
+    if (tok.len > 1 and tok[tok.len - 1] == '$') {
+        suffix = true;
+        tok = tok[0 .. tok.len - 1];
+    }
+    if (tok.len == 0) return 0;
+
+    const cs = hasUpperAscii(tok);
+    const hit_mask: ?[]bool = if (negated) null else mask;
+    var matched_score: ?i32 = null;
+
+    if (prefix and suffix) {
+        if (text.len == tok.len and indexOfCase(text, tok, cs) == 0) {
+            if (hit_mask) |m| {
+                for (0..@min(text.len, m.len)) |k| m[k] = true;
+            }
+            matched_score = 220;
+        }
+    } else if (prefix) {
+        if (text.len >= tok.len and indexOfCase(text[0..tok.len], tok, cs) == 0) {
+            if (hit_mask) |m| {
+                for (0..@min(tok.len, m.len)) |k| m[k] = true;
+            }
+            matched_score = 180 + @as(i32, @intCast(@min(tok.len, 32))) * 6;
+        }
+    } else if (suffix) {
+        if (text.len >= tok.len) {
+            const off = text.len - tok.len;
+            if (indexOfCase(text[off..], tok, cs) == 0) {
+                if (hit_mask) |m| {
+                    for (off..@min(text.len, m.len)) |k| m[k] = true;
+                }
+                matched_score = 160 + @as(i32, @intCast(@min(tok.len, 32))) * 6;
+            }
+        }
+    } else if (exact) {
+        if (indexOfCase(text, tok, cs)) |pos| {
+            if (hit_mask) |m| {
+                for (pos..@min(pos + tok.len, m.len)) |k| m[k] = true;
+            }
+            matched_score = 150 + boundaryBonus(text, pos);
+        }
+    } else {
+        matched_score = fuzzySubseqScore(text, tok, cs, hit_mask);
+    }
+
+    if (negated) {
+        return if (matched_score == null) 0 else null;
+    }
+    return matched_score;
+}
+
+/// Evaluates an fzf-compatible space-separated AND query against `text`.
+/// Supports smart-case, fuzzy matching, `'exact`, `^prefix`, `suffix$`, and `!negate`.
+fn matchFzfQuery(text: []const u8, query: []const u8) ?i32 {
+    var total: i32 = 0;
+    var it = std.mem.tokenizeAny(u8, query, " \t");
+    while (it.next()) |tok| {
+        const sc = matchSingleToken(text, tok, null) orelse return null;
+        total += sc;
+    }
+    return total;
+}
+
+fn fillHighlightMask(text: []const u8, query: []const u8, mask: []bool) void {
+    @memset(mask, false);
+    var it = std.mem.tokenizeAny(u8, query, " \t");
+    while (it.next()) |tok| {
+        _ = matchSingleToken(text, tok, mask);
+    }
+}
+
+/// Returns the visible slice of matching history commands for the current search window.
+fn collectSearchPreview(alloc: std.mem.Allocator, ed: *const Editor, max_items: usize) [][]const u8 {
+    if (ed.search_results.items.len == 0 or max_items == 0) return &.{};
+    const total = ed.search_results.items.len;
+    var scroll = ed.search_scroll;
+    if (ed.search_selected < scroll) scroll = ed.search_selected;
+    if (ed.search_selected >= scroll + max_items) scroll = ed.search_selected - max_items + 1;
+    const end = @min(scroll + max_items, total);
+    const out = alloc.alloc([]const u8, end - scroll) catch return &.{};
+    for (scroll..end, 0..) |idx, k| {
+        out[k] = ed.history.items[ed.search_results.items[idx].hist_idx];
+    }
+    return out;
+}
+
+fn appendHighlightedPreview(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    shown: []const u8,
+    query: []const u8,
+) void {
+    const trimmed = std.mem.trim(u8, query, " \t");
+    if (trimmed.len == 0 or shown.len == 0) {
+        out.appendSlice(alloc, shown) catch {};
+        return;
+    }
+    const mask = alloc.alloc(bool, shown.len) catch {
+        out.appendSlice(alloc, shown) catch {};
+        return;
+    };
+    fillHighlightMask(shown, trimmed, mask);
+    var in_hl = false;
+    for (shown, 0..) |b, i| {
+        if (mask[i] and !in_hl) {
+            out.appendSlice(alloc, "\x1b[1;36m") catch {};
+            in_hl = true;
+        } else if (!mask[i] and in_hl) {
+            out.appendSlice(alloc, "\x1b[0m") catch {};
+            in_hl = false;
+        }
+        out.append(alloc, b) catch {};
+    }
+    if (in_hl) out.appendSlice(alloc, "\x1b[0m") catch {};
 }
 
 /// Parses `READLINE_POINT` (decimal or `0x...` hex such as fzf's `0x7fffffff`), clamped to `max_len`.
@@ -2012,24 +2274,89 @@ fn renderLine(prompt: []const u8, ed: *Editor) void {
     }
     out.appendSlice(aa, "\r\x1b[J") catch {};
 
-    const shown_prompt: []const u8 = if (ed.search_mode) blk: {
-        const prefix = if (ed.search_match != null or ed.search_query.items.len == 0)
-            "(reverse-i-search)'"
-        else
-            "(failed reverse-i-search)'";
-        break :blk std.fmt.allocPrint(aa, "{s}{s}': ", .{ prefix, ed.search_query.items }) catch prompt;
-    } else prompt;
+    // In Ctrl-R search mode, render an fzf --reverse style top-down picker:
+    //   Row 0: `> <query>`
+    //   Row 1: `  <matched>/<total> (<score|time>) ────`
+    //   Rows 2..: up to 23 matching history candidates (scrolling window, highlighted selection)
+    if (ed.search_mode) {
+        const query = ed.search_query.items;
+        out.appendSlice(aa, "\x1b[1;34m> \x1b[0m") catch {};
+        out.appendSlice(aa, query) catch {};
 
-    const stripped = stripPromptMarkers(aa, shown_prompt);
+        const total_w = 2 + displayWidth(query);
+        const lay = computeWrapLayout(total_w, total_w, cols);
+        if (lay.need_wrap_pad) {
+            out.appendSlice(aa, " \r") catch {};
+        }
+
+        const rows_i = sys.bbshell_tty_rows();
+        const rows: usize = if (rows_i > 0) @intCast(rows_i) else 24;
+        const avail_below = if (rows > lay.end_row + 1) rows - lay.end_row - 1 else 0;
+        var extra_rows: usize = 0;
+
+        if (avail_below >= 1) {
+            out.appendSlice(aa, "\r\n\x1b[2m") catch {};
+            const sort_lbl: []const u8 = if (ed.search_sort_by_score) "score" else "time";
+            const info = std.fmt.allocPrint(aa, "  {d}/{d} ({s}) ", .{
+                ed.search_results.items.len,
+                ed.search_unique.items.len,
+                sort_lbl,
+            }) catch "  0/0 ";
+            out.appendSlice(aa, info) catch {};
+            const info_w = displayWidth(info);
+            if (cols > info_w + 1) {
+                const dash_n = @min(cols - info_w - 1, 60);
+                for (0..dash_n) |_| out.appendSlice(aa, "─") catch {};
+            }
+            out.appendSlice(aa, "\x1b[0m") catch {};
+            extra_rows += 1;
+
+            const max_preview = @min(avail_below - 1, 23);
+            if (max_preview > 0 and ed.search_results.items.len > 0) {
+                if (ed.search_selected < ed.search_scroll) {
+                    ed.search_scroll = ed.search_selected;
+                } else if (ed.search_selected >= ed.search_scroll + max_preview) {
+                    ed.search_scroll = ed.search_selected - max_preview + 1;
+                }
+                const end = @min(ed.search_scroll + max_preview, ed.search_results.items.len);
+                const max_item_cols = if (cols > 4) cols - 4 else 2;
+                for (ed.search_scroll..end) |ridx| {
+                    const item = ed.history.items[ed.search_results.items[ridx].hist_idx];
+                    out.appendSlice(aa, "\r\n") catch {};
+                    const shown = truncatePreviewLine(aa, item, max_item_cols);
+                    if (ridx == ed.search_selected) {
+                        out.appendSlice(aa, "\x1b[7m> ") catch {};
+                        out.appendSlice(aa, shown) catch {};
+                        out.appendSlice(aa, "\x1b[0m") catch {};
+                    } else {
+                        out.appendSlice(aa, "  ") catch {};
+                        appendHighlightedPreview(aa, &out, shown, query);
+                    }
+                    extra_rows += 1;
+                }
+            }
+        }
+
+        const bottom_row = lay.end_row + extra_rows;
+        if (bottom_row > lay.cursor_row) {
+            appendEscNum(aa, &out, bottom_row - lay.cursor_row, 'A');
+        }
+        out.append(aa, '\r') catch {};
+        if (lay.cursor_col > 0) {
+            appendEscNum(aa, &out, lay.cursor_col, 'C');
+        }
+        ed.rendered_cursor_row = lay.cursor_row;
+        _ = sys.writeFd(1, out.items);
+        return;
+    }
+
+    const stripped = stripPromptMarkers(aa, prompt);
     out.appendSlice(aa, stripped) catch {};
     out.appendSlice(aa, ed.buf.text()) catch {};
 
-    const pw = displayWidth(shown_prompt);
+    const pw = displayWidth(prompt);
     const total_w = pw + displayWidth(ed.buf.text());
-    const cursor_w = if (ed.search_mode)
-        total_w
-    else
-        pw + displayWidth(ed.buf.text()[0..@min(ed.buf.cursor, ed.buf.text().len)]);
+    const cursor_w = pw + displayWidth(ed.buf.text()[0..@min(ed.buf.cursor, ed.buf.text().len)]);
     const lay = computeWrapLayout(total_w, cursor_w, cols);
 
     // Force wrap past exact right margin so terminal cursor row matches `lay.end_row` consistently
@@ -2037,36 +2364,9 @@ fn renderLine(prompt: []const u8, ed: *Editor) void {
         out.appendSlice(aa, " \r") catch {};
     }
 
-    // In Ctrl-R search mode, render up to 23 matching history candidates below the prompt
-    // (capped to terminal height so the prompt row never scrolls off-screen)
-    var extra_rows: usize = 0;
-    if (ed.search_mode) {
-        const rows_i = sys.bbshell_tty_rows();
-        const rows: usize = if (rows_i > 0) @intCast(rows_i) else 24;
-        const avail_rows = if (rows > lay.end_row + 1) rows - lay.end_row - 1 else 0;
-        const max_preview = @min(avail_rows, 23);
-        const preview = collectSearchPreview(aa, ed, max_preview);
-        const max_item_cols = if (cols > 4) cols - 4 else 2;
-        for (preview, 0..) |item, pi| {
-            out.appendSlice(aa, "\r\n") catch {};
-            const shown = truncatePreviewLine(aa, item, max_item_cols);
-            if (pi == 0) {
-                out.appendSlice(aa, "\x1b[7m> ") catch {};
-                out.appendSlice(aa, shown) catch {};
-                out.appendSlice(aa, "\x1b[0m") catch {};
-            } else {
-                out.appendSlice(aa, "\x1b[2m  ") catch {};
-                out.appendSlice(aa, shown) catch {};
-                out.appendSlice(aa, "\x1b[0m") catch {};
-            }
-            extra_rows += 1;
-        }
-    }
-
-    // Move UP from `lay.end_row + extra_rows` to `lay.cursor_row`
-    const bottom_row = lay.end_row + extra_rows;
-    if (bottom_row > lay.cursor_row) {
-        appendEscNum(aa, &out, bottom_row - lay.cursor_row, 'A');
+    // Move UP from `lay.end_row` to `lay.cursor_row`
+    if (lay.end_row > lay.cursor_row) {
+        appendEscNum(aa, &out, lay.end_row - lay.cursor_row, 'A');
     }
     out.append(aa, '\r') catch {};
     if (lay.cursor_col > 0) {
@@ -2197,16 +2497,28 @@ test "readline history navigation and Ctrl-R reverse search" {
     _ = ed.handleKey(.down, &empty_bind, &empty_bind);
     try std.testing.expectEqualStrings("dr", ed.buf.text());
 
+    // fzf-style Ctrl-R: inherits current line as query, fuzzy/AND/smart-case, Down/Up move,
+    // Ctrl-R toggles sort, Enter pastes into command line without auto-executing, Esc restores draft
+    ed.buf.set("ec");
     _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
-    _ = ed.handleKey(testChar("e"), &empty_bind, &empty_bind);
-    _ = ed.handleKey(testChar("c"), &empty_bind, &empty_bind);
-    try std.testing.expectEqualStrings("echo second", ed.buf.text());
-    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
-    try std.testing.expectEqualStrings("echo first", ed.buf.text());
-    _ = ed.handleKey(.ctrl_s, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("ec", ed.search_query.items);
+    try std.testing.expectEqualStrings("echo second", ed.selectedSearchCommand().?);
+    _ = ed.handleKey(.down, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo first", ed.selectedSearchCommand().?);
+    _ = ed.handleKey(.up, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.selectedSearchCommand().?);
+    // Enter pastes into line buffer (continue_edit), then second Enter accepts
+    const paste_act = ed.handleKey(.enter, &empty_bind, &empty_bind);
+    try std.testing.expect(paste_act == .continue_edit);
     try std.testing.expectEqualStrings("echo second", ed.buf.text());
     const act = ed.handleKey(.enter, &empty_bind, &empty_bind);
     try std.testing.expect(act == .accept);
+
+    // Fuzzy + space-separated AND + smart-case + extended operators (^, $, !, ')
+    try std.testing.expect(matchFzfQuery("git commit -m 'Fix Bug'", "gc fix") != null);
+    try std.testing.expect(matchFzfQuery("git commit -m 'Fix Bug'", "git !push ^git Bug'$") != null);
+    try std.testing.expect(matchFzfQuery("git commit -m 'fix bug'", "Bug") == null);
+    try std.testing.expect(matchFzfQuery("git push origin main", "git !push") == null);
 
     ed.buf.set("cat ");
     _ = ed.handleKey(.alt_dot, &empty_bind, &empty_bind);
@@ -2223,18 +2535,23 @@ test "readline history navigation and Ctrl-R reverse search" {
     try std.testing.expect(t2.words.len == 3 and std.mem.eql(u8, t2.words[0], "git") and
         std.mem.eql(u8, t2.words[1], "log") and std.mem.eql(u8, t2.words[2], "") and t2.cword == 2);
 
+    ed.buf.set("keep_me");
     _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    _ = ed.handleKey(.ctrl_u, &empty_bind, &empty_bind);
     const prev = collectSearchPreview(alloc, &ed, 6);
     try std.testing.expect(prev.len == 3 and std.mem.eql(u8, prev[0], "echo second") and
         std.mem.eql(u8, prev[1], "git status") and std.mem.eql(u8, prev[2], "echo first"));
-    _ = ed.handleKey(.up, &empty_bind, &empty_bind);
-    try std.testing.expectEqualStrings("git status", ed.buf.text());
-    const prev2 = collectSearchPreview(alloc, &ed, 6);
-    try std.testing.expect(prev2.len == 2 and std.mem.eql(u8, prev2[0], "git status") and
-        std.mem.eql(u8, prev2[1], "echo first"));
     _ = ed.handleKey(.down, &empty_bind, &empty_bind);
-    try std.testing.expectEqualStrings("echo second", ed.buf.text());
+    try std.testing.expectEqualStrings("git status", ed.selectedSearchCommand().?);
+    _ = ed.handleKey(.up, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.selectedSearchCommand().?);
+    // Toggle sort with Ctrl-R
+    try std.testing.expect(ed.search_sort_by_score);
+    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    try std.testing.expect(!ed.search_sort_by_score);
+    // Esc restores original line
     _ = ed.handleKey(.esc, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("keep_me", ed.buf.text());
 
     try std.testing.expectEqual(@as(usize, 12), parseReadlinePoint("0x7fffffff", 12));
     try std.testing.expectEqual(@as(usize, 16), parseReadlinePoint("0x10", 100));
