@@ -18,7 +18,7 @@ A POSIX `sh` / GNU Bash 5.x-compatible shell with a built-in Readline line edito
 - `src/alias.zig` — Alias expander with command-position checks, recursion prevention, and chained expansion
 - `src/exec.zig` — Streaming script evaluator (`evalScriptStreaming`), per-part UTF-8 IFS word splitting, globbing/`globstar` (`**`)/`failglob`/`nullglob`, expansion engine, `[[ ... ]]`, `coproc`, and foreground pipeline job control
 - `src/builtins.zig` — Shell builtins (`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `ulimit`, `caller`, `hash`, `type`, `command`, `complete`/`compgen`/`compopt`, `jobs`/`fg`/`bg`/`wait`/`kill`, etc.)
-- `src/readline.zig` — Built-in Readline (multiline wrapping, `SIGWINCH`, UTF-8/wide-character display width, Emacs keybindings, Undo `Ctrl-_`, Kill Ring `Alt-Y`, `Alt-.`, fzf-style `--reverse` `Ctrl-R` 23-line history picker with fuzzy/smart-case/multi-token/extended search, initial query inheritance, `Ctrl-R` sort toggle, and paste-on-Enter, `bind -x` with `READLINE_LINE`/`READLINE_POINT` including `fzf` integration, `~/.inputrc` `completion-ignore-case`/`completion-map-case`, and programmable Tab completion)
+- `src/readline.zig` — Built-in Readline (multiline wrapping, `SIGWINCH`, UTF-8/wide-character display width, Emacs keybindings, Undo `Ctrl-_`, Kill Ring `Alt-Y`, `Alt-.`, fzf-style `--reverse` `Ctrl-R` 23-line history picker with fuzzy/smart-case/multi-token/extended search, initial query inheritance, `Ctrl-R` sort toggle, `Shift-Delete` persistent deletion, multiline ` ↳ ` preview, and paste-on-Enter, built-in `Ctrl-T` file picker and `Alt-C` directory picker, `bind -x` with `READLINE_LINE`/`READLINE_POINT` including `fzf` integration, `~/.inputrc` `completion-ignore-case`/`completion-map-case`, and programmable Tab completion)
 - `src/comp_plugins.zig` — Standalone pluggable completion loader decoupled from the main shell module (lazy loading on first Tab press, supporting both `.sh` scripts and executable plugins)
 - `src/sys.zig` — Pure-Zig POSIX/OS syscall layer calling system libc directly (`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execv`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `mkstemp`/`unlink` for >4KB heredocs, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir` with `d_type`, `stat`/`fstatat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`)
 - `src/tests.zig` — Aggregated unit test entry point
@@ -40,7 +40,7 @@ Bundled task-runner plugins: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `ju
 ### Test Suites
 - `Makefile` — Task runner for building, static checks, and test suites
 - `tests/diff_test.sh` — POSIX, Bash-extension, and CLI differential tests (178 cases, run under both GNU Bash and self-hosted `./bbshell`)
-- `tests/pty_test.py` — Interactive PTY regression tests (Readline, `Ctrl-R` 23-line preview, `bind -x`/`fzf`, `~/.inputrc` case-insensitive completion, `complete -F`, pluggable task-runner completions, `PROMPT_COMMAND`, and single-command & pipeline job control)
+- `tests/pty_test.py` — Interactive PTY regression tests (Readline, `Ctrl-R` 23-line preview, `Shift-Delete`, `Ctrl-T`/`Alt-C` pickers, concurrent `history -a`/`-n`, `bind -x`/`fzf`, `~/.inputrc` case-insensitive completion, `complete -F`, pluggable task-runner completions, `PROMPT_COMMAND`, and single-command & pipeline job control)
 - `tests/fuzz_diff.py` — Grammar-based differential fuzzer comparing output and exit codes against GNU Bash 5.x
 - `tests/spec_runner.py` & `tests/spec/*.test.sh` — Oils (OSH) spec test runner (17 files, 516 cases)
 - `tests/bash_tests_runner.py` & `tests/bash_tests/*.tests` — GNU Bash 5.3 official test suite runner (67 suites)
@@ -70,8 +70,8 @@ make clean                   # Remove built binary (./bbshell)
 
 ## Verification Results
 
-- `make check` & `make unit`: **100% PASS**
+- `make check` & `make unit`: **100% PASS** (18/18 unit tests)
 - `tests/diff_test.sh`: **178/178 PASS** (both GNU Bash 5.3 and self-hosted `./bbshell`)
-- `tests/pty_test.py`: **10/10 PASS**
+- `tests/pty_test.py`: **11/11 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
 - `tests/spec_runner.py` (17 Oils Spec files): **481/516 (93.2%)**

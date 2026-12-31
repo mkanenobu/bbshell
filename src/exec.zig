@@ -2398,6 +2398,9 @@ pub fn callFunction(name: []const u8, args: []const []const u8, st: *ShellState)
 
     const saved_pos = st.savePositional();
     st.setPositional(args);
+    const saved_ast_def = st.current_ast_defined_func;
+    st.current_ast_defined_func = false;
+    defer st.current_ast_defined_func = saved_ast_def;
 
     const code = execCmd(st, fn_body);
     builtins.runReturnTrap(st);
@@ -3438,9 +3441,16 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             break :blk res;
         },
         .func_def => |fd| blk: {
-            const gop = st.funcs.getOrPut(fd.name) catch break :blk 1;
-            if (!gop.found_existing) gop.key_ptr.* = st.alloc.dupe(u8, fd.name) catch break :blk 1;
-            gop.value_ptr.* = fd.body;
+            if (st.funcs.getPtr(fd.name)) |vp| {
+                vp.* = fd.body;
+            } else {
+                const k = st.alloc.dupe(u8, fd.name) catch break :blk 1;
+                st.funcs.put(k, fd.body) catch {
+                    st.alloc.free(k);
+                    break :blk 1;
+                };
+            }
+            st.current_ast_defined_func = true;
             break :blk 0;
         },
         .coproc_cmd => |cp| execCoproc(cp.name, cp.body, st),
@@ -3503,20 +3513,31 @@ pub fn evalScriptStreaming(st: *ShellState, src: []const u8) i32 {
 
         if (!is_last and endsWithLineCont(buf.items)) continue;
 
+        var cmd_arena = std.heap.ArenaAllocator.init(st.alloc);
         const expanded: []const u8 = if (st.opt_expand_aliases and st.aliases.count() > 0)
-            alias.expand(st.alloc, buf.items, &st.aliases)
+            alias.expand(cmd_arena.allocator(), buf.items, &st.aliases)
         else
-            st.alloc.dupe(u8, buf.items) catch "";
+            cmd_arena.allocator().dupe(u8, buf.items) catch "";
 
         var lex_err = lexer.LexErrorInfo{};
         var parse_err = parser.ParseErrorInfo{};
-        if (parser.parseFromLine(st.alloc, expanded, chunk_start_line, !is_last, &lex_err, &parse_err)) |cmd| {
+        if (parser.parseFromLine(cmd_arena.allocator(), expanded, chunk_start_line, !is_last, &lex_err, &parse_err)) |cmd| {
             buf.clearRetainingCapacity();
+            const saved_ast_def = st.current_ast_defined_func;
+            st.current_ast_defined_func = false;
             last = execCmd(st, cmd);
+            const defined_func = st.current_ast_defined_func;
+            st.current_ast_defined_func = saved_ast_def;
+            if (defined_func) {
+                st.retainAstArena(cmd_arena);
+            } else {
+                cmd_arena.deinit();
+            }
             if (st.should_exit or st.should_return) {
                 return if (st.should_exit) st.exit_code else last;
             }
         } else |err| {
+            cmd_arena.deinit();
             if (err == error.Incomplete and !is_last) continue;
             sys.writeStderr("bbshell: syntax error: ");
             sys.writeStderr(if (lex_err.msg.len > 0) lex_err.msg else parse_err.msg);
@@ -3527,39 +3548,65 @@ pub fn evalScriptStreaming(st: *ShellState, src: []const u8) i32 {
     }
 
     if (std.mem.trim(u8, buf.items, " \t\r\n").len > 0) {
+        var cmd_arena = std.heap.ArenaAllocator.init(st.alloc);
         const expanded: []const u8 = if (st.opt_expand_aliases and st.aliases.count() > 0)
-            alias.expand(st.alloc, buf.items, &st.aliases)
+            alias.expand(cmd_arena.allocator(), buf.items, &st.aliases)
         else
-            st.alloc.dupe(u8, buf.items) catch "";
+            cmd_arena.allocator().dupe(u8, buf.items) catch "";
         var lex_err = lexer.LexErrorInfo{};
         var parse_err = parser.ParseErrorInfo{};
-        const cmd = parser.parseFromLine(st.alloc, expanded, chunk_start_line, false, &lex_err, &parse_err) catch {
+        const cmd = parser.parseFromLine(cmd_arena.allocator(), expanded, chunk_start_line, false, &lex_err, &parse_err) catch {
+            cmd_arena.deinit();
             sys.writeStderr("bbshell: syntax error: ");
             sys.writeStderr(if (lex_err.msg.len > 0) lex_err.msg else parse_err.msg);
             sys.writeStderr("\n");
             st.last_status = 2;
             return 2;
         };
+        const saved_ast_def = st.current_ast_defined_func;
+        st.current_ast_defined_func = false;
         last = execCmd(st, cmd);
+        const defined_func = st.current_ast_defined_func;
+        st.current_ast_defined_func = saved_ast_def;
+        if (defined_func) {
+            st.retainAstArena(cmd_arena);
+        } else {
+            cmd_arena.deinit();
+        }
     }
     return last;
 }
 
 pub fn evalStr(st: *ShellState, src: []const u8) i32 {
+    var cmd_arena = std.heap.ArenaAllocator.init(st.alloc);
     const expanded: []const u8 = if (st.opt_expand_aliases and st.aliases.count() > 0)
-        alias.expand(st.alloc, src, &st.aliases)
+        alias.expand(cmd_arena.allocator(), src, &st.aliases)
     else
-        st.alloc.dupe(u8, src) catch "";
+        cmd_arena.allocator().dupe(u8, src) catch "";
 
     var lex_err = lexer.LexErrorInfo{};
     var parse_err = parser.ParseErrorInfo{};
-    const cmd = parser.parseFromLine(st.alloc, expanded, 1, false, &lex_err, &parse_err) catch {
+    const cmd = parser.parseFromLine(cmd_arena.allocator(), expanded, 1, false, &lex_err, &parse_err) catch {
+        cmd_arena.deinit();
         sys.writeStderr("bbshell: syntax error: ");
         sys.writeStderr(if (lex_err.msg.len > 0) lex_err.msg else parse_err.msg);
         sys.writeStderr("\n");
         st.last_status = 2;
         return 2;
     };
-    if (st.noexec) return 0;
-    return execCmd(st, cmd);
+    if (st.noexec) {
+        cmd_arena.deinit();
+        return 0;
+    }
+    const saved_ast_def = st.current_ast_defined_func;
+    st.current_ast_defined_func = false;
+    const rc = execCmd(st, cmd);
+    const defined_func = st.current_ast_defined_func;
+    st.current_ast_defined_func = saved_ast_def;
+    if (defined_func) {
+        st.retainAstArena(cmd_arena);
+    } else {
+        cmd_arena.deinit();
+    }
+    return rc;
 }

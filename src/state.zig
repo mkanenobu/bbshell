@@ -186,6 +186,11 @@ pub const VarAttrFlags = struct {
     upper: bool = false,
 };
 
+pub const SkipRange = struct {
+    start: usize,
+    end: usize,
+};
+
 pub const ShellState = struct {
     alloc: std.mem.Allocator,
     vars: std.StringHashMap(VarCell),
@@ -195,6 +200,8 @@ pub const ShellState = struct {
     saved_opt_pos_stack: std.ArrayList(u64),
     funcs: std.StringHashMap(*const ast.Cmd),
     func_stack: std.ArrayList([]u8),
+    retained_ast_arenas: std.ArrayList(*std.heap.ArenaAllocator),
+    current_ast_defined_func: bool = false,
     call_lines: std.ArrayList(u64),
     call_files: std.ArrayList([]u8),
     source_stack: std.ArrayList([]u8),
@@ -209,6 +216,9 @@ pub const ShellState = struct {
     history: std.ArrayList([]u8),
     history_appended_count: usize = 0,
     history_file_offset: usize = 0,
+    history_file_ino: u64 = 0,
+    history_skip_ranges: std.ArrayList(SkipRange) = .empty,
+    history_needs_replace: bool = false,
     history_dirty: bool = false,
     dir_stack: std.ArrayList([]u8),
     jobs: std.ArrayList(Job),
@@ -277,6 +287,7 @@ pub const ShellState = struct {
             .saved_opt_pos_stack = .empty,
             .funcs = std.StringHashMap(*const ast.Cmd).init(alloc),
             .func_stack = .empty,
+            .retained_ast_arenas = .empty,
             .call_lines = .empty,
             .call_files = .empty,
             .source_stack = .empty,
@@ -387,6 +398,64 @@ pub const ShellState = struct {
             m.put(e[0], e[1]) catch {};
         }
         return m;
+    }
+
+    pub fn retainAstArena(self: *ShellState, arena: std.heap.ArenaAllocator) void {
+        // Avoid destroying the arena on OOM because `self.funcs` already points into it.
+        const ptr = self.alloc.create(std.heap.ArenaAllocator) catch return;
+        ptr.* = arena;
+        self.retained_ast_arenas.append(self.alloc, ptr) catch return;
+    }
+
+    pub fn freeRetainedAstArenas(self: *ShellState) void {
+        var fit = self.funcs.iterator();
+        while (fit.next()) |e| {
+            if (e.key_ptr.*.len > 0) self.alloc.free(e.key_ptr.*);
+        }
+        self.funcs.clearRetainingCapacity();
+        for (self.retained_ast_arenas.items) |ptr| {
+            ptr.deinit();
+            self.alloc.destroy(ptr);
+        }
+        self.retained_ast_arenas.deinit(self.alloc);
+        self.retained_ast_arenas = .empty;
+    }
+
+    pub fn clearHistorySkip(self: *ShellState) void {
+        self.history_skip_ranges.clearRetainingCapacity();
+        self.history_needs_replace = false;
+    }
+
+    /// Updates default HISTFILE tracking after a locked append.
+    /// Records disjoint concurrent skip ranges, and marks `history_needs_replace` on inode change or truncation.
+    pub fn recordHistoryAppend(self: *ShellState, res: sys.AppendLockedResult) void {
+        if (res.written == 0) return;
+        const ino_changed = (self.history_file_ino != 0 and res.file_ino != self.history_file_ino);
+        const truncated = (res.pre_size < self.history_file_offset);
+        if (ino_changed or truncated) {
+            self.history_file_ino = res.file_ino;
+            self.history_file_offset = 0;
+            self.history_skip_ranges.clearRetainingCapacity();
+            self.history_needs_replace = true;
+        } else if (res.pre_size == self.history_file_offset) {
+            self.history_file_ino = res.file_ino;
+            self.history_file_offset = res.post_size;
+        } else {
+            self.history_file_ino = res.file_ino;
+            if (self.history_skip_ranges.items.len > 0 and
+                self.history_skip_ranges.items[self.history_skip_ranges.items.len - 1].end == res.pre_size)
+            {
+                self.history_skip_ranges.items[self.history_skip_ranges.items.len - 1].end = res.post_size;
+            } else {
+                self.history_skip_ranges.append(self.alloc, .{ .start = res.pre_size, .end = res.post_size }) catch {};
+            }
+        }
+    }
+
+    pub fn deinitAll(self: *ShellState) void {
+        self.freeRetainedAstArenas();
+        self.history_skip_ranges.deinit(self.alloc);
+        self.history_skip_ranges = .empty;
     }
 
     pub fn initRuntime(self: *ShellState) void {

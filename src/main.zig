@@ -325,9 +325,11 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
     defer if (histfile.len > 0) st.alloc.free(histfile);
     const init_hsize = parseHistsize(st);
     if (histfile.len > 0) {
-        const off = ed.loadHistoryFile(histfile, init_hsize);
+        const loaded = ed.loadHistoryFile(histfile, init_hsize);
         syncStateHistoryFromEditor(st, &ed);
-        st.history_file_offset = off;
+        st.history_file_offset = loaded.offset;
+        st.history_file_ino = loaded.ino;
+        st.clearHistorySkip();
         st.history_appended_count = st.history.items.len;
         st.history_dirty = false;
     }
@@ -398,11 +400,15 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
             continue;
         }
 
-        const expanded = alias.expand(st.alloc, buf.items, &st.aliases);
+        var cmd_arena = std.heap.ArenaAllocator.init(st.alloc);
+        const expanded: []const u8 = if (st.opt_expand_aliases and st.aliases.count() > 0)
+            alias.expand(cmd_arena.allocator(), buf.items, &st.aliases)
+        else
+            cmd_arena.allocator().dupe(u8, buf.items) catch "";
         var lex_err = lexer.LexErrorInfo{};
         var parse_err = parser.ParseErrorInfo{};
         const cmd_opt: ?*const ast.Cmd = parser.parseFromLine(
-            st.alloc,
+            cmd_arena.allocator(),
             expanded,
             1,
             true,
@@ -410,11 +416,11 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
             &parse_err,
         ) catch |err| switch (err) {
             error.Incomplete => {
-                if (expanded.len > 0) st.alloc.free(expanded);
+                cmd_arena.deinit();
                 continue;
             },
             error.LexError => {
-                if (expanded.len > 0) st.alloc.free(expanded);
+                cmd_arena.deinit();
                 var ebuf: [512]u8 = undefined;
                 const msg = std.fmt.bufPrint(&ebuf, "bbshell: syntax error at {d}: {s}\n", .{ lex_err.pos, lex_err.msg }) catch "bbshell: syntax error\n";
                 sys.writeStderr(msg);
@@ -423,7 +429,7 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
                 continue;
             },
             error.ParseError => {
-                if (expanded.len > 0) st.alloc.free(expanded);
+                cmd_arena.deinit();
                 var ebuf: [512]u8 = undefined;
                 const msg = std.fmt.bufPrint(&ebuf, "bbshell: syntax error: {s}\n", .{parse_err.msg}) catch "bbshell: syntax error\n";
                 sys.writeStderr(msg);
@@ -448,9 +454,10 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
                 const cur_hf = defaultHistfile(st.alloc, st);
                 defer if (cur_hf.len > 0) st.alloc.free(cur_hf);
                 if (cur_hf.len > 0) {
-                    const w = readline.appendHistoryLineFile(cur_hf, buf.items);
-                    st.history_appended_count = st.history.items.len;
-                    st.history_file_offset += w;
+                    if (readline.appendHistoryLineFile(cur_hf, buf.items)) |res| {
+                        st.history_appended_count = st.history.items.len;
+                        st.recordHistoryAppend(res);
+                    }
                 }
             } else if (after_len != st.history.items.len) {
                 syncStateHistoryFromEditor(st, &ed);
@@ -458,12 +465,23 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
             }
 
             buf.clearRetainingCapacity();
+            const saved_ast_def = st.current_ast_defined_func;
+            st.current_ast_defined_func = false;
             _ = exec.execCmd(st, cmd);
+            const defined_func = st.current_ast_defined_func;
+            st.current_ast_defined_func = saved_ast_def;
+            if (defined_func) {
+                st.retainAstArena(cmd_arena);
+            } else {
+                cmd_arena.deinit();
+            }
             if (st.history_dirty) {
                 ed.syncFrom(st.history.items);
                 st.history_dirty = false;
             }
             if (st.should_exit) return st.exit_code;
+        } else {
+            cmd_arena.deinit();
         }
     }
     return st.last_status;

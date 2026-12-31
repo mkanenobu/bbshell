@@ -33,6 +33,7 @@ pub const Key = union(enum) {
     enter,
     backspace,
     delete,
+    shift_delete,
     tab,
     left,
     right,
@@ -42,6 +43,7 @@ pub const Key = union(enum) {
     end,
     word_left,
     word_right,
+    alt_c,
     alt_y,
     alt_dot,
     ctrl_a,
@@ -411,6 +413,13 @@ const StepAction = union(enum) {
     run_shell_cmd: []const u8,
 };
 
+const PickerMode = enum {
+    none,
+    history,
+    files,
+    dirs,
+};
+
 pub const Editor = struct {
     alloc: std.mem.Allocator,
     buf: LineBuffer,
@@ -427,7 +436,9 @@ pub const Editor = struct {
     undo_stack: std.ArrayList(UndoSnapshot) = .empty,
     hist_idx: usize = 0,
     draft: []u8 = &.{},
-    search_mode: bool = false,
+    picker_mode: PickerMode = .none,
+    picker_items: std.ArrayList([]u8) = .empty,
+    deleted_history_cmd: ?[]u8 = null,
     search_query: std.ArrayList(u8) = .empty,
     search_unique: std.ArrayList(usize) = .empty,
     search_results: std.ArrayList(SearchHit) = .empty,
@@ -580,18 +591,18 @@ pub const Editor = struct {
         }
     }
 
-    /// Loads history lines from `path` in O(N) time (trimming once at the end) and returns the file size read.
-    pub fn loadHistoryFile(self: *Editor, path: []const u8, max_size: usize) usize {
-        if (path.len == 0) return 0;
-        const fsz = sys.fileSize(path);
-        if (fsz <= 0) return 0;
-        const fd = sys.openRedir(path, 0);
-        if (fd < 0) return 0;
-        const content = sys.readAllFd(self.alloc, fd);
-        defer if (content.len > 0) self.alloc.free(content);
-        _ = sys.bbshell_close(fd);
+    pub const HistoryLoadResult = struct {
+        offset: usize,
+        ino: u64,
+    };
 
-        var it = std.mem.splitScalar(u8, content, '\n');
+    /// Loads history lines from `path` in O(N) time under sidecar `flock(LOCK_SH)`.
+    pub fn loadHistoryFile(self: *Editor, path: []const u8, max_size: usize) HistoryLoadResult {
+        if (path.len == 0) return .{ .offset = 0, .ino = 0 };
+        const res = sys.readFileFromOffsetLocked(self.alloc, path, 0, 0) orelse return .{ .offset = 0, .ino = 0 };
+        defer if (res.data.len > 0) self.alloc.free(res.data);
+
+        var it = std.mem.splitScalar(u8, res.data, '\n');
         while (it.next()) |raw_line| {
             const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
                 raw_line[0 .. raw_line.len - 1]
@@ -611,7 +622,27 @@ pub const Editor = struct {
             std.mem.copyForwards([]u8, self.history.items[0..rem], self.history.items[drop_n..]);
             self.history.shrinkRetainingCapacity(rem);
         }
-        return @intCast(fsz);
+        return .{ .offset = res.new_offset, .ino = res.file_ino };
+    }
+
+    pub fn takeDeletedHistoryCmd(self: *Editor) ?[]u8 {
+        const d = self.deleted_history_cmd;
+        self.deleted_history_cmd = null;
+        return d;
+    }
+
+    fn freePickerItems(self: *Editor) void {
+        for (self.picker_items.items) |it| {
+            if (it.len > 0) self.alloc.free(it);
+        }
+        self.picker_items.clearRetainingCapacity();
+    }
+
+    fn closePicker(self: *Editor) void {
+        self.picker_mode = .none;
+        self.freePickerItems();
+        self.search_unique.clearRetainingCapacity();
+        self.search_results.clearRetainingCapacity();
     }
 
     fn setDraft(self: *Editor, s: []const u8) void {
@@ -644,7 +675,8 @@ pub const Editor = struct {
     }
 
     fn enterSearchMode(self: *Editor) void {
-        self.search_mode = true;
+        self.freePickerItems();
+        self.picker_mode = .history;
         self.setSearchSavedText(self.buf.text());
         self.search_saved_cursor = self.buf.cursor;
         // Inherit current command line as initial query (matches fzf --query "$READLINE_LINE")
@@ -656,6 +688,32 @@ pub const Editor = struct {
         self.search_selected = 0;
         self.search_scroll = 0;
         self.buildUniqueHistory();
+        self.refreshSearchResults();
+    }
+
+    fn enterFilePicker(self: *Editor) void {
+        self.freePickerItems();
+        self.picker_mode = .files;
+        self.setSearchSavedText(self.buf.text());
+        self.search_saved_cursor = self.buf.cursor;
+        self.search_query.clearRetainingCapacity();
+        self.search_sort_by_score = true;
+        self.search_selected = 0;
+        self.search_scroll = 0;
+        collectWalkPaths(self.alloc, false, 5000, 8, &self.picker_items);
+        self.refreshSearchResults();
+    }
+
+    fn enterDirPicker(self: *Editor) void {
+        self.freePickerItems();
+        self.picker_mode = .dirs;
+        self.setSearchSavedText(self.buf.text());
+        self.search_saved_cursor = self.buf.cursor;
+        self.search_query.clearRetainingCapacity();
+        self.search_sort_by_score = true;
+        self.search_selected = 0;
+        self.search_scroll = 0;
+        collectWalkPaths(self.alloc, true, 5000, 8, &self.picker_items);
         self.refreshSearchResults();
     }
 
@@ -676,17 +734,47 @@ pub const Editor = struct {
         }
     }
 
+    fn pickerItemAt(self: *const Editor, idx: usize) []const u8 {
+        return switch (self.picker_mode) {
+            .history => self.history.items[idx],
+            .files, .dirs => self.picker_items.items[idx],
+            .none => "",
+        };
+    }
+
+    fn pickerTotalCount(self: *const Editor) usize {
+        return switch (self.picker_mode) {
+            .history => self.search_unique.items.len,
+            .files, .dirs => self.picker_items.items.len,
+            .none => 0,
+        };
+    }
+
     fn refreshSearchResults(self: *Editor) void {
         self.search_results.clearRetainingCapacity();
         const query = std.mem.trim(u8, self.search_query.items, " \t");
         const has_query = query.len > 0;
-        for (self.search_unique.items, 0..) |hidx, rank| {
-            const cmd = self.history.items[hidx];
-            if (!has_query) {
-                self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = 0 }) catch break;
-            } else if (matchFzfQuery(cmd, query)) |sc| {
-                self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = sc }) catch break;
-            }
+        switch (self.picker_mode) {
+            .history => {
+                for (self.search_unique.items, 0..) |hidx, rank| {
+                    const cmd = self.history.items[hidx];
+                    if (!has_query) {
+                        self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = 0 }) catch break;
+                    } else if (matchFzfQuery(cmd, query)) |sc| {
+                        self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = sc }) catch break;
+                    }
+                }
+            },
+            .files, .dirs => {
+                for (self.picker_items.items, 0..) |path, rank| {
+                    if (!has_query) {
+                        self.search_results.append(self.alloc, .{ .hist_idx = rank, .rank = rank, .score = 0 }) catch break;
+                    } else if (matchFzfQuery(path, query)) |sc| {
+                        self.search_results.append(self.alloc, .{ .hist_idx = rank, .rank = rank, .score = sc }) catch break;
+                    }
+                }
+            },
+            .none => return,
         }
         if (has_query and self.search_sort_by_score and self.search_results.items.len > 1) {
             std.mem.sort(SearchHit, self.search_results.items, {}, struct {
@@ -703,7 +791,7 @@ pub const Editor = struct {
     fn selectedSearchCommand(self: *const Editor) ?[]const u8 {
         if (self.search_results.items.len == 0) return null;
         const idx = @min(self.search_selected, self.search_results.items.len - 1);
-        return self.history.items[self.search_results.items[idx].hist_idx];
+        return self.pickerItemAt(self.search_results.items[idx].hist_idx);
     }
 
     fn doYankLastArg(self: *Editor) void {
@@ -831,10 +919,47 @@ pub const Editor = struct {
                 }
                 return .continue_edit;
             },
-            // fzf key-bindings.bash: --bind=ctrl-r:toggle-sort
+            // fzf key-bindings.bash: --bind=ctrl-r:toggle-sort (history picker only)
             .ctrl_r => {
-                self.search_sort_by_score = !self.search_sort_by_score;
-                self.refreshSearchResults();
+                if (self.picker_mode == .history) {
+                    self.search_sort_by_score = !self.search_sort_by_score;
+                    self.refreshSearchResults();
+                }
+                return .continue_edit;
+            },
+            // Delete selected history entry with Shift-Delete (matching fzf key-bindings.bash)
+            .shift_delete => {
+                if (self.picker_mode == .history and self.search_results.items.len > 0) {
+                    const prev_sel = @min(self.search_selected, self.search_results.items.len - 1);
+                    const hidx = self.search_results.items[prev_sel].hist_idx;
+                    if (hidx < self.history.items.len) {
+                        const target = self.alloc.dupe(u8, self.history.items[hidx]) catch return .continue_edit;
+                        var keep_target = false;
+                        defer if (!keep_target) self.alloc.free(target);
+
+                        // Remove all identical duplicates of the deleted entry from history
+                        var hi: usize = 0;
+                        while (hi < self.history.items.len) {
+                            if (std.mem.eql(u8, self.history.items[hi], target)) {
+                                const removed = self.history.orderedRemove(hi);
+                                if (removed.len > 0) self.alloc.free(removed);
+                            } else {
+                                hi += 1;
+                            }
+                        }
+                        self.hist_idx = self.history.items.len;
+                        if (self.deleted_history_cmd) |old| self.alloc.free(old);
+                        self.deleted_history_cmd = target;
+                        keep_target = true;
+                        self.buildUniqueHistory();
+                        self.refreshSearchResults();
+                        if (self.search_results.items.len > 0) {
+                            self.search_selected = @min(prev_sel, self.search_results.items.len - 1);
+                        } else {
+                            self.search_selected = 0;
+                        }
+                    }
+                }
                 return .continue_edit;
             },
             .backspace => {
@@ -867,27 +992,87 @@ pub const Editor = struct {
                 self.refreshSearchResults();
                 return .continue_edit;
             },
-            // fzf Ctrl-R: Enter / Tab pastes selected command onto command line for editing (does not auto-execute)
+            // Enter / Tab applies the selection according to picker mode:
+            //   history: paste selected command onto command line (does not auto-execute)
+            //   files:   insert shell-escaped path at cursor
+            //   dirs:    Enter accepts `cd -- <dir>` immediately; Tab pastes it for editing
             .enter, .tab => {
-                self.search_mode = false;
-                if (self.selectedSearchCommand()) |chosen| {
-                    self.pushUndo();
-                    self.buf.set(chosen);
-                } else {
+                const mode = self.picker_mode;
+                const chosen_opt: ?[]u8 = if (self.selectedSearchCommand()) |c|
+                    (self.alloc.dupe(u8, c) catch null)
+                else
+                    null;
+                defer if (chosen_opt) |co| self.alloc.free(co);
+                self.closePicker();
+
+                const chosen = chosen_opt orelse {
                     self.buf.set(self.search_saved_text);
                     self.buf.cursor = @min(self.search_saved_cursor, self.buf.text().len);
+                    return .continue_edit;
+                };
+
+                switch (mode) {
+                    .history => {
+                        self.pushUndo();
+                        self.buf.set(chosen);
+                        return .continue_edit;
+                    },
+                    .files => {
+                        self.buf.set(self.search_saved_text);
+                        self.buf.cursor = @min(self.search_saved_cursor, self.buf.text().len);
+                        self.pushUndo();
+                        const has_nl = std.mem.indexOfAny(u8, chosen, "\r\n") != null;
+                        const with_prefix: []u8 = if (chosen.len > 0 and chosen[0] == '-')
+                            (std.fmt.allocPrint(self.alloc, "./{s}", .{chosen}) catch return .continue_edit)
+                        else
+                            (self.alloc.dupe(u8, chosen) catch return .continue_edit);
+                        defer self.alloc.free(with_prefix);
+                        const escaped: []u8 = if (has_nl)
+                            quotePosixSingle(self.alloc, with_prefix)
+                        else
+                            escapeShellPath(self.alloc, with_prefix);
+                        defer if (escaped.len > 0) self.alloc.free(escaped);
+                        self.buf.insert(escaped);
+                        if (self.buf.cursor == self.buf.text().len) {
+                            self.buf.insert(" ");
+                        }
+                        return .continue_edit;
+                    },
+                    .dirs => {
+                        var all_safe = chosen.len > 0;
+                        for (chosen) |b| {
+                            const ok = (b >= 'A' and b <= 'Z') or
+                                (b >= 'a' and b <= 'z') or
+                                (b >= '0' and b <= '9') or
+                                b == '_' or b == '.' or b == '/' or b == '@' or b == '-';
+                            if (!ok) {
+                                all_safe = false;
+                                break;
+                            }
+                        }
+                        const quoted = if (all_safe)
+                            (self.alloc.dupe(u8, chosen) catch return .continue_edit)
+                        else
+                            quotePosixSingle(self.alloc, chosen);
+                        defer if (quoted.len > 0) self.alloc.free(quoted);
+                        const cmd = std.fmt.allocPrint(self.alloc, "cd -- {s}", .{quoted}) catch return .continue_edit;
+                        if (key == .enter) {
+                            self.buf.set(cmd);
+                            return .{ .accept = cmd };
+                        }
+                        defer self.alloc.free(cmd);
+                        self.pushUndo();
+                        self.buf.set(cmd);
+                        return .continue_edit;
+                    },
+                    .none => return .continue_edit,
                 }
-                self.search_unique.clearRetainingCapacity();
-                self.search_results.clearRetainingCapacity();
-                return .continue_edit;
             },
-            // fzf cancel: Esc / Ctrl-C / Ctrl-G restores original command line
+            // Cancel: Esc / Ctrl-C / Ctrl-G restores original command line
             .esc, .ctrl_c, .ctrl_g => {
-                self.search_mode = false;
+                self.closePicker();
                 self.buf.set(self.search_saved_text);
                 self.buf.cursor = @min(self.search_saved_cursor, self.buf.text().len);
-                self.search_unique.clearRetainingCapacity();
-                self.search_results.clearRetainingCapacity();
                 return .continue_edit;
             },
             else => return .continue_edit,
@@ -1029,9 +1214,13 @@ pub const Editor = struct {
                 self.doUndo();
                 return .continue_edit;
             },
+            .shift_delete => return .continue_edit,
             .ctrl_t => {
-                self.pushUndo();
-                self.buf.transposeChars();
+                self.enterFilePicker();
+                return .continue_edit;
+            },
+            .alt_c => {
+                self.enterDirPicker();
                 return .continue_edit;
             },
             .ctrl_l => return .clear_screen,
@@ -1050,7 +1239,7 @@ pub const Editor = struct {
         bindings: *const std.StringHashMap([]u8),
         shell_bindings: *const std.StringHashMap([]u8),
     ) StepAction {
-        if (self.search_mode) {
+        if (self.picker_mode != .none) {
             return self.handleSearchKey(key, bindings, shell_bindings);
         }
         return self.handleNormalKey(key, bindings, shell_bindings);
@@ -1118,6 +1307,40 @@ pub const Editor = struct {
         return true;
     }
 
+    fn persistHistoryDelete(self: *Editor, st: *state_mod.ShellState, deleted_cmd: []const u8) void {
+        for (st.history.items) |old| {
+            if (old.len > 0) st.alloc.free(old);
+        }
+        st.history.clearRetainingCapacity();
+        for (self.history.items) |h| {
+            const dup: []u8 = if (h.len > 0) (st.alloc.dupe(u8, h) catch continue) else &.{};
+            st.history.append(st.alloc, dup) catch {
+                if (dup.len > 0) st.alloc.free(dup);
+            };
+        }
+        st.history_appended_count = @min(st.history_appended_count, st.history.items.len);
+        // Multiline entries are never stored in HISTFILE; avoid unnecessary full atomic rewrite.
+        if (std.mem.indexOfScalar(u8, deleted_cmd, '\n') != null) return;
+
+        const hf: []u8 = if (st.getVarAlloc(self.alloc, "HISTFILE")) |h|
+            h
+        else if (st.getVarAlloc(self.alloc, "HOME")) |home| blk: {
+            defer self.alloc.free(home);
+            break :blk std.fmt.allocPrint(self.alloc, "{s}/.bbshell_history", .{home}) catch &.{};
+        } else &.{};
+        defer if (hf.len > 0) self.alloc.free(hf);
+        if (hf.len > 0) {
+            if (sys.filterDeleteHistoryFileLocked(self.alloc, hf, deleted_cmd)) |res| {
+                // Keep preserved concurrent writes visible on next `history -n` by forcing a full replace.
+                st.history_file_offset = 0;
+                st.history_file_ino = res.file_ino;
+                st.history_skip_ranges.clearRetainingCapacity();
+                st.history_needs_replace = true;
+                st.history_appended_count = st.history.items.len;
+            }
+        }
+    }
+
     /// Reads one line interactively using the built-in Readline editor.
     pub fn readline(self: *Editor, prompt: []const u8, st: *state_mod.ShellState) ReadOutcome {
         if (sys.bbshell_tty_raw_enter() != 0) {
@@ -1129,12 +1352,12 @@ pub const Editor = struct {
         self.clearUndoStack();
         self.hist_idx = self.history.items.len;
         self.setDraft("");
-        self.search_mode = false;
+        self.closePicker();
+        if (self.deleted_history_cmd) |d| {
+            self.alloc.free(d);
+            self.deleted_history_cmd = null;
+        }
         self.search_query.clearRetainingCapacity();
-        self.search_unique.clearRetainingCapacity();
-        self.search_results.clearRetainingCapacity();
-        self.search_selected = 0;
-        self.search_scroll = 0;
         self.rendered_cursor_row = 0;
         self.last_was_yank = false;
         self.last_was_tab = false;
@@ -1142,7 +1365,12 @@ pub const Editor = struct {
         renderLine(prompt, self);
         while (true) {
             const key = readTtyKey();
-            switch (self.handleKey(key, &st.key_bindings, &st.shell_bindings)) {
+            const act = self.handleKey(key, &st.key_bindings, &st.shell_bindings);
+            if (self.takeDeletedHistoryCmd()) |del_cmd| {
+                defer self.alloc.free(del_cmd);
+                self.persistHistoryDelete(st, del_cmd);
+            }
+            switch (act) {
                 .continue_edit => renderLine(prompt, self),
                 .clear_screen => {
                     sys.writeStdout("\x1b[2J\x1b[H");
@@ -1236,80 +1464,27 @@ inline fn fileHelperAlloc() std.mem.Allocator {
     return if (builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;
 }
 
-/// Reads only lines appended to `path` after `offset` into `dst` (O(delta)), returning the new file offset.
-pub fn readHistoryLinesFrom(
-    alloc: std.mem.Allocator,
-    path: []const u8,
-    offset: usize,
-    max_size: usize,
-    dst: *std.ArrayList([]u8),
-) usize {
-    if (path.len == 0) return offset;
-    const fsz = sys.fileSize(path);
-    if (fsz < 0) return offset;
-    const ufsz: usize = @intCast(fsz);
-    if (ufsz <= offset) return ufsz;
-    const fd = sys.openRedir(path, 0);
-    if (fd < 0) return offset;
-    if (offset > 0) {
-        _ = sys.bbshell_lseek_set(fd, @intCast(offset));
-    }
-    const content = sys.readAllFd(alloc, fd);
-    defer if (content.len > 0) alloc.free(content);
-    _ = sys.bbshell_close(fd);
-
-    var it = std.mem.splitScalar(u8, content, '\n');
-    while (it.next()) |raw_line| {
-        const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
-            raw_line[0 .. raw_line.len - 1]
-        else
-            raw_line;
-        if (line.len > 0) {
-            const dup = alloc.dupe(u8, line) catch continue;
-            dst.append(alloc, dup) catch {};
-        }
-    }
-    if (max_size > 0 and dst.items.len > max_size) {
-        const drop_n = dst.items.len - max_size;
-        for (dst.items[0..drop_n]) |old| {
-            if (old.len > 0) alloc.free(old);
-        }
-        const rem = dst.items.len - drop_n;
-        std.mem.copyForwards([]u8, dst.items[0..rem], dst.items[drop_n..]);
-        dst.shrinkRetainingCapacity(rem);
-    }
-    return ufsz;
-}
-
-pub fn appendHistoryLineFile(path: []const u8, line: []const u8) usize {
-    if (path.len == 0 or line.len == 0) return 0;
-    if (std.mem.indexOfScalar(u8, line, '\n') != null) return 0;
-    const fd = sys.openRedir(path, 2);
-    if (fd < 0) return 0;
-    defer _ = sys.bbshell_close(fd);
+pub fn appendHistoryLineFile(path: []const u8, line: []const u8) ?sys.AppendLockedResult {
+    if (path.len == 0 or line.len == 0) return null;
+    if (std.mem.indexOfScalar(u8, line, '\n') != null) return null;
 
     var stack_buf: [4096]u8 = undefined;
     if (line.len + 1 <= stack_buf.len) {
         @memcpy(stack_buf[0..line.len], line);
         stack_buf[line.len] = '\n';
-        const n = sys.writeFd(fd, stack_buf[0 .. line.len + 1]);
-        return if (n > 0) @intCast(n) else 0;
+        return sys.appendFileLocked(path, stack_buf[0 .. line.len + 1]);
     }
     const alloc = fileHelperAlloc();
-    const payload = alloc.alloc(u8, line.len + 1) catch return 0;
+    const payload = alloc.alloc(u8, line.len + 1) catch return null;
     defer alloc.free(payload);
     @memcpy(payload[0..line.len], line);
     payload[line.len] = '\n';
-    const n = sys.writeFd(fd, payload);
-    return if (n > 0) @intCast(n) else 0;
+    return sys.appendFileLocked(path, payload);
 }
 
-pub fn appendHistorySliceFile(path: []const u8, entries: []const []const u8, from_idx: usize) i64 {
-    if (path.len == 0) return -1;
-    if (from_idx >= entries.len) return 0;
-    const fd = sys.openRedir(path, 2);
-    if (fd < 0) return -1;
-    defer _ = sys.bbshell_close(fd);
+pub fn appendHistorySliceFile(path: []const u8, entries: []const []const u8, from_idx: usize) ?sys.AppendLockedResult {
+    if (path.len == 0) return null;
+    if (from_idx >= entries.len) return .{ .written = 0, .pre_size = 0, .post_size = 0, .file_ino = 0 };
 
     const alloc = fileHelperAlloc();
     var out: std.ArrayList(u8) = .empty;
@@ -1321,15 +1496,12 @@ pub fn appendHistorySliceFile(path: []const u8, entries: []const []const u8, fro
             out.append(alloc, '\n') catch {};
         }
     }
-    return if (out.items.len > 0) sys.writeFd(fd, out.items) else 0;
+    if (out.items.len == 0) return .{ .written = 0, .pre_size = 0, .post_size = 0, .file_ino = 0 };
+    return sys.appendFileLocked(path, out.items);
 }
 
-pub fn writeHistoryFile(path: []const u8, entries: []const []const u8) bool {
-    if (path.len == 0) return false;
-    const fd = sys.openRedir(path, 1);
-    if (fd < 0) return false;
-    defer _ = sys.bbshell_close(fd);
-
+pub fn writeHistoryFile(path: []const u8, entries: []const []const u8) ?sys.WriteAtomicResult {
+    if (path.len == 0) return null;
     const alloc = fileHelperAlloc();
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
@@ -1339,8 +1511,7 @@ pub fn writeHistoryFile(path: []const u8, entries: []const []const u8) bool {
             out.append(alloc, '\n') catch {};
         }
     }
-    _ = sys.writeFd(fd, out.items);
-    return true;
+    return sys.writeFileAtomic(path, out.items);
 }
 
 fn lastWordOfLine(line: []const u8) []const u8 {
@@ -1375,6 +1546,7 @@ fn keyCanonicalName(key: Key) ?[]const u8 {
         .ctrl_w => "\\C-w",
         .ctrl_y => "\\C-y",
         .ctrl_underscore => "\\C-_",
+        .alt_c => "\\ec",
         .alt_y => "\\ey",
         .alt_dot => "\\e.",
         .word_left => "\\eb",
@@ -1386,10 +1558,29 @@ fn keyCanonicalName(key: Key) ?[]const u8 {
 // ---- Tab Completion (Programmable + $VAR + Shell-Escaped Paths + Commands) ----
 
 fn needsShellEscape(b: u8) bool {
-    return b == ' ' or b == '\t' or b == '\'' or b == '"' or b == '\\' or
-        b == '(' or b == ')' or b == '&' or b == ';' or b == '|' or
+    return b == ' ' or b == '\t' or b == '\n' or b == '\r' or
+        b == '\'' or b == '"' or b == '\\' or
+        b == '(' or b == ')' or b == '{' or b == '}' or
+        b == '&' or b == ';' or b == '|' or
         b == '<' or b == '>' or b == '$' or b == '*' or b == '?' or
-        b == '[' or b == ']' or b == '#' or b == '`';
+        b == '[' or b == ']' or b == '#' or b == '`' or b == '~' or b == '!';
+}
+
+/// Safely quotes an arbitrary string as a single POSIX single-quoted token.
+/// Fails closed (returns empty slice) on OOM instead of returning an unclosed quote.
+pub fn quotePosixSingle(alloc: std.mem.Allocator, s: []const u8) []u8 {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    out.append(alloc, '\'') catch return &.{};
+    for (s) |c| {
+        if (c == '\'') {
+            out.appendSlice(alloc, "'\\''") catch return &.{};
+        } else {
+            out.append(alloc, c) catch return &.{};
+        }
+    }
+    out.append(alloc, '\'') catch return &.{};
+    return out.toOwnedSlice(alloc) catch &.{};
 }
 
 /// Escapes shell metacharacters (including spaces) in an unquoted completion candidate.
@@ -1884,6 +2075,7 @@ fn readEscapeKey() Key {
                 }
                 const s = seq[0..slen];
                 if (std.mem.eql(u8, s, "3~")) return .delete;
+                if (std.mem.eql(u8, s, "3;2~")) return .shift_delete;
                 if (std.mem.eql(u8, s, "1~") or std.mem.eql(u8, s, "7~")) return .home;
                 if (std.mem.eql(u8, s, "4~") or std.mem.eql(u8, s, "8~")) return .end;
                 if (std.mem.eql(u8, s, "1;5C") or std.mem.eql(u8, s, "1;3C")) return .word_right;
@@ -1908,6 +2100,7 @@ fn readEscapeKey() Key {
         };
     }
     if (b1 == 'b' or b1 == 'B') return .word_left;
+    if (b1 == 'c' or b1 == 'C') return .alt_c;
     if (b1 == 'f' or b1 == 'F') return .word_right;
     if (b1 == 'y' or b1 == 'Y') return .alt_y;
     if (b1 == '.' or b1 == '_') return .alt_dot;
@@ -1965,7 +2158,73 @@ fn readTtyKey() Key {
     return .{ .char = kc };
 }
 
-/// Sanitizes control chars/newlines and truncates `s` to fit within `max_cols` terminal columns.
+/// Collects relative file or directory paths via bounded BFS (skipping `.git/`).
+fn collectWalkPaths(
+    alloc: std.mem.Allocator,
+    dirs_only: bool,
+    max_items: usize,
+    max_depth: usize,
+    out: *std.ArrayList([]u8),
+) void {
+    const Node = struct { dir: []u8, depth: usize };
+    var queue: std.ArrayList(Node) = .empty;
+    defer {
+        for (queue.items) |n| alloc.free(n.dir);
+        queue.deinit(alloc);
+    }
+
+    const root = alloc.dupe(u8, ".") catch return;
+    queue.append(alloc, .{ .dir = root, .depth = 0 }) catch {
+        alloc.free(root);
+        return;
+    };
+
+    var qidx: usize = 0;
+    while (qidx < queue.items.len and out.items.len < max_items) : (qidx += 1) {
+        const cur = queue.items[qidx];
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        const entries = sys.listDirEntries(arena.allocator(), cur.dir);
+        for (entries) |ent| {
+            if (out.items.len >= max_items) break;
+            const is_dir = ent.len > 0 and ent[ent.len - 1] == '/';
+            const clean = if (is_dir) ent[0 .. ent.len - 1] else ent;
+            if (is_dir and std.mem.eql(u8, clean, ".git")) continue;
+
+            const rel: []u8 = if (std.mem.eql(u8, cur.dir, "."))
+                (alloc.dupe(u8, clean) catch continue)
+            else
+                (std.fmt.allocPrint(alloc, "{s}/{s}", .{ cur.dir, clean }) catch continue);
+
+            if (dirs_only) {
+                if (is_dir) {
+                    out.append(alloc, rel) catch {
+                        alloc.free(rel);
+                        continue;
+                    };
+                    if (cur.depth + 1 < max_depth and queue.items.len < max_items and !sys.statTest(rel, 7)) {
+                        const sub = alloc.dupe(u8, rel) catch continue;
+                        queue.append(alloc, .{ .dir = sub, .depth = cur.depth + 1 }) catch alloc.free(sub);
+                    }
+                } else {
+                    alloc.free(rel);
+                }
+            } else {
+                if (is_dir) {
+                    if (cur.depth + 1 < max_depth and queue.items.len < max_items and !sys.statTest(rel, 7)) {
+                        queue.append(alloc, .{ .dir = rel, .depth = cur.depth + 1 }) catch alloc.free(rel);
+                    } else {
+                        alloc.free(rel);
+                    }
+                } else {
+                    out.append(alloc, rel) catch alloc.free(rel);
+                }
+            }
+        }
+    }
+}
+
+/// Sanitizes control chars/newlines (rendering `\n` as ` ↳ `) and truncates `s` to fit within `max_cols`.
 fn truncatePreviewLine(alloc: std.mem.Allocator, s: []const u8, max_cols: usize) []u8 {
     if (max_cols == 0) return &.{};
     var out: std.ArrayList(u8) = .empty;
@@ -1973,6 +2232,13 @@ fn truncatePreviewLine(alloc: std.mem.Allocator, s: []const u8, max_cols: usize)
     var i: usize = 0;
     while (i < s.len) {
         const b = s[i];
+        if (b == '\n') {
+            if (used + 3 > max_cols) break;
+            out.appendSlice(alloc, " ↳ ") catch {};
+            used += 3;
+            i += 1;
+            continue;
+        }
         if (b < 32 or b == 127) {
             if (used + 1 > max_cols) break;
             out.append(alloc, ' ') catch {};
@@ -2211,17 +2477,39 @@ fn appendHighlightedPreview(
         out.appendSlice(alloc, shown) catch {};
         return;
     };
+    defer alloc.free(mask);
     fillHighlightMask(shown, trimmed, mask);
+    // Clear highlight mask over inserted multiline separator " ↳ " so ANSI codes never color/split it
+    const arrow = " ↳ ";
+    var si: usize = 0;
+    while (si + arrow.len <= shown.len) {
+        if (std.mem.eql(u8, shown[si .. si + arrow.len], arrow)) {
+            @memset(mask[si .. si + arrow.len], false);
+            si += arrow.len;
+        } else {
+            si += 1;
+        }
+    }
     var in_hl = false;
-    for (shown, 0..) |b, i| {
-        if (mask[i] and !in_hl) {
+    var i: usize = 0;
+    while (i < shown.len) {
+        const nx = nextCharPos(shown, i);
+        var char_hl = false;
+        for (i..nx) |k| {
+            if (mask[k]) {
+                char_hl = true;
+                break;
+            }
+        }
+        if (char_hl and !in_hl) {
             out.appendSlice(alloc, "\x1b[1;36m") catch {};
             in_hl = true;
-        } else if (!mask[i] and in_hl) {
+        } else if (!char_hl and in_hl) {
             out.appendSlice(alloc, "\x1b[0m") catch {};
             in_hl = false;
         }
-        out.append(alloc, b) catch {};
+        out.appendSlice(alloc, shown[i..nx]) catch {};
+        i = nx;
     }
     if (in_hl) out.appendSlice(alloc, "\x1b[0m") catch {};
 }
@@ -2274,16 +2562,28 @@ fn renderLine(prompt: []const u8, ed: *Editor) void {
     }
     out.appendSlice(aa, "\r\x1b[J") catch {};
 
-    // In Ctrl-R search mode, render an fzf --reverse style top-down picker:
-    //   Row 0: `> <query>`
-    //   Row 1: `  <matched>/<total> (<score|time>) ────`
-    //   Rows 2..: up to 23 matching history candidates (scrolling window, highlighted selection)
-    if (ed.search_mode) {
+    // In picker mode (Ctrl-R history / Ctrl-T files / Alt-C dirs), render an fzf --reverse style picker:
+    //   Row 0: `<prompt> <query>`
+    //   Row 1: `  <matched>/<total> [(score|time)] ────`
+    //   Rows 2..: up to 23 matching candidates (scrolling window, highlighted selection)
+    if (ed.picker_mode != .none) {
         const query = ed.search_query.items;
-        out.appendSlice(aa, "\x1b[1;34m> \x1b[0m") catch {};
+        const p_prefix: []const u8 = switch (ed.picker_mode) {
+            .history => "\x1b[1;34m> \x1b[0m",
+            .files => "\x1b[1;32mfiles> \x1b[0m",
+            .dirs => "\x1b[1;35mcd> \x1b[0m",
+            .none => "",
+        };
+        const p_width: usize = switch (ed.picker_mode) {
+            .history => 2,
+            .files => 7,
+            .dirs => 4,
+            .none => 0,
+        };
+        out.appendSlice(aa, p_prefix) catch {};
         out.appendSlice(aa, query) catch {};
 
-        const total_w = 2 + displayWidth(query);
+        const total_w = p_width + displayWidth(query);
         const lay = computeWrapLayout(total_w, total_w, cols);
         if (lay.need_wrap_pad) {
             out.appendSlice(aa, " \r") catch {};
@@ -2296,11 +2596,16 @@ fn renderLine(prompt: []const u8, ed: *Editor) void {
 
         if (avail_below >= 1) {
             out.appendSlice(aa, "\r\n\x1b[2m") catch {};
-            const sort_lbl: []const u8 = if (ed.search_sort_by_score) "score" else "time";
-            const info = std.fmt.allocPrint(aa, "  {d}/{d} ({s}) ", .{
+            const info: []const u8 = if (ed.picker_mode == .history) blk: {
+                const sort_lbl: []const u8 = if (ed.search_sort_by_score) "score" else "time";
+                break :blk std.fmt.allocPrint(aa, "  {d}/{d} ({s}) ", .{
+                    ed.search_results.items.len,
+                    ed.pickerTotalCount(),
+                    sort_lbl,
+                }) catch "  0/0 ";
+            } else std.fmt.allocPrint(aa, "  {d}/{d} ", .{
                 ed.search_results.items.len,
-                ed.search_unique.items.len,
-                sort_lbl,
+                ed.pickerTotalCount(),
             }) catch "  0/0 ";
             out.appendSlice(aa, info) catch {};
             const info_w = displayWidth(info);
@@ -2321,7 +2626,7 @@ fn renderLine(prompt: []const u8, ed: *Editor) void {
                 const end = @min(ed.search_scroll + max_preview, ed.search_results.items.len);
                 const max_item_cols = if (cols > 4) cols - 4 else 2;
                 for (ed.search_scroll..end) |ridx| {
-                    const item = ed.history.items[ed.search_results.items[ridx].hist_idx];
+                    const item = ed.pickerItemAt(ed.search_results.items[ridx].hist_idx);
                     out.appendSlice(aa, "\r\n") catch {};
                     const shown = truncatePreviewLine(aa, item, max_item_cols);
                     if (ridx == ed.search_selected) {
@@ -2556,7 +2861,9 @@ test "readline history navigation and Ctrl-R reverse search" {
     try std.testing.expectEqual(@as(usize, 12), parseReadlinePoint("0x7fffffff", 12));
     try std.testing.expectEqual(@as(usize, 16), parseReadlinePoint("0x10", 100));
     try std.testing.expectEqual(@as(usize, 5), parseReadlinePoint("5", 12));
-    try std.testing.expectEqualStrings("a b c", truncatePreviewLine(alloc, "a\nb\tcdef", 5));
+    try std.testing.expectEqualStrings("a ↳ b c", truncatePreviewLine(alloc, "a\nb\tcdef", 7));
+    try std.testing.expectEqualStrings("a ↳ b", truncatePreviewLine(alloc, "a\nb\tcdef", 5));
+    try std.testing.expectEqualStrings("a", truncatePreviewLine(alloc, "a\nb\tcdef", 3));
 
     var sh_binds = std.StringHashMap([]u8).init(alloc);
     try sh_binds.put("\\C-r", try alloc.dupe(u8, "__fzf_history__"));
@@ -2569,4 +2876,144 @@ test "readline history navigation and Ctrl-R reverse search" {
     const mix = [_][]const u8{ "README.md", "readme.txt" };
     try std.testing.expectEqualStrings("README.", longestCommonPrefix(alloc, &mix, .ignore_case));
     try std.testing.expectEqualStrings("", longestCommonPrefix(alloc, &mix, .exact));
+}
+
+test "readline Shift-Delete, Ctrl-T file picker, Alt-C dir picker, and bind override" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var ed = Editor.init(alloc);
+    var empty_bind = std.StringHashMap([]u8).init(alloc);
+    ed.addHistory("keep_one");
+    ed.addHistory("drop_me");
+    ed.addHistory("keep_two");
+    ed.addHistory("drop_me");
+
+    // Shift-Delete removes all matching duplicates and returns a owned copy of the deleted command
+    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("drop_me", ed.selectedSearchCommand().?);
+    _ = ed.handleKey(.shift_delete, &empty_bind, &empty_bind);
+    const del_cmd = ed.takeDeletedHistoryCmd() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("drop_me", del_cmd);
+    try std.testing.expect(ed.takeDeletedHistoryCmd() == null);
+    try std.testing.expectEqual(@as(usize, 2), ed.history.items.len);
+    try std.testing.expectEqualStrings("keep_two", ed.selectedSearchCommand().?);
+    _ = ed.handleKey(.esc, &empty_bind, &empty_bind);
+
+    // File picker selection inserts shell-escaped path at cursor
+    ed.buf.set("cat ");
+    ed.picker_mode = .files;
+    ed.setSearchSavedText(ed.buf.text());
+    ed.search_saved_cursor = ed.buf.cursor;
+    ed.picker_items.append(alloc, try alloc.dupe(u8, "my dir/hello.txt")) catch {};
+    ed.refreshSearchResults();
+    const f_act = ed.handleKey(.enter, &empty_bind, &empty_bind);
+    try std.testing.expect(f_act == .continue_edit);
+    try std.testing.expectEqualStrings("cat my\\ dir/hello.txt ", ed.buf.text());
+
+    // Dir picker Enter accepts `cd -- <quoted>`, Tab pastes for editing
+    ed.buf.set("");
+    ed.picker_mode = .dirs;
+    ed.setSearchSavedText("");
+    ed.search_saved_cursor = 0;
+    ed.picker_items.append(alloc, try alloc.dupe(u8, "sub dir")) catch {};
+    ed.refreshSearchResults();
+    const d_tab = ed.handleKey(.tab, &empty_bind, &empty_bind);
+    try std.testing.expect(d_tab == .continue_edit);
+    try std.testing.expectEqualStrings("cd -- 'sub dir'", ed.buf.text());
+
+    ed.picker_mode = .dirs;
+    ed.picker_items.append(alloc, try alloc.dupe(u8, "sub dir")) catch {};
+    ed.refreshSearchResults();
+    const d_ent = ed.handleKey(.enter, &empty_bind, &empty_bind);
+    try std.testing.expect(d_ent == .accept);
+    try std.testing.expectEqualStrings("cd -- 'sub dir'", d_ent.accept);
+
+    // User bind "\\C-t" overrides built-in file picker
+    var custom_bind = std.StringHashMap([]u8).init(alloc);
+    try custom_bind.put("\\C-t", try alloc.dupe(u8, "transpose-chars"));
+    ed.buf.set("ab");
+    _ = ed.handleKey(.ctrl_t, &custom_bind, &empty_bind);
+    try std.testing.expectEqualStrings("ba", ed.buf.text());
+    try std.testing.expect(ed.picker_mode == .none);
+}
+
+test "readline Shift-Delete middle entry with testing allocator and safe quoting" {
+    const alloc = std.testing.allocator;
+    var ed = Editor.init(alloc);
+    defer {
+        for (ed.history.items) |h| alloc.free(h);
+        ed.history.deinit(alloc);
+        for (ed.picker_items.items) |it| alloc.free(it);
+        ed.picker_items.deinit(alloc);
+        if (ed.deleted_history_cmd) |d| alloc.free(d);
+        if (ed.search_saved_text.len > 0) alloc.free(ed.search_saved_text);
+        if (ed.draft.len > 0) alloc.free(ed.draft);
+        ed.search_query.deinit(alloc);
+        ed.search_unique.deinit(alloc);
+        ed.search_results.deinit(alloc);
+        for (ed.undo_stack.items) |u| alloc.free(u.text);
+        ed.undo_stack.deinit(alloc);
+        ed.buf.buf.deinit(alloc);
+    }
+
+    var empty_bind = std.StringHashMap([]u8).init(alloc);
+    defer empty_bind.deinit();
+
+    ed.addHistory("first");
+    ed.addHistory("middle");
+    ed.addHistory("last");
+    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    _ = ed.handleKey(.down, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("middle", ed.selectedSearchCommand().?);
+    _ = ed.handleKey(.shift_delete, &empty_bind, &empty_bind);
+    const del_cmd = ed.takeDeletedHistoryCmd() orelse return error.TestUnexpectedResult;
+    defer alloc.free(del_cmd);
+    try std.testing.expectEqualStrings("middle", del_cmd);
+    try std.testing.expectEqual(@as(usize, 2), ed.history.items.len);
+    _ = ed.handleKey(.esc, &empty_bind, &empty_bind);
+
+    // Single-quote helper escapes embedded quotes safely
+    const q = quotePosixSingle(alloc, "it's\nhere");
+    defer alloc.free(q);
+    try std.testing.expectEqualStrings("'it'\\''s\nhere'", q);
+
+    // Alt-C safely quotes directory names containing newlines
+    ed.picker_mode = .dirs;
+    ed.setSearchSavedText("");
+    ed.search_saved_cursor = 0;
+    try ed.picker_items.append(alloc, try alloc.dupe(u8, "bad\nrm -rf /"));
+    ed.refreshSearchResults();
+    const d_nl = ed.handleKey(.tab, &empty_bind, &empty_bind);
+    try std.testing.expect(d_nl == .continue_edit);
+    try std.testing.expectEqualStrings("cd -- 'bad\nrm -rf /'", ed.buf.text());
+
+    // Ctrl-T prefixes leading '-' with './' so downstream commands do not treat it as a flag
+    ed.buf.set("cat ");
+    ed.picker_mode = .files;
+    ed.setSearchSavedText(ed.buf.text());
+    ed.search_saved_cursor = ed.buf.cursor;
+    try ed.picker_items.append(alloc, try alloc.dupe(u8, "-rf"));
+    ed.refreshSearchResults();
+    const f_dash = ed.handleKey(.enter, &empty_bind, &empty_bind);
+    try std.testing.expect(f_dash == .continue_edit);
+    try std.testing.expectEqualStrings("cat ./-rf ", ed.buf.text());
+
+    // Ctrl-T prefixes leading '-' with './' even when the filename also contains newlines
+    ed.buf.set("cat ");
+    ed.picker_mode = .files;
+    ed.setSearchSavedText(ed.buf.text());
+    ed.search_saved_cursor = ed.buf.cursor;
+    try ed.picker_items.append(alloc, try alloc.dupe(u8, "-rf\nfoo"));
+    ed.refreshSearchResults();
+    const f_dash_nl = ed.handleKey(.enter, &empty_bind, &empty_bind);
+    try std.testing.expect(f_dash_nl == .continue_edit);
+    try std.testing.expectEqualStrings("cat './-rf\nfoo' ", ed.buf.text());
+
+    // Multiline preview highlight must never split UTF-8 separator " ↳ "
+    var hl_out: std.ArrayList(u8) = .empty;
+    defer hl_out.deinit(alloc);
+    appendHighlightedPreview(alloc, &hl_out, "a ↳ b", "a ↳ b");
+    try std.testing.expect(std.mem.indexOf(u8, hl_out.items, " ↳ ") != null);
 }

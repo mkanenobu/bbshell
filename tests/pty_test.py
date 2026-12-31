@@ -398,10 +398,79 @@ def test_interactive_pipeline_job_control():
         close_pty(p, m)
 
 
+def test_ctrl_r_shift_delete_and_pickers_and_history_sync():
+    with tempfile.TemporaryDirectory() as td:
+        hf = os.path.join(td, "hist")
+        with open(hf, "w") as f:
+            f.write("echo keep_a\necho remove_me\necho keep_b\n")
+        os.makedirs(os.path.join(td, "sub dir"))
+        with open(os.path.join(td, "sub dir", "note file.txt"), "w") as f:
+            f.write("hi\n")
+
+        p, m = spawn_pty([BBSHELL, "--norc", "-i"], make_env(td), rows=30, cols=80, cwd=td)
+        read_all(m, 0.35)
+
+        # 1. Ctrl-R + Down + Shift-Delete removes `echo remove_me`, persists to HISTFILE,
+        #    and preserves concurrent writes appended by another tab before deletion.
+        with open(hf, "a") as f:
+            f.write("echo concurrent_before_del\n")
+        os.write(m, b"\x12")
+        read_all(m, 0.3)
+        os.write(m, b"\x1b[B")  # select echo remove_me
+        read_all(m, 0.25)
+        os.write(m, b"\x1b[3;2~")  # Shift-Delete
+        o_del = read_all(m, 0.3)
+        assert b"2/2" in o_del and b"echo remove_me" not in o_del, f"Shift-Delete did not update picker: {o_del!r}"
+        os.write(m, b"\x1b")  # close picker
+        read_all(m, 0.25)
+        with open(hf, "r") as f:
+            hdata = f.read()
+        assert (
+            "echo remove_me" not in hdata
+            and "echo keep_a" in hdata
+            and "echo keep_b" in hdata
+            and "echo concurrent_before_del" in hdata
+        ), f"HISTFILE mismatch: {hdata!r}"
+
+        # 2. Ctrl-T file picker inserts shell-escaped path at cursor
+        os.write(m, b"ls \x14")
+        o_ft = read_all(m, 0.35)
+        assert b"files>" in o_ft and b"note file.txt" in o_ft, f"Ctrl-T picker failed: {o_ft!r}"
+        os.write(m, b"note\r")
+        o_fp = read_all(m, 0.3)
+        assert b"sub\\ dir/note\\ file.txt" in o_fp, f"Ctrl-T did not insert escaped path: {o_fp!r}"
+        os.write(m, b"\x03")
+        read_all(m, 0.2)
+
+        # 3. Alt-C dir picker runs `cd -- <dir>` immediately on Enter
+        os.write(m, b"\x1bc")
+        o_dc = read_all(m, 0.35)
+        assert b"cd>" in o_dc and b"sub dir" in o_dc, f"Alt-C picker failed: {o_dc!r}"
+        os.write(m, b"sub\r")
+        read_all(m, 0.3)
+        os.write(m, b"pwd\r")
+        o_pwd = read_all(m, 0.3)
+        assert b"sub dir" in o_pwd, f"Alt-C did not cd into sub dir: {o_pwd!r}"
+
+        # 4. Concurrent multi-tab history -a followed by history -n imports external write without duplicating local_one
+        os.write(m, b"echo local_one\r")
+        read_all(m, 0.25)
+        with open(hf, "a") as f:
+            f.write("echo from_other_tab\n")
+        os.write(m, b"history -a; history -n; history | tail -n 10\r")
+        o_sync = read_all(m, 0.35)
+        assert b"echo from_other_tab" in o_sync, f"history -a/-n skipped external tab write: {o_sync!r}"
+        local_one_count = sum(1 for ln in o_sync.decode("utf-8", errors="replace").splitlines() if "echo local_one" in ln)
+        assert local_one_count == 1, f"history -a/-n duplicated echo local_one ({local_one_count}x): {o_sync!r}"
+
+        close_pty(p, m)
+
+
 def main():
     print("Running PTY interactive regression tests...")
     run_test("Readline editing, Ctrl-A, and Ctrl-C", test_readline_editing_and_ctrl_c)
     run_test("Ctrl-R fzf-style reverse 23-line preview, fuzzy query, paste, and Esc restore", test_ctrl_r_23_line_preview_and_height_cap)
+    run_test("Ctrl-R Shift-Delete, Ctrl-T files, Alt-C dirs, and concurrent history -a/-n", test_ctrl_r_shift_delete_and_pickers_and_history_sync)
     run_test("bind -x shell widget with READLINE_LINE/POINT", test_bind_x_shell_widget)
     run_test("~/.inputrc case-insensitive dir/file/LCP completion", test_inputrc_case_insensitive_completion)
     run_test("Programmable completion (complete -F / COMPREPLY)", test_programmable_completion)

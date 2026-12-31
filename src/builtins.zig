@@ -426,34 +426,103 @@ fn pushEchoEscaped(alloc: std.mem.Allocator, out: *std.ArrayList(u8), s: []const
 
 // ---- History File Persistence Helpers (shared with history / set -o history) ----
 
-fn readHistoryLinesFrom(st: *ShellState, path: []const u8, offset: usize, max_size: usize) usize {
-    if (path.len == 0) return offset;
-    const fsz = sys.fileSize(path);
-    if (fsz < 0) return offset;
-    const ufsz: usize = @intCast(fsz);
-    if (ufsz <= offset) return ufsz;
-    const fd = sys.openRedir(path, 0);
-    if (fd < 0) return offset;
-    defer _ = sys.bbshell_close(fd);
-    if (offset > 0) {
-        _ = sys.bbshell_lseek_set(fd, @intCast(offset));
+const ReadHistResult = struct {
+    new_offset: usize,
+    file_ino: u64,
+    reset: bool,
+    had_data: bool,
+};
+
+fn isInSkipRanges(ranges: []const state_mod.SkipRange, start: usize, end: usize) bool {
+    for (ranges) |r| {
+        if (start >= r.start and end <= r.end) return true;
     }
+    return false;
+}
+
+fn readHistoryLinesFrom(
+    st: *ShellState,
+    path: []const u8,
+    offset: usize,
+    prev_ino: u64,
+    max_size: usize,
+    replace_on_reset: bool,
+    insert_before_unappended: bool,
+) ?ReadHistResult {
+    if (path.len == 0) return null;
     var arena = std.heap.ArenaAllocator.init(st.alloc);
     defer arena.deinit();
-    const content = sys.readAllFd(arena.allocator(), fd);
-    var it = std.mem.splitScalar(u8, content, '\n');
-    while (it.next()) |raw_line| {
-        const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
-            raw_line[0 .. raw_line.len - 1]
-        else
-            raw_line;
-        if (line.len > 0) {
-            const dup = st.alloc.dupe(u8, line) catch continue;
-            st.history.append(st.alloc, dup) catch st.alloc.free(dup);
+    const force_full = replace_on_reset and st.history_needs_replace;
+    const eff_req_off: usize = if (force_full) 0 else offset;
+    const eff_req_ino: u64 = if (force_full) 0 else prev_ino;
+    const res = sys.readFileFromOffsetLocked(arena.allocator(), path, eff_req_off, eff_req_ino) orelse return null;
+
+    const do_reset = replace_on_reset and (res.reset or force_full);
+    const use_skip = !do_reset and !res.reset and replace_on_reset and st.history_skip_ranges.items.len > 0;
+    const eff_off: usize = if (do_reset or res.reset) 0 else eff_req_off;
+
+    var new_lines: std.ArrayList([]u8) = .empty;
+    defer new_lines.deinit(st.alloc);
+
+    var line_start: usize = 0;
+    while (line_start < res.data.len) {
+        const nl_rel = std.mem.indexOfScalarPos(u8, res.data, line_start, '\n');
+        const line_end = nl_rel orelse res.data.len;
+        const next_start = if (nl_rel) |pos| pos + 1 else res.data.len;
+
+        const abs_start = eff_off + line_start;
+        const abs_end = eff_off + next_start;
+        const in_skip = use_skip and isInSkipRanges(st.history_skip_ranges.items, abs_start, abs_end);
+
+        if (!in_skip) {
+            var line = res.data[line_start..line_end];
+            if (line.len > 0 and line[line.len - 1] == '\r') {
+                line = line[0 .. line.len - 1];
+            }
+            if (line.len > 0) {
+                const dup = st.alloc.dupe(u8, line) catch {
+                    line_start = next_start;
+                    continue;
+                };
+                new_lines.append(st.alloc, dup) catch {
+                    st.alloc.free(dup);
+                    line_start = next_start;
+                    continue;
+                };
+            }
         }
+        line_start = next_start;
     }
+
+    const had_data = new_lines.items.len > 0;
+    var next_appended = st.history_appended_count;
+    if (do_reset) {
+        for (st.history.items) |old| {
+            if (old.len > 0) st.alloc.free(old);
+        }
+        st.history.clearRetainingCapacity();
+        st.history.appendSlice(st.alloc, new_lines.items) catch {
+            for (new_lines.items) |nl| st.alloc.free(nl);
+        };
+        next_appended = st.history.items.len;
+    } else if (insert_before_unappended and st.history_appended_count < st.history.items.len) {
+        const ins = @min(st.history_appended_count, st.history.items.len);
+        if (st.history.insertSlice(st.alloc, ins, new_lines.items)) {
+            next_appended = ins + new_lines.items.len;
+        } else |_| {
+            for (new_lines.items) |nl| st.alloc.free(nl);
+            next_appended = ins;
+        }
+    } else {
+        st.history.appendSlice(st.alloc, new_lines.items) catch {
+            for (new_lines.items) |nl| st.alloc.free(nl);
+        };
+        next_appended = st.history.items.len;
+    }
+
+    var drop_n: usize = 0;
     if (max_size > 0 and st.history.items.len > max_size) {
-        const drop_n = st.history.items.len - max_size;
+        drop_n = st.history.items.len - max_size;
         for (st.history.items[0..drop_n]) |old| {
             if (old.len > 0) st.alloc.free(old);
         }
@@ -461,15 +530,20 @@ fn readHistoryLinesFrom(st: *ShellState, path: []const u8, offset: usize, max_si
         std.mem.copyForwards([]u8, st.history.items[0..rem], st.history.items[drop_n..]);
         st.history.items.len = rem;
     }
-    return ufsz;
+    if (replace_on_reset) {
+        st.history_appended_count = next_appended -| drop_n;
+    }
+    return .{
+        .new_offset = res.new_offset,
+        .file_ino = res.file_ino,
+        .reset = do_reset,
+        .had_data = had_data,
+    };
 }
 
-fn appendHistorySliceFile(alloc: std.mem.Allocator, path: []const u8, entries: []const []u8, from_idx: usize) i64 {
-    if (path.len == 0) return -1;
-    if (from_idx >= entries.len) return 0;
-    const fd = sys.openRedir(path, 2);
-    if (fd < 0) return -1;
-    defer _ = sys.bbshell_close(fd);
+fn appendHistorySliceFile(alloc: std.mem.Allocator, path: []const u8, entries: []const []u8, from_idx: usize) ?sys.AppendLockedResult {
+    if (path.len == 0) return null;
+    if (from_idx >= entries.len) return .{ .written = 0, .pre_size = 0, .post_size = 0, .file_ino = 0 };
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
     for (entries[from_idx..]) |e| {
@@ -478,15 +552,12 @@ fn appendHistorySliceFile(alloc: std.mem.Allocator, path: []const u8, entries: [
             out.append(alloc, '\n') catch {};
         }
     }
-    if (out.items.len == 0) return 0;
-    return sys.writeFd(fd, out.items);
+    if (out.items.len == 0) return .{ .written = 0, .pre_size = 0, .post_size = 0, .file_ino = 0 };
+    return sys.appendFileLocked(path, out.items);
 }
 
-fn writeHistoryFile(alloc: std.mem.Allocator, path: []const u8, entries: []const []u8) bool {
-    if (path.len == 0) return false;
-    const fd = sys.openRedir(path, 1);
-    if (fd < 0) return false;
-    defer _ = sys.bbshell_close(fd);
+fn writeHistoryFile(alloc: std.mem.Allocator, path: []const u8, entries: []const []u8) ?sys.WriteAtomicResult {
+    if (path.len == 0) return null;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
     for (entries) |e| {
@@ -495,8 +566,7 @@ fn writeHistoryFile(alloc: std.mem.Allocator, path: []const u8, entries: []const
             out.append(alloc, '\n') catch {};
         }
     }
-    if (out.items.len == 0) return true;
-    return sys.writeFd(fd, out.items) >= 0;
+    return sys.writeFileAtomic(path, out.items);
 }
 
 const compgen_builtin_names = [_][]const u8{
@@ -879,7 +949,9 @@ fn builtinUnset(args: []const []const u8, st: *ShellState) i32 {
     while (i < args.len) : (i += 1) {
         const a = args[i];
         if (mode_func) {
-            _ = st.funcs.remove(a);
+            if (st.funcs.fetchRemove(a)) |kv| {
+                if (kv.key.len > 0) st.alloc.free(kv.key);
+            }
             continue;
         }
         if (unset_nameref) {
@@ -898,7 +970,9 @@ fn builtinUnset(args: []const []const u8, st: *ShellState) i32 {
                 if (!st.unsetElem(name, sub, idx)) rc = 1;
             }
         } else if (!mode_var and !st.varIsSet(a) and st.funcs.contains(a)) {
-            _ = st.funcs.remove(a);
+            if (st.funcs.fetchRemove(a)) |kv| {
+                if (kv.key.len > 0) st.alloc.free(kv.key);
+            }
         } else {
             if (!st.unsetVarChecked(a)) rc = 1;
         }
@@ -1595,10 +1669,13 @@ pub fn setSetOptVal(st: *ShellState, name: []const u8, val: bool) bool {
             if (hf.len > 0) {
                 const hs_raw = st.getVarAlloc(arena.allocator(), "HISTSIZE") orelse "1000";
                 const hsz = std.fmt.parseInt(usize, std.mem.trim(u8, hs_raw, " \t\n\r"), 10) catch 1000;
-                const new_off = readHistoryLinesFrom(st, hf, 0, hsz);
-                st.history_file_offset = new_off;
-                st.history_appended_count = st.history.items.len;
-                st.history_dirty = true;
+                if (readHistoryLinesFrom(st, hf, 0, 0, hsz, false, false)) |rd| {
+                    st.history_file_offset = rd.new_offset;
+                    st.history_file_ino = rd.file_ino;
+                    st.clearHistorySkip();
+                    st.history_appended_count = st.history.items.len;
+                    st.history_dirty = true;
+                }
             }
         }
         return true;
@@ -4584,6 +4661,7 @@ fn builtinHistory(args: []const []const u8, st: *ShellState) i32 {
             for (st.history.items) |h| if (h.len > 0) st.alloc.free(h);
             st.history.clearRetainingCapacity();
             st.history_appended_count = 0;
+            st.clearHistorySkip();
             st.history_dirty = true;
             return 0;
         }
@@ -4618,48 +4696,65 @@ fn builtinHistory(args: []const []const u8, st: *ShellState) i32 {
             return 0;
         }
         if (std.mem.eql(u8, a1, "-w")) {
-            const path = if (args.len > 2) args[2] else resolveHistfile(alloc, st);
+            const explicit_path = args.len > 2;
+            const path = if (explicit_path) args[2] else resolveHistfile(alloc, st);
             if (path.len == 0) return 1;
-            const ok = writeHistoryFile(alloc, path, st.history.items);
-            if (ok) {
-                st.history_appended_count = st.history.items.len;
-                const fsz = sys.fileSize(path);
-                if (fsz >= 0) st.history_file_offset = @intCast(fsz);
+            if (writeHistoryFile(alloc, path, st.history.items)) |res| {
+                if (!explicit_path) {
+                    st.history_appended_count = st.history.items.len;
+                    st.history_file_offset = res.written;
+                    st.history_file_ino = res.file_ino;
+                    st.clearHistorySkip();
+                }
+                return 0;
             }
-            return if (ok) 0 else 1;
+            return 1;
         }
         if (std.mem.eql(u8, a1, "-a")) {
-            const path = if (args.len > 2) args[2] else resolveHistfile(alloc, st);
+            const explicit_path = args.len > 2;
+            const path = if (explicit_path) args[2] else resolveHistfile(alloc, st);
             if (path.len == 0) return 1;
             if (st.history_appended_count >= st.history.items.len) return 0;
-            const w = appendHistorySliceFile(alloc, path, st.history.items, st.history_appended_count);
-            if (w < 0) return 1;
-            st.history_appended_count = st.history.items.len;
-            const fsz = sys.fileSize(path);
-            if (fsz >= 0) st.history_file_offset = @intCast(fsz);
+            const res = appendHistorySliceFile(alloc, path, st.history.items, st.history_appended_count) orelse return 1;
+            if (!explicit_path) {
+                st.history_appended_count = st.history.items.len;
+                st.recordHistoryAppend(res);
+            }
             return 0;
         }
         if (std.mem.eql(u8, a1, "-n")) {
-            const path = if (args.len > 2) args[2] else resolveHistfile(alloc, st);
+            const explicit_path = args.len > 2;
+            const path = if (explicit_path) args[2] else resolveHistfile(alloc, st);
             if (path.len == 0) return 1;
-            const fsz = sys.fileSize(path);
-            if (fsz < 0 or @as(usize, @intCast(fsz)) <= st.history_file_offset) return 0;
             const hs_raw = st.getVarAlloc(alloc, "HISTSIZE") orelse "1000";
             const hsz = std.fmt.parseInt(usize, std.mem.trim(u8, hs_raw, " \t\n\r"), 10) catch 1000;
-            const new_off = readHistoryLinesFrom(st, path, st.history_file_offset, hsz);
-            st.history_file_offset = new_off;
-            st.history_appended_count = st.history.items.len;
-            st.history_dirty = true;
+            if (explicit_path) {
+                const rd = readHistoryLinesFrom(st, path, 0, 0, hsz, false, false) orelse return 1;
+                if (rd.had_data) st.history_dirty = true;
+                return 0;
+            }
+            const rd = readHistoryLinesFrom(st, path, st.history_file_offset, st.history_file_ino, hsz, true, true) orelse return 1;
+            st.history_file_offset = rd.new_offset;
+            st.history_file_ino = rd.file_ino;
+            st.clearHistorySkip();
+            if (rd.had_data or rd.reset) {
+                st.history_dirty = true;
+            }
             return 0;
         }
         if (std.mem.eql(u8, a1, "-r")) {
-            const path = if (args.len > 2) args[2] else resolveHistfile(alloc, st);
+            const explicit_path = args.len > 2;
+            const path = if (explicit_path) args[2] else resolveHistfile(alloc, st);
             if (path.len == 0) return 1;
             const hs_raw = st.getVarAlloc(alloc, "HISTSIZE") orelse "1000";
             const hsz = std.fmt.parseInt(usize, std.mem.trim(u8, hs_raw, " \t\n\r"), 10) catch 1000;
-            const new_off = readHistoryLinesFrom(st, path, 0, hsz);
-            st.history_file_offset = new_off;
-            st.history_appended_count = st.history.items.len;
+            const rd = readHistoryLinesFrom(st, path, 0, 0, hsz, false, false) orelse return 1;
+            if (!explicit_path) {
+                st.history_file_offset = rd.new_offset;
+                st.history_file_ino = rd.file_ino;
+                st.clearHistorySkip();
+                st.history_appended_count = st.history.items.len;
+            }
             st.history_dirty = true;
             return 0;
         }

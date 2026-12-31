@@ -23,6 +23,9 @@ const posix_ext = struct {
     extern "c" fn execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
     extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
     extern "c" fn mkstemp(template: [*:0]u8) c_int;
+    extern "c" fn fchmod(fd: c.fd_t, mode: c.mode_t) c_int;
+    extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
+    extern "c" fn realpath(path: [*:0]const u8, resolved_path: ?[*]u8) ?[*:0]u8;
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
     extern "c" fn unsetenv(name: [*:0]const u8) c_int;
     extern "c" fn strerror(errnum: c_int) [*:0]const u8;
@@ -954,6 +957,19 @@ pub fn readAllFd(alloc: std.mem.Allocator, fd: i32) []u8 {
     return out.toOwnedSlice(alloc) catch &.{};
 }
 
+pub fn readAllFdStrict(alloc: std.mem.Allocator, fd: i32) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = readFd(fd, &chunk);
+        if (n < 0) return error.ReadFailed;
+        if (n == 0) break;
+        try out.appendSlice(alloc, chunk[0..@intCast(n)]);
+    }
+    return out.toOwnedSlice(alloc);
+}
+
 pub fn readFileAlloc(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
     const fd = openRedir(path, 0);
     if (fd < 0) return null;
@@ -966,6 +982,291 @@ pub fn writeFile(path: []const u8, data: []const u8, append: bool) bool {
     if (fd < 0) return false;
     defer _ = bbshell_close(fd);
     return writeFd(fd, data) >= 0;
+}
+
+pub const AppendLockedResult = struct {
+    written: usize,
+    pre_size: usize,
+    post_size: usize,
+    file_ino: u64,
+};
+
+pub const ReadOffsetResult = struct {
+    data: []u8,
+    new_offset: usize,
+    file_ino: u64,
+    reset: bool,
+};
+
+pub const WriteAtomicResult = struct {
+    written: usize,
+    file_ino: u64,
+};
+
+fn flockRetry(fd: c.fd_t, op: c_int) c_int {
+    while (true) {
+        const r = c.flock(fd, op);
+        if (r < 0 and lastErrno() == .INTR) continue;
+        return r;
+    }
+}
+
+/// Resolves symlinked history files so atomic rename targets the real file
+/// without replacing the symlink itself. Fails closed (returns null) on loops or >40 hops.
+fn resolveHistoryTargetPath(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
+    var init_cb: CStrBuf = .{};
+    defer init_cb.deinit();
+    const iz = init_cb.init(path) orelse return null;
+    var init_st: c.Stat = undefined;
+    if (c.fstatat(c.AT.FDCWD, iz, &init_st, c.AT.SYMLINK_NOFOLLOW) != 0) {
+        return alloc.dupe(u8, path) catch null;
+    }
+    if ((init_st.mode & c.S.IFMT) != c.S.IFLNK) {
+        return alloc.dupe(u8, path) catch null;
+    }
+
+    // Prefer kernel realpath when target exists (handles intermediate symlinked parent dirs)
+    var rbuf: [4096]u8 = undefined;
+    if (posix_ext.realpath(iz, &rbuf)) |rp| {
+        return alloc.dupe(u8, std.mem.span(rp)) catch null;
+    }
+
+    // Fallback for dangling symlinks: walk up to 40 hops, failing closed on loops/errors
+    var cur = alloc.dupe(u8, path) catch return null;
+    errdefer alloc.free(cur);
+    var hops: usize = 0;
+    while (hops < 40) : (hops += 1) {
+        var cb: CStrBuf = .{};
+        defer cb.deinit();
+        const cz = cb.init(cur) orelse {
+            alloc.free(cur);
+            return null;
+        };
+        var st: c.Stat = undefined;
+        if (c.fstatat(c.AT.FDCWD, cz, &st, c.AT.SYMLINK_NOFOLLOW) != 0) return cur;
+        if ((st.mode & c.S.IFMT) != c.S.IFLNK) return cur;
+        var lbuf: [4096]u8 = undefined;
+        const rn = posix_ext.readlink(cz, &lbuf, lbuf.len);
+        if (rn <= 0 or @as(usize, @intCast(rn)) >= lbuf.len) {
+            alloc.free(cur);
+            return null;
+        }
+        const target = lbuf[0..@intCast(rn)];
+        const next: []u8 = if (target.len > 0 and target[0] == '/')
+            (alloc.dupe(u8, target) catch {
+                alloc.free(cur);
+                return null;
+            })
+        else blk: {
+            const dir = std.fs.path.dirname(cur) orelse ".";
+            break :blk std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, target }) catch {
+                alloc.free(cur);
+                return null;
+            };
+        };
+        alloc.free(cur);
+        cur = next;
+    }
+    alloc.free(cur);
+    return null;
+}
+
+fn acquireSidecarLock(target: []const u8, lock_op: c_int) ?c.fd_t {
+    const alloc = std.heap.c_allocator;
+    const lock_path = std.fmt.allocPrint(alloc, "{s}.lock", .{target}) catch return null;
+    defer alloc.free(lock_path);
+    var cb: CStrBuf = .{};
+    defer cb.deinit();
+    const lz = cb.init(lock_path) orelse return null;
+    const flags: c.O = .{ .ACCMODE = .RDWR, .CREAT = true };
+    const fd = c.open(lz, flags, @as(c_uint, 0o600));
+    if (fd < 0) return null;
+    if (flockRetry(fd, lock_op) != 0) {
+        _ = c.close(fd);
+        return null;
+    }
+    return fd;
+}
+
+fn releaseSidecarLock(fd: c.fd_t) void {
+    _ = c.flock(fd, c.LOCK.UN);
+    _ = c.close(fd);
+}
+
+/// Appends `data` to `path` atomically across processes using a sidecar `flock(LOCK_EX)` + `O_APPEND`.
+/// Returns pre/post sizes and target inode so callers can detect concurrent external writes or rewrites.
+pub fn appendFileLocked(path: []const u8, data: []const u8) ?AppendLockedResult {
+    const alloc = std.heap.c_allocator;
+    const target = resolveHistoryTargetPath(alloc, path) orelse return null;
+    defer alloc.free(target);
+    const lock_fd = acquireSidecarLock(target, c.LOCK.EX) orelse return null;
+    defer releaseSidecarLock(lock_fd);
+
+    var cb: CStrBuf = .{};
+    defer cb.deinit();
+    const p = cb.init(target) orelse return null;
+    const flags: c.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true };
+    const fd = c.open(p, flags, @as(c_uint, 0o600));
+    if (fd < 0) return null;
+    defer _ = c.close(fd);
+
+    var st: c.Stat = undefined;
+    if (c.fstat(fd, &st) != 0 or st.size < 0) return null;
+    const pre_size: usize = @intCast(st.size);
+    const ino: u64 = @intCast(st.ino);
+    if (data.len > 0) {
+        if (!writeAllLoop(fd, data)) return null;
+    }
+    const post = c.lseek(fd, 0, c.SEEK.END);
+    const post_size: usize = if (post > 0) @intCast(post) else pre_size + data.len;
+    return .{
+        .written = data.len,
+        .pre_size = pre_size,
+        .post_size = post_size,
+        .file_ino = ino,
+    };
+}
+
+/// Reads bytes from `path` starting at `start_offset` under sidecar `flock(LOCK_SH)`.
+/// Sets `reset = true` and reads from offset 0 if the inode changed or the file shrank below `start_offset`.
+pub fn readFileFromOffsetLocked(
+    alloc: std.mem.Allocator,
+    path: []const u8,
+    start_offset: usize,
+    prev_ino: u64,
+) ?ReadOffsetResult {
+    const target = resolveHistoryTargetPath(std.heap.c_allocator, path) orelse return null;
+    defer std.heap.c_allocator.free(target);
+    const lock_fd = acquireSidecarLock(target, c.LOCK.SH) orelse return null;
+    defer releaseSidecarLock(lock_fd);
+
+    var cb: CStrBuf = .{};
+    defer cb.deinit();
+    const p = cb.init(target) orelse return null;
+    const flags: c.O = .{ .ACCMODE = .RDONLY };
+    const fd = c.open(p, flags, @as(c_uint, 0));
+    if (fd < 0) return null;
+    defer _ = c.close(fd);
+
+    var st: c.Stat = undefined;
+    if (c.fstat(fd, &st) != 0 or st.size < 0) return null;
+    const fsz: usize = @intCast(st.size);
+    const ino: u64 = @intCast(st.ino);
+    const reset = (prev_ino != 0 and ino != prev_ino) or (start_offset > fsz);
+    const eff_off: usize = if (reset) 0 else start_offset;
+    if (eff_off == fsz) {
+        return .{ .data = &.{}, .new_offset = fsz, .file_ino = ino, .reset = reset };
+    }
+    if (eff_off > 0 and c.lseek(fd, @intCast(eff_off), c.SEEK.SET) < 0) return null;
+    const data = readAllFdStrict(alloc, fd) catch return null;
+    return .{
+        .data = data,
+        .new_offset = eff_off + data.len,
+        .file_ino = ino,
+        .reset = reset,
+    };
+}
+
+fn writeTargetAtomicUnlocked(target: []const u8, data: []const u8) ?WriteAtomicResult {
+    var path_cb: CStrBuf = .{};
+    defer path_cb.deinit();
+    const path_z = path_cb.init(target) orelse return null;
+
+    var mode: c.mode_t = 0o600;
+    var old_st: c.Stat = undefined;
+    if (c.stat(path_z, &old_st) == 0) {
+        mode = @intCast(old_st.mode & 0o777);
+    }
+
+    const suffix = ".tmp.XXXXXX";
+    const total_len = target.len + suffix.len;
+    var stack_buf: [512]u8 = undefined;
+    var heap_buf: ?[:0]u8 = null;
+    defer if (heap_buf) |h| std.heap.c_allocator.free(h);
+
+    const tmpl: [*:0]u8 = if (total_len < stack_buf.len) blk: {
+        @memcpy(stack_buf[0..target.len], target);
+        @memcpy(stack_buf[target.len..total_len], suffix);
+        stack_buf[total_len] = 0;
+        break :blk @ptrCast(&stack_buf);
+    } else blk: {
+        const buf = std.heap.c_allocator.allocSentinel(u8, total_len, 0) catch return null;
+        @memcpy(buf[0..target.len], target);
+        @memcpy(buf[target.len..total_len], suffix);
+        heap_buf = buf;
+        break :blk buf.ptr;
+    };
+
+    const fd = posix_ext.mkstemp(tmpl);
+    if (fd < 0) return null;
+    _ = posix_ext.fchmod(fd, mode);
+
+    const ok = writeAllLoop(fd, data);
+    var new_st: c.Stat = undefined;
+    const stat_ok = c.fstat(fd, &new_st) == 0;
+    const closed = c.close(fd) == 0;
+    if (!ok or !closed) {
+        _ = c.unlink(tmpl);
+        return null;
+    }
+    if (c.rename(tmpl, path_z) != 0) {
+        _ = c.unlink(tmpl);
+        return null;
+    }
+    return .{
+        .written = data.len,
+        .file_ino = if (stat_ok) @intCast(new_st.ino) else 0,
+    };
+}
+
+/// Atomically writes `data` to `path` under sidecar `flock(LOCK_EX)`, preserving symlinks and mode.
+pub fn writeFileAtomic(path: []const u8, data: []const u8) ?WriteAtomicResult {
+    const target = resolveHistoryTargetPath(std.heap.c_allocator, path) orelse return null;
+    defer std.heap.c_allocator.free(target);
+    const lock_fd = acquireSidecarLock(target, c.LOCK.EX) orelse return null;
+    defer releaseSidecarLock(lock_fd);
+    return writeTargetAtomicUnlocked(target, data);
+}
+
+/// Reads the latest history file under sidecar `flock(LOCK_EX)`, filters out exact matches
+/// to `deleted_line` (preserving concurrent writes from other tabs), and atomically rewrites it.
+pub fn filterDeleteHistoryFileLocked(
+    alloc: std.mem.Allocator,
+    path: []const u8,
+    deleted_line: []const u8,
+) ?WriteAtomicResult {
+    const target = resolveHistoryTargetPath(std.heap.c_allocator, path) orelse return null;
+    defer std.heap.c_allocator.free(target);
+    const lock_fd = acquireSidecarLock(target, c.LOCK.EX) orelse return null;
+    defer releaseSidecarLock(lock_fd);
+
+    var cb: CStrBuf = .{};
+    defer cb.deinit();
+    const p = cb.init(target) orelse return null;
+    const flags: c.O = .{ .ACCMODE = .RDONLY };
+    const fd = c.open(p, flags, @as(c_uint, 0));
+    if (fd < 0) return null;
+    const content = readAllFdStrict(alloc, fd) catch {
+        _ = c.close(fd);
+        return null;
+    };
+    _ = c.close(fd);
+    defer if (content.len > 0) alloc.free(content);
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    var it = std.mem.splitScalar(u8, content, '\n');
+    while (it.next()) |raw_line| {
+        const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
+            raw_line[0 .. raw_line.len - 1]
+        else
+            raw_line;
+        if (line.len == 0) continue;
+        if (std.mem.eql(u8, line, deleted_line)) continue;
+        out.appendSlice(alloc, line) catch return null;
+        out.append(alloc, '\n') catch return null;
+    }
+    return writeTargetAtomicUnlocked(target, out.items);
 }
 
 /// Lists directory entries sorted lexicographically; directories are suffixed with '/'.
