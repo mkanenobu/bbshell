@@ -3681,9 +3681,10 @@ fn parseTimeoutMs(raw: []const u8) ?i64 {
 }
 
 fn builtinRead(args: []const []const u8, st: *ShellState) i32 {
-    var arena = std.heap.ArenaAllocator.init(st.alloc);
-    defer arena.deinit();
-    const alloc = arena.allocator();
+    var sa: state_mod.StackArena(1024) = .{};
+    sa.init(st.alloc);
+    defer sa.deinit();
+    const alloc = sa.allocator();
 
     var raw = false;
     var silent = false;
@@ -3965,9 +3966,10 @@ fn zeroPadLeft(alloc: std.mem.Allocator, s: []const u8, min_len: usize) []const 
 }
 
 fn builtinPrintf(args: []const []const u8, st: *ShellState) i32 {
-    var arena = std.heap.ArenaAllocator.init(st.alloc);
-    defer arena.deinit();
-    const alloc = arena.allocator();
+    var sa: state_mod.StackArena(2048) = .{};
+    sa.init(st.alloc);
+    defer sa.deinit();
+    const alloc = sa.allocator();
 
     var idx: usize = 1;
     var target_var: ?[]const u8 = null;

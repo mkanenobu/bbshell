@@ -244,6 +244,8 @@ run_bash_case "large (>64KB) heredoc and here-string without pipe deadlock" 's=$
 $s
 EOF
 ); n2=$(wc -c <<< "$s"); echo $((n1)) $((n2))'
+run_bash_case "assoc array subscript expansion inside arithmetic (( ))" 'declare -A m=(); for ((i=0; i<5; i++)); do m[k$i]=$i; done; s=0; for ((i=0; i<5; i++)); do ((s += m[k$i])); done; echo "$s"'
+run_bash_case "cmd subst pure builtins and subshell isolation" 'x=1; a=$(echo hi); b=$(printf "%s:%d" ok 7); c=$(printf -v x 99; echo "$x"); d=$(echo "${x:=55}"); echo "$a|$b|$c|$d|$x"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

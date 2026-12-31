@@ -38,7 +38,7 @@ Bundled task-runner plugins: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `ju
 
 ### Test Suites
 - `Makefile` — Task runner for building, static checks, and test suites
-- `tests/diff_test.sh` — POSIX, Bash-extension, and CLI differential tests (173 cases, run under both GNU Bash and self-hosted `./bbshell`)
+- `tests/diff_test.sh` — POSIX, Bash-extension, and CLI differential tests (175 cases, run under both GNU Bash and self-hosted `./bbshell`)
 - `tests/pty_test.py` — Interactive PTY regression tests (Readline, `Ctrl-R` 23-line preview, `bind -x`/`fzf`, `~/.inputrc` case-insensitive completion, `complete -F`, pluggable task-runner completions, `PROMPT_COMMAND`, and single-command & pipeline job control)
 - `tests/fuzz_diff.py` — Grammar-based differential fuzzer comparing output and exit codes against GNU Bash 5.x
 - `tests/spec_runner.py` & `tests/spec/*.test.sh` — Oils (OSH) spec test runner (17 files, 516 cases)
@@ -68,7 +68,7 @@ make clean                   # Remove built binary (./bbshell)
 ## Verification Results
 
 - `make check` & `make unit`: **100% PASS**
-- `tests/diff_test.sh`: **173/173 PASS** (both GNU Bash 5.3 and self-hosted `./bbshell`)
+- `tests/diff_test.sh`: **175/175 PASS** (both GNU Bash 5.3 and self-hosted `./bbshell`)
 - `tests/pty_test.py`: **10/10 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
 - `tests/spec_runner.py` (17 Oils Spec files): **479/516 (92.8%)**

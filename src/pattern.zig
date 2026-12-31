@@ -295,7 +295,34 @@ fn matchAt(pat: []const u8, pi: usize, text: []const u8, ti: usize, extglob: boo
     }
 }
 
+fn trimLeadingStars(pat: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i < pat.len and pat[i] == '*') : (i += 1) {}
+    return pat[i..];
+}
+
+fn trimTrailingStars(pat: []const u8) []const u8 {
+    var end = pat.len;
+    while (end > 0 and pat[end - 1] == '*') : (end -= 1) {}
+    return pat[0..end];
+}
+
 pub fn stripPrefixShort(alloc: std.mem.Allocator, text: []const u8, pat: []const u8, extglob: bool) []u8 {
+    if (pat.len == 0) return alloc.dupe(u8, text) catch &.{};
+    if (patIsPureLiteral(pat, extglob)) {
+        if (std.mem.startsWith(u8, text, pat)) return alloc.dupe(u8, text[pat.len..]) catch &.{};
+        return alloc.dupe(u8, text) catch &.{};
+    }
+    if (pat[0] == '*') {
+        const rest = trimLeadingStars(pat);
+        if (rest.len == 0) return alloc.dupe(u8, text) catch &.{};
+        if (patIsPureLiteral(rest, extglob)) {
+            if (std.mem.indexOf(u8, text, rest)) |idx| {
+                return alloc.dupe(u8, text[idx + rest.len ..]) catch &.{};
+            }
+            return alloc.dupe(u8, text) catch &.{};
+        }
+    }
     var i: usize = 0;
     while (i <= text.len) : (i += 1) {
         if (isCharBoundary(text, i) and matchAt(pat, 0, text[0..i], 0, extglob)) {
@@ -306,6 +333,21 @@ pub fn stripPrefixShort(alloc: std.mem.Allocator, text: []const u8, pat: []const
 }
 
 pub fn stripPrefixLong(alloc: std.mem.Allocator, text: []const u8, pat: []const u8, extglob: bool) []u8 {
+    if (pat.len == 0) return alloc.dupe(u8, text) catch &.{};
+    if (patIsPureLiteral(pat, extglob)) {
+        if (std.mem.startsWith(u8, text, pat)) return alloc.dupe(u8, text[pat.len..]) catch &.{};
+        return alloc.dupe(u8, text) catch &.{};
+    }
+    if (pat[0] == '*') {
+        const rest = trimLeadingStars(pat);
+        if (rest.len == 0) return alloc.dupe(u8, "") catch &.{};
+        if (patIsPureLiteral(rest, extglob)) {
+            if (std.mem.lastIndexOf(u8, text, rest)) |idx| {
+                return alloc.dupe(u8, text[idx + rest.len ..]) catch &.{};
+            }
+            return alloc.dupe(u8, text) catch &.{};
+        }
+    }
     var i = text.len;
     while (true) {
         if (isCharBoundary(text, i) and matchAt(pat, 0, text[0..i], 0, extglob)) {
@@ -318,6 +360,21 @@ pub fn stripPrefixLong(alloc: std.mem.Allocator, text: []const u8, pat: []const 
 }
 
 pub fn stripSuffixShort(alloc: std.mem.Allocator, text: []const u8, pat: []const u8, extglob: bool) []u8 {
+    if (pat.len == 0) return alloc.dupe(u8, text) catch &.{};
+    if (patIsPureLiteral(pat, extglob)) {
+        if (std.mem.endsWith(u8, text, pat)) return alloc.dupe(u8, text[0 .. text.len - pat.len]) catch &.{};
+        return alloc.dupe(u8, text) catch &.{};
+    }
+    if (pat[pat.len - 1] == '*') {
+        const head = trimTrailingStars(pat);
+        if (head.len == 0) return alloc.dupe(u8, text) catch &.{};
+        if (patIsPureLiteral(head, extglob)) {
+            if (std.mem.lastIndexOf(u8, text, head)) |idx| {
+                return alloc.dupe(u8, text[0..idx]) catch &.{};
+            }
+            return alloc.dupe(u8, text) catch &.{};
+        }
+    }
     var i = text.len;
     while (true) {
         if (isCharBoundary(text, i) and matchAt(pat, 0, text[i..], 0, extglob)) {
@@ -330,6 +387,21 @@ pub fn stripSuffixShort(alloc: std.mem.Allocator, text: []const u8, pat: []const
 }
 
 pub fn stripSuffixLong(alloc: std.mem.Allocator, text: []const u8, pat: []const u8, extglob: bool) []u8 {
+    if (pat.len == 0) return alloc.dupe(u8, text) catch &.{};
+    if (patIsPureLiteral(pat, extglob)) {
+        if (std.mem.endsWith(u8, text, pat)) return alloc.dupe(u8, text[0 .. text.len - pat.len]) catch &.{};
+        return alloc.dupe(u8, text) catch &.{};
+    }
+    if (pat[pat.len - 1] == '*') {
+        const head = trimTrailingStars(pat);
+        if (head.len == 0) return alloc.dupe(u8, "") catch &.{};
+        if (patIsPureLiteral(head, extglob)) {
+            if (std.mem.indexOf(u8, text, head)) |idx| {
+                return alloc.dupe(u8, text[0..idx]) catch &.{};
+            }
+            return alloc.dupe(u8, text) catch &.{};
+        }
+    }
     var i: usize = 0;
     while (i <= text.len) : (i += 1) {
         if (isCharBoundary(text, i) and matchAt(pat, 0, text[i..], 0, extglob)) {

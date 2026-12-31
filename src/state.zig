@@ -2,6 +2,27 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const sys = @import("sys.zig");
 
+pub fn StackArena(comptime N: usize) type {
+    return struct {
+        buf: [N]u8 = undefined,
+        arena: std.heap.ArenaAllocator = undefined,
+        bfa: std.heap.BufferFirstAllocator = undefined,
+
+        pub fn init(self: *@This(), backing: std.mem.Allocator) void {
+            self.arena = std.heap.ArenaAllocator.init(backing);
+            self.bfa = std.heap.BufferFirstAllocator.init(&self.buf, self.arena.allocator());
+        }
+
+        pub fn allocator(self: *@This()) std.mem.Allocator {
+            return self.bfa.allocator();
+        }
+
+        pub fn deinit(self: *@This()) void {
+            self.arena.deinit();
+        }
+    };
+}
+
 pub const JobStatus = union(enum) {
     running,
     stopped,
@@ -95,6 +116,7 @@ pub const VarValue = union(enum) {
 
 pub const VarCell = struct {
     val: VarValue,
+    scalar_cap: usize = 0,
     readonly: bool = false,
     exported: bool = false,
     integer: bool = false,
@@ -102,12 +124,18 @@ pub const VarCell = struct {
     upper: bool = false,
 
     pub fn deinit(self: *VarCell, alloc: std.mem.Allocator) void {
+        if (self.val == .scalar and self.scalar_cap > 0) {
+            alloc.free(self.val.scalar.ptr[0..self.scalar_cap]);
+            self.scalar_cap = 0;
+            return;
+        }
         self.val.deinit(alloc);
     }
 
     pub fn clone(self: *const VarCell, alloc: std.mem.Allocator) VarCell {
         return .{
             .val = self.val.clone(alloc),
+            .scalar_cap = 0,
             .readonly = self.readonly,
             .exported = self.exported,
             .integer = self.integer,
@@ -704,7 +732,12 @@ pub const ShellState = struct {
             switch (c.val) {
                 .scalar => |s| {
                     const tr = transformCase(self.alloc, s, c.lower, c.upper);
-                    if (s.len > 0) self.alloc.free(s);
+                    if (c.scalar_cap > 0) {
+                        self.alloc.free(s.ptr[0..c.scalar_cap]);
+                        c.scalar_cap = 0;
+                    } else if (s.len > 0) {
+                        self.alloc.free(s);
+                    }
                     c.val = .{ .scalar = tr };
                 },
                 else => {},
@@ -766,29 +799,62 @@ pub const ShellState = struct {
         return false;
     }
 
+    inline fn isSpecialVarName(name: []const u8) bool {
+        if (name.len < 3 or name[0] < 'B' or name[0] > 'U') return false;
+        return std.mem.eql(u8, name, "BASH_VERSION") or
+            std.mem.eql(u8, name, "BASHPID") or
+            std.mem.eql(u8, name, "BASH_SUBSHELL") or
+            std.mem.eql(u8, name, "OSTYPE") or
+            std.mem.eql(u8, name, "HOSTNAME") or
+            std.mem.eql(u8, name, "EPOCHSECONDS") or
+            std.mem.eql(u8, name, "EPOCHREALTIME") or
+            std.mem.eql(u8, name, "LINENO") or
+            std.mem.eql(u8, name, "UID") or
+            std.mem.eql(u8, name, "EUID") or
+            std.mem.eql(u8, name, "RANDOM") or
+            std.mem.eql(u8, name, "SECONDS");
+    }
+
+    /// Zero-copy lookup for regular in-memory variables (returns null for dynamic special vars or env-only vars).
+    pub fn getVarFastSlice(self: *const ShellState, name: []const u8) ?[]const u8 {
+        const resolved = self.resolveNameref(name);
+        if (isSpecialVarName(resolved)) return null;
+        if (self.vars.get(resolved)) |cell| {
+            return switch (cell.val) {
+                .scalar => |s| s,
+                .indexed => |arr| arr.elems.get(0),
+                .assoc => |m| m.get("0"),
+                .nameref => null,
+            };
+        }
+        return null;
+    }
+
     pub fn getVarAlloc(self: *ShellState, out_alloc: std.mem.Allocator, name: []const u8) ?[]u8 {
         const resolved = self.resolveNameref(name);
-        if (std.mem.eql(u8, resolved, "BASH_VERSION")) return out_alloc.dupe(u8, "5.2.0(1)-bbshell") catch null;
-        if (std.mem.eql(u8, resolved, "BASHPID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_getpid()}) catch null;
-        if (std.mem.eql(u8, resolved, "BASH_SUBSHELL")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.subshell_level}) catch null;
-        if (std.mem.eql(u8, resolved, "OSTYPE")) return sys.ostypeStr(out_alloc);
-        if (std.mem.eql(u8, resolved, "HOSTNAME")) return sys.gethostnameStr(out_alloc);
-        if (std.mem.eql(u8, resolved, "EPOCHSECONDS")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_time_sec()}) catch null;
-        if (std.mem.eql(u8, resolved, "EPOCHREALTIME")) {
-            const ms = sys.bbshell_time_ms();
-            const sec = @divTrunc(ms, 1000);
-            const rem = @rem(ms, 1000);
-            return std.fmt.allocPrint(out_alloc, "{d}.{d:0>3}000", .{ sec, @as(u64, @intCast(@max(rem, 0))) }) catch null;
-        }
-        if (std.mem.eql(u8, resolved, "LINENO")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.lineno}) catch null;
-        if (std.mem.eql(u8, resolved, "UID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_getuid()}) catch null;
-        if (std.mem.eql(u8, resolved, "EUID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_geteuid()}) catch null;
-        if (std.mem.eql(u8, resolved, "RANDOM")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.nextRandom()}) catch null;
-        if (std.mem.eql(u8, resolved, "SECONDS")) {
-            const now = sys.bbshell_time_sec();
-            const base = if (self.start_sec == 0) now else self.start_sec;
-            const elapsed = if (now >= base) now - base else 0;
-            return std.fmt.allocPrint(out_alloc, "{d}", .{elapsed}) catch null;
+        if (resolved.len >= 3 and resolved[0] >= 'B' and resolved[0] <= 'U') {
+            if (std.mem.eql(u8, resolved, "BASH_VERSION")) return out_alloc.dupe(u8, "5.2.0(1)-bbshell") catch null;
+            if (std.mem.eql(u8, resolved, "BASHPID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_getpid()}) catch null;
+            if (std.mem.eql(u8, resolved, "BASH_SUBSHELL")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.subshell_level}) catch null;
+            if (std.mem.eql(u8, resolved, "OSTYPE")) return sys.ostypeStr(out_alloc);
+            if (std.mem.eql(u8, resolved, "HOSTNAME")) return sys.gethostnameStr(out_alloc);
+            if (std.mem.eql(u8, resolved, "EPOCHSECONDS")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_time_sec()}) catch null;
+            if (std.mem.eql(u8, resolved, "EPOCHREALTIME")) {
+                const ms = sys.bbshell_time_ms();
+                const sec = @divTrunc(ms, 1000);
+                const rem = @rem(ms, 1000);
+                return std.fmt.allocPrint(out_alloc, "{d}.{d:0>3}000", .{ sec, @as(u64, @intCast(@max(rem, 0))) }) catch null;
+            }
+            if (std.mem.eql(u8, resolved, "LINENO")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.lineno}) catch null;
+            if (std.mem.eql(u8, resolved, "UID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_getuid()}) catch null;
+            if (std.mem.eql(u8, resolved, "EUID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_geteuid()}) catch null;
+            if (std.mem.eql(u8, resolved, "RANDOM")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.nextRandom()}) catch null;
+            if (std.mem.eql(u8, resolved, "SECONDS")) {
+                const now = sys.bbshell_time_sec();
+                const base = if (self.start_sec == 0) now else self.start_sec;
+                const elapsed = if (now >= base) now - base else 0;
+                return std.fmt.allocPrint(out_alloc, "{d}", .{elapsed}) catch null;
+            }
         }
         if (self.vars.get(resolved)) |cell| {
             return switch (cell.val) {
@@ -814,35 +880,82 @@ pub const ShellState = struct {
             break :blk name_buf[0..resolved_ref.len];
         } else resolved_ref;
 
-        if (std.mem.eql(u8, resolved, "RANDOM")) {
-            self.rng_state = std.fmt.parseInt(u64, std.mem.trim(u8, val, " \t\n\r"), 10) catch 1;
-            return true;
-        }
-        if (std.mem.eql(u8, resolved, "SECONDS")) {
-            const offset = std.fmt.parseInt(i64, std.mem.trim(u8, val, " \t\n\r"), 10) catch 0;
-            self.start_sec = sys.bbshell_time_sec() - offset;
-            return true;
-        }
-        if (std.mem.eql(u8, resolved, "OPTIND")) {
-            self.opt_char_pos = 0;
+        if (resolved.len >= 4 and resolved[0] >= 'O' and resolved[0] <= 'S') {
+            if (std.mem.eql(u8, resolved, "RANDOM")) {
+                self.rng_state = std.fmt.parseInt(u64, std.mem.trim(u8, val, " \t\n\r"), 10) catch 1;
+                return true;
+            }
+            if (std.mem.eql(u8, resolved, "SECONDS")) {
+                const offset = std.fmt.parseInt(i64, std.mem.trim(u8, val, " \t\n\r"), 10) catch 0;
+                self.start_sec = sys.bbshell_time_sec() - offset;
+                return true;
+            }
+            if (std.mem.eql(u8, resolved, "OPTIND")) {
+                self.opt_char_pos = 0;
+            }
+            if (std.mem.eql(u8, resolved, "PATH")) {
+                self.clearCmdHash();
+            }
         }
 
-        var exp = false;
-        var is_int = false;
-        var is_low = false;
-        var is_upp = false;
-        if (self.vars.get(resolved)) |existing| {
+        // Fast in-place update for existing mutable scalar cell (avoids malloc/free & re-hashing)
+        if (self.vars.getPtr(resolved)) |existing| {
             if (existing.readonly) {
                 sys.writeStderr("bbshell: ");
                 sys.writeStderr(resolved);
                 sys.writeStderr(": readonly variable\n");
                 return false;
             }
-            exp = existing.exported;
-            is_int = existing.integer;
-            is_low = existing.lower;
-            is_upp = existing.upper;
-        } else {
+            if (self.allexport) existing.exported = true;
+            if (existing.val == .scalar and !existing.lower and !existing.upper) {
+                const cur = existing.val.scalar;
+                const cap = if (existing.scalar_cap > 0) existing.scalar_cap else cur.len;
+                if (val.len <= cap and cap > 0) {
+                    if (val.len > 0 and val.ptr != cur.ptr) {
+                        @memcpy(cur.ptr[0..val.len], val);
+                    }
+                    existing.val.scalar = cur.ptr[0..val.len];
+                    existing.scalar_cap = cap;
+                } else if (val.len == 0) {
+                    if (cap > 0) self.alloc.free(cur.ptr[0..cap]);
+                    existing.val.scalar = &.{};
+                    existing.scalar_cap = 0;
+                } else {
+                    const new_cap = @max(val.len, 32);
+                    const buf = self.alloc.alloc(u8, new_cap) catch return false;
+                    @memcpy(buf[0..val.len], val);
+                    if (cap > 0) self.alloc.free(cur.ptr[0..cap]);
+                    existing.val.scalar = buf[0..val.len];
+                    existing.scalar_cap = new_cap;
+                }
+                if (existing.exported) {
+                    self.putExportedKey(resolved);
+                    _ = sys.setenv(resolved, existing.val.scalar);
+                }
+                return true;
+            }
+            const exp = existing.exported;
+            const is_int = existing.integer;
+            const is_low = existing.lower;
+            const is_upp = existing.upper;
+            const stored = transformCase(self.alloc, val, is_low, is_upp);
+            self.putVarCell(resolved, .{
+                .val = .{ .scalar = stored },
+                .readonly = false,
+                .exported = exp,
+                .integer = is_int,
+                .lower = is_low,
+                .upper = is_upp,
+            });
+            if (exp) {
+                self.putExportedKey(resolved);
+                _ = sys.setenv(resolved, stored);
+            }
+            return true;
+        }
+
+        var exp = self.allexport;
+        if (!exp) {
             if (self.exported.contains(resolved)) {
                 exp = true;
             } else if (sys.getenvOpt(self.alloc, resolved)) |ev| {
@@ -850,21 +963,99 @@ pub const ShellState = struct {
                 exp = true;
             }
         }
-        if (self.allexport) exp = true;
-        const stored = transformCase(self.alloc, val, is_low, is_upp);
+        const new_cap: usize = if (val.len > 0) @max(val.len, 32) else 0;
+        const stored: []u8 = if (new_cap > 0) blk: {
+            const buf = self.alloc.alloc(u8, new_cap) catch return false;
+            @memcpy(buf[0..val.len], val);
+            break :blk buf[0..val.len];
+        } else &.{};
         self.putVarCell(resolved, .{
             .val = .{ .scalar = stored },
+            .scalar_cap = new_cap,
             .readonly = false,
             .exported = exp,
-            .integer = is_int,
-            .lower = is_low,
-            .upper = is_upp,
+            .integer = false,
+            .lower = false,
+            .upper = false,
         });
         if (exp) {
             self.putExportedKey(resolved);
             _ = sys.setenv(resolved, stored);
         }
         return true;
+    }
+
+    /// Amortized O(1) in-place scalar append (`var+=extra`).
+    pub fn appendVarChecked(self: *ShellState, name: []const u8, extra: []const u8) bool {
+        const resolved_ref = self.resolveNameref(name);
+        var name_buf: [256]u8 = undefined;
+        const resolved: []const u8 = if (resolved_ref.len <= name_buf.len) blk: {
+            @memcpy(name_buf[0..resolved_ref.len], resolved_ref);
+            break :blk name_buf[0..resolved_ref.len];
+        } else resolved_ref;
+
+        if (resolved.len >= 4 and resolved[0] >= 'O' and resolved[0] <= 'S') {
+            if (std.mem.eql(u8, resolved, "RANDOM") or std.mem.eql(u8, resolved, "SECONDS") or
+                std.mem.eql(u8, resolved, "OPTIND") or std.mem.eql(u8, resolved, "PATH"))
+            {
+                const cur = self.getVarAlloc(self.alloc, resolved) orelse (self.alloc.dupe(u8, "") catch return false);
+                defer self.alloc.free(cur);
+                const combined = std.fmt.allocPrint(self.alloc, "{s}{s}", .{ cur, extra }) catch return false;
+                defer self.alloc.free(combined);
+                return self.setVarChecked(resolved, combined);
+            }
+        }
+
+        if (self.vars.getPtr(resolved)) |existing| {
+            if (existing.readonly) {
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(resolved);
+                sys.writeStderr(": readonly variable\n");
+                return false;
+            }
+            if (existing.val == .scalar) {
+                if (self.allexport) existing.exported = true;
+                if (extra.len > 0) {
+                    const add_owned: ?[]u8 = if (existing.lower or existing.upper)
+                        transformCase(self.alloc, extra, existing.lower, existing.upper)
+                    else
+                        null;
+                    defer if (add_owned) |ao| self.alloc.free(ao);
+                    const add: []const u8 = add_owned orelse extra;
+
+                    const cur = existing.val.scalar;
+                    const old_cap = if (existing.scalar_cap > 0) existing.scalar_cap else cur.len;
+                    const need = cur.len + add.len;
+                    if (need <= old_cap and old_cap > 0) {
+                        @memcpy(cur.ptr[cur.len..need], add);
+                        existing.val.scalar = cur.ptr[0..need];
+                        existing.scalar_cap = old_cap;
+                    } else {
+                        const new_cap = @max(need, @max(old_cap * 2, 64));
+                        const buf = self.alloc.alloc(u8, new_cap) catch return false;
+                        if (cur.len > 0) @memcpy(buf[0..cur.len], cur);
+                        @memcpy(buf[cur.len..need], add);
+                        if (old_cap > 0) self.alloc.free(cur.ptr[0..old_cap]);
+                        existing.val.scalar = buf[0..need];
+                        existing.scalar_cap = new_cap;
+                    }
+                }
+                if (existing.exported) {
+                    self.putExportedKey(resolved);
+                    _ = sys.setenv(resolved, existing.val.scalar);
+                }
+                return true;
+            }
+        }
+
+        const cur = self.getVarAlloc(self.alloc, resolved);
+        defer if (cur) |cv| self.alloc.free(cv);
+        if (cur) |cv| {
+            const combined = std.fmt.allocPrint(self.alloc, "{s}{s}", .{ cv, extra }) catch return false;
+            defer self.alloc.free(combined);
+            return self.setVarChecked(resolved, combined);
+        }
+        return self.setVarChecked(resolved, extra);
     }
 
     pub fn declareIndexed(self: *ShellState, name: []const u8) bool {
@@ -1401,7 +1592,37 @@ pub const ShellState = struct {
         }
         self.removeExportedKey(rname);
         _ = sys.unsetenv(rname);
+        if (std.mem.eql(u8, rname, "PATH")) {
+            self.clearCmdHash();
+        }
         return true;
+    }
+
+    pub fn clearCmdHash(self: *ShellState) void {
+        var it = self.cmd_hash.iterator();
+        while (it.next()) |e| {
+            self.alloc.free(e.key_ptr.*);
+            self.alloc.free(e.value_ptr.path);
+        }
+        self.cmd_hash.clearRetainingCapacity();
+    }
+
+    pub fn putCmdHash(self: *ShellState, name: []const u8, path: []const u8) void {
+        if (self.cmd_hash.getPtr(name)) |he| {
+            self.alloc.free(he.path);
+            he.path = self.alloc.dupe(u8, path) catch &.{};
+            he.hits += 1;
+            return;
+        }
+        const k = self.alloc.dupe(u8, name) catch return;
+        const p = self.alloc.dupe(u8, path) catch {
+            self.alloc.free(k);
+            return;
+        };
+        self.cmd_hash.put(k, .{ .path = p, .hits = 1 }) catch {
+            self.alloc.free(k);
+            self.alloc.free(p);
+        };
     }
 
     pub fn unsetNamerefItself(self: *ShellState, name: []const u8) bool {
@@ -1421,6 +1642,11 @@ pub const ShellState = struct {
 
     pub fn ifsAlloc(self: *ShellState, out_alloc: std.mem.Allocator) []u8 {
         return self.getVarAlloc(out_alloc, "IFS") orelse (out_alloc.dupe(u8, " \t\n") catch &.{});
+    }
+
+    pub fn ifsSlice(self: *ShellState, scratch_alloc: std.mem.Allocator) []const u8 {
+        if (self.getVarFastSlice("IFS")) |s| return s;
+        return self.getVarAlloc(scratch_alloc, "IFS") orelse " \t\n";
     }
 
     pub fn getParamAlloc(self: *ShellState, out_alloc: std.mem.Allocator, name: []const u8) ?[]u8 {

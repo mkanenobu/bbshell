@@ -260,7 +260,154 @@ fn applyRedirs(tmp: std.mem.Allocator, redirs: []const ast.Redir, st: *ShellStat
 // Command Substitution & Heredoc & Arithmetic Expansion
 // =========================================================================
 
+fn isPureParamName(name: []const u8) bool {
+    return !std.mem.eql(u8, name, "RANDOM") and
+        !std.mem.eql(u8, name, "BASHPID") and
+        !std.mem.eql(u8, name, "BASH_SUBSHELL");
+}
+
+fn arithExprIsSubshellPure(expr: []const u8) bool {
+    var i: usize = 0;
+    while (i < expr.len) : (i += 1) {
+        const ch = expr[i];
+        if (ch == '=') {
+            const prev: u8 = if (i > 0) expr[i - 1] else 0;
+            const next: u8 = if (i + 1 < expr.len) expr[i + 1] else 0;
+            // Allow ==, !=, <=, >= ; reject assignment =, +=, etc.
+            if (next != '=' and prev != '=' and prev != '!' and prev != '<' and prev != '>') return false;
+        }
+        if (ch == '/' or ch == '%') return false;
+        if ((ch == '+' or ch == '-') and i + 1 < expr.len and expr[i + 1] == ch) return false;
+    }
+    if (std.mem.indexOf(u8, expr, "RANDOM") != null or
+        std.mem.indexOf(u8, expr, "BASHPID") != null or
+        std.mem.indexOf(u8, expr, "BASH_SUBSHELL") != null) return false;
+    return true;
+}
+
+fn wordPartIsSubshellPure(p: ast.WordPart) bool {
+    return switch (p) {
+        .literal, .single_quoted => true,
+        .double_quoted => |parts| blk: {
+            for (parts) |ip| {
+                if (!wordPartIsSubshellPure(ip)) break :blk false;
+            }
+            break :blk true;
+        },
+        .param => |pr| blk: {
+            if (!isPureParamName(pr.name)) break :blk false;
+            if (pr.subscript) |sub| {
+                if (!arithExprIsSubshellPure(sub)) break :blk false;
+            }
+            break :blk switch (pr.op) {
+                .plain, .length, .keys, .indirect, .prefix_names => true,
+                .transform => |t| t != 'P',
+                .default, .default_unset, .alt, .alt_unset, .trim_prefix_short, .trim_prefix_long, .trim_suffix_short, .trim_suffix_long => |w| wordIsSubshellPure(w),
+                .replace => |r| wordIsSubshellPure(r.pat) and wordIsSubshellPure(r.rep),
+                .case_mod => |cm| if (cm.pat) |pw| wordIsSubshellPure(pw) else true,
+                .slice => |sl| arithExprIsSubshellPure(sl.offset) and (if (sl.length) |l| arithExprIsSubshellPure(l) else true),
+                .assign, .assign_unset, .err, .err_unset, .bad_subst => false,
+            };
+        },
+        .arith_subst => |expr| arithExprIsSubshellPure(expr),
+        .cmd_subst, .proc_subst => false,
+    };
+}
+
+fn wordIsSubshellPure(w: ast.Word) bool {
+    for (w.parts) |p| {
+        if (!wordPartIsSubshellPure(p)) return false;
+    }
+    return true;
+}
+
+fn tryNoForkCmdSubst(out_alloc: std.mem.Allocator, body: []const u8, st: *ShellState) ?[]u8 {
+    if (st.xtrace or st.nounset or st.opt_failglob) return null;
+    if (st.traps.contains("DEBUG") or st.traps.contains("ERR")) return null;
+
+    const trimmed = std.mem.trim(u8, body, " \t\n\r");
+    if (trimmed.len == 0) {
+        st.cmd_subst_count += 1;
+        st.last_status = 0;
+        return out_alloc.dupe(u8, "") catch &.{};
+    }
+
+    var sa: state_mod.StackArena(2048) = .{};
+    sa.init(st.alloc);
+    defer sa.deinit();
+    const tmp = sa.allocator();
+
+    const pcmd = parser.parseFromLine(tmp, trimmed, st.lineno, false, null, null) catch return null;
+    const sc = switch (pcmd.*) {
+        .simple => |s| s,
+        else => return null,
+    };
+    if (sc.assigns.len != 0 or sc.decl_assigns.len != 0) return null;
+
+    // Fast path 1: Bash shorthand `$(< file)` without fork
+    if (sc.words.len == 0 and sc.redirs.len == 1 and
+        sc.redirs[0].kind == .read and sc.redirs[0].fd == null and sc.redirs[0].fd_var == null and
+        wordIsSubshellPure(sc.redirs[0].target))
+    {
+        const wv = [_]ast.Word{sc.redirs[0].target};
+        const exp = expandWords(tmp, &wv, st);
+        st.cmd_subst_count += 1;
+        if (exp.len != 1) {
+            sys.writeStderr("bbshell: ambiguous redirect\n");
+            st.last_status = 1;
+            return out_alloc.dupe(u8, "") catch &.{};
+        }
+        const opened = sys.openRedir(exp[0], 0);
+        if (opened < 0) {
+            st.last_status = 1;
+            return out_alloc.dupe(u8, "") catch &.{};
+        }
+        defer _ = sys.bbshell_close(opened);
+        const raw = sys.readAllFd(out_alloc, opened);
+        st.last_status = 0;
+        var end = raw.len;
+        while (end > 0 and raw[end - 1] == '\n') : (end -= 1) {}
+        return raw[0..end];
+    }
+
+    // Fast path 2: pure side-effect-free single builtin (`echo`, `printf`, `pwd`, `true`, `false`, `:`)
+    if (sc.redirs.len != 0 or sc.words.len == 0) return null;
+    const cmd_name = sc.words[0].asSinglePlainLiteral() orelse return null;
+    const is_pure_builtin = std.mem.eql(u8, cmd_name, "echo") or
+        std.mem.eql(u8, cmd_name, "printf") or
+        std.mem.eql(u8, cmd_name, "pwd") or
+        std.mem.eql(u8, cmd_name, "true") or
+        std.mem.eql(u8, cmd_name, "false") or
+        std.mem.eql(u8, cmd_name, ":");
+    if (!is_pure_builtin) return null;
+    if (st.funcs.contains(cmd_name)) return null;
+    if (st.opt_expand_aliases and st.aliases.contains(cmd_name)) return null;
+
+    for (sc.words[1..]) |w| {
+        if (!wordIsSubshellPure(w)) return null;
+    }
+
+    const args = expandWords(tmp, sc.words, st);
+    if (args.len == 0 or !std.mem.eql(u8, args[0], cmd_name)) return null;
+
+    // `printf -v var ...` mutates a variable; fall back to fork to preserve subshell isolation
+    if (std.mem.eql(u8, cmd_name, "printf") and args.len >= 2 and std.mem.eql(u8, args[1], "-v")) return null;
+
+    var cap: std.ArrayList(u8) = .empty;
+    const saved = sys.beginStdoutCapture(&cap, out_alloc);
+    const code = builtins.runBuiltin(cmd_name, args, &.{}, st);
+    sys.endStdoutCapture(saved);
+
+    st.cmd_subst_count += 1;
+    st.last_status = code;
+    var end = cap.items.len;
+    while (end > 0 and cap.items[end - 1] == '\n') : (end -= 1) {}
+    return cap.items[0..end];
+}
+
 fn captureCmdSubst(out_alloc: std.mem.Allocator, body: []const u8, st: *ShellState) []u8 {
+    if (tryNoForkCmdSubst(out_alloc, body, st)) |fast| return fast;
+
     const fds = sys.pipe() orelse return out_alloc.dupe(u8, "") catch &.{};
     const pid = sys.bbshell_fork();
     if (pid < 0) {
@@ -1547,7 +1694,7 @@ fn feedWordParts(alloc: std.mem.Allocator, parts: []const ast.WordPart, ifs: []c
 
 pub fn expandWords(alloc: std.mem.Allocator, words: []const ast.Word, st: *ShellState) [][]u8 {
     var out: std.ArrayList([]u8) = .empty;
-    const ifs = st.ifsAlloc(alloc);
+    const ifs = st.ifsSlice(alloc);
 
     var braced: std.ArrayList(ast.Word) = .empty;
     const do_brace = st.seto_extra.get("braceexpand") orelse true;
@@ -1643,9 +1790,10 @@ fn parseKvItem(s: []const u8) ?struct { key: []const u8, val: []const u8, append
 }
 
 pub fn applyAssign(a: ast.Assign, st: *ShellState) bool {
-    var arena = std.heap.ArenaAllocator.init(st.alloc);
-    defer arena.deinit();
-    const tmp = arena.allocator();
+    var sa: state_mod.StackArena(2048) = .{};
+    sa.init(st.alloc);
+    defer sa.deinit();
+    const tmp = sa.allocator();
 
     if (a.bad_syntax) {
         sys.writeStderr("bbshell: syntax error near unexpected token\n");
@@ -1760,9 +1908,7 @@ pub fn applyAssign(a: ast.Assign, st: *ShellState) bool {
             const cur = st.getVarAlloc(tmp, a.name);
             return st.setVarChecked(a.name, evalIntAssignVal(tmp, cur, v, true, st));
         }
-        const cur = st.getVarAlloc(tmp, a.name) orelse "";
-        const combined = std.fmt.allocPrint(tmp, "{s}{s}", .{ cur, v }) catch return false;
-        return st.setVarChecked(a.name, combined);
+        return st.appendVarChecked(a.name, v);
     }
     if (is_int) {
         return st.setVarChecked(a.name, evalIntAssignVal(tmp, null, v, false, st));
@@ -2049,17 +2195,175 @@ pub fn waitForFgJob(st: *ShellState, pgid: i32, cmd_text: []const u8) i32 {
     return code;
 }
 
+pub fn resolvePathCached(alloc: std.mem.Allocator, cmd: []const u8, st: *ShellState) ?[]u8 {
+    if (cmd.len == 0) return null;
+    if (std.mem.indexOfScalar(u8, cmd, '/') != null) {
+        if (sys.statTest(cmd, 1) and sys.statTest(cmd, 5)) return alloc.dupe(u8, cmd) catch null;
+        return null;
+    }
+    const use_hash = st.seto_extra.get("hashall") orelse true;
+    if (use_hash) {
+        if (st.cmd_hash.getPtr(cmd)) |he| {
+            he.hits += 1;
+            return alloc.dupe(u8, he.path) catch null;
+        }
+    }
+    const found = resolvePathCmd(alloc, cmd, st) orelse return null;
+    if (use_hash) {
+        st.putCmdHash(cmd, found);
+    }
+    return found;
+}
+
+const SpawnAttempt = union(enum) {
+    spawned: i32,
+    redir_failed,
+    fallback,
+};
+
+fn trySpawnSimpleExternal(
+    tmp: std.mem.Allocator,
+    args: []const []const u8,
+    redirs: []const ast.Redir,
+    st: *ShellState,
+    pipe_in: i32,
+    pipe_out: i32,
+    merge_err: bool,
+    extra_child_closes: []const i32,
+) SpawnAttempt {
+    if (args.len == 0) return .fallback;
+    if (st.noclobber and redirs.len > 0) return .fallback;
+    for (redirs) |r| {
+        if (r.fd_var != null) return .fallback;
+        if (r.kind == .dup_out or r.kind == .dup_in) return .fallback;
+    }
+
+    const resolved = resolvePathCached(tmp, args[0], st) orelse return .fallback;
+
+    var dups: std.ArrayList(sys.SpawnFdDup) = .empty;
+    var child_closes: std.ArrayList(i32) = .empty;
+    var parent_closes: std.ArrayList(i32) = .empty;
+    defer {
+        for (parent_closes.items) |fd| {
+            if (fd >= 0) _ = sys.bbshell_close(fd);
+        }
+    }
+
+    for (extra_child_closes) |cfd| {
+        if (cfd >= 0) child_closes.append(tmp, cfd) catch return .fallback;
+    }
+    if (pipe_in >= 0) {
+        dups.append(tmp, .{ .old_fd = pipe_in, .new_fd = 0 }) catch return .fallback;
+        if (pipe_in != 0) child_closes.append(tmp, pipe_in) catch return .fallback;
+    }
+    if (pipe_out >= 0) {
+        dups.append(tmp, .{ .old_fd = pipe_out, .new_fd = 1 }) catch return .fallback;
+        if (merge_err) dups.append(tmp, .{ .old_fd = pipe_out, .new_fd = 2 }) catch return .fallback;
+        if (pipe_out != 1 and !(merge_err and pipe_out == 2)) {
+            child_closes.append(tmp, pipe_out) catch return .fallback;
+        }
+    }
+
+    for (redirs) |r| {
+        const fd = r.fd orelse defaultRedirFd(r.kind);
+        const target = expandWordSingle(tmp, r.target, st);
+        const opened: i32 = switch (r.kind) {
+            .read => sys.openRedir(target, 0),
+            .write, .clobber => sys.openRedir(target, 1),
+            .append => sys.openRedir(target, 2),
+            .read_write => sys.openRedir(target, 3),
+            .write_both => sys.openRedir(target, 1),
+            .append_both => sys.openRedir(target, 2),
+            .heredoc => blk: {
+                const payload = if (r.heredoc_expand) expandHeredoc(tmp, r.heredoc_body, st) else r.heredoc_body;
+                break :blk sys.openHeredocFd(payload);
+            },
+            .herestring => blk: {
+                const payload = std.fmt.allocPrint(tmp, "{s}\n", .{target}) catch return .redir_failed;
+                break :blk sys.openHeredocFd(payload);
+            },
+            .dup_out, .dup_in => return .fallback,
+        };
+        if (opened < 0) return .redir_failed;
+        parent_closes.append(tmp, opened) catch return .fallback;
+        if (r.kind == .write_both or r.kind == .append_both) {
+            dups.append(tmp, .{ .old_fd = opened, .new_fd = 1 }) catch return .fallback;
+            dups.append(tmp, .{ .old_fd = opened, .new_fd = 2 }) catch return .fallback;
+            if (opened != 1 and opened != 2) child_closes.append(tmp, opened) catch return .fallback;
+        } else {
+            dups.append(tmp, .{ .old_fd = opened, .new_fd = fd }) catch return .fallback;
+            if (opened != fd) child_closes.append(tmp, opened) catch return .fallback;
+        }
+    }
+
+    if (sys.spawnExternal(tmp, resolved, args, dups.items, child_closes.items)) |pid| {
+        return .{ .spawned = pid };
+    }
+    return .fallback;
+}
+
+const InProcPipeStage = struct {
+    rd_fd: i32,
+    code: i32,
+};
+
+fn tryRunPureBuiltinPipe(tmp: std.mem.Allocator, sc: anytype, st: *ShellState) ?InProcPipeStage {
+    if (st.xtrace or st.nounset or st.opt_failglob) return null;
+    if (st.traps.contains("DEBUG") or st.traps.contains("ERR")) return null;
+    if (sc.assigns.len != 0 or sc.decl_assigns.len != 0 or sc.redirs.len != 0 or sc.words.len == 0) return null;
+
+    const cmd_name = sc.words[0].asSinglePlainLiteral() orelse return null;
+    const is_pure = std.mem.eql(u8, cmd_name, "echo") or
+        std.mem.eql(u8, cmd_name, "printf") or
+        std.mem.eql(u8, cmd_name, "pwd") or
+        std.mem.eql(u8, cmd_name, "true") or
+        std.mem.eql(u8, cmd_name, "false") or
+        std.mem.eql(u8, cmd_name, ":");
+    if (!is_pure) return null;
+    if (st.funcs.contains(cmd_name)) return null;
+    if (st.opt_expand_aliases and st.aliases.contains(cmd_name)) return null;
+
+    for (sc.words[1..]) |w| {
+        if (!wordIsSubshellPure(w)) return null;
+    }
+
+    const args = expandWords(tmp, sc.words, st);
+    if (args.len == 0 or !std.mem.eql(u8, args[0], cmd_name)) return null;
+
+    if (std.mem.eql(u8, cmd_name, "printf") and args.len >= 2 and std.mem.eql(u8, args[1], "-v")) return null;
+
+    var cap: std.ArrayList(u8) = .empty;
+    const saved = sys.beginStdoutCapture(&cap, tmp);
+    const code = builtins.runBuiltin(cmd_name, args, &.{}, st);
+    sys.endStdoutCapture(saved);
+
+    const rd = sys.openHeredocFd(cap.items);
+    if (rd < 0) return null;
+    return .{ .rd_fd = rd, .code = code };
+}
+
 pub fn runExternal(args: []const []const u8, st: *ShellState, redirs: []const ast.Redir) i32 {
     var arena = std.heap.ArenaAllocator.init(st.alloc);
     defer arena.deinit();
     const tmp = arena.allocator();
+
+    const use_job_tty = st.interactive and st.shell_pgid > 0 and sys.bbshell_isatty(0) != 0;
+    if (!use_job_tty) {
+        switch (trySpawnSimpleExternal(tmp, args, redirs, st, -1, -1, false, &.{})) {
+            .spawned => |spid| {
+                const status = sys.bbshell_waitpid(spid);
+                return if (status < 0) 1 else status;
+            },
+            .redir_failed => return 1,
+            .fallback => {},
+        }
+    }
 
     const pid = sys.bbshell_fork();
     if (pid < 0) {
         sys.writeStderr("bbshell: fork failed\n");
         return 1;
     }
-    const use_job_tty = st.interactive and st.shell_pgid > 0 and sys.bbshell_isatty(0) != 0;
     if (pid == 0) {
         if (use_job_tty) {
             const mypid = sys.bbshell_getpid();
@@ -2141,9 +2445,10 @@ fn execSimpleInner(
     st.glob_failed = false;
     st.arith_failed = false;
 
-    var arena = std.heap.ArenaAllocator.init(st.alloc);
-    defer arena.deinit();
-    const tmp = arena.allocator();
+    var sa: state_mod.StackArena(2048) = .{};
+    sa.init(st.alloc);
+    defer sa.deinit();
+    const tmp = sa.allocator();
 
     const args_mut = expandWords(tmp, words, st);
     if (st.should_exit) return st.exit_code;
@@ -2263,6 +2568,18 @@ fn execSimpleInner(
 
     // Builtin
     if (builtins.isBuiltin(args[0])) {
+        // Fast path: `read ... <<< word` using zero-syscall in-memory stdin buffer
+        if (std.mem.eql(u8, args[0], "read") and temp_names.items.len == 0 and
+            redirs.len == 1 and redirs[0].kind == .herestring and
+            redirs[0].fd == null and redirs[0].fd_var == null)
+        {
+            const target = expandWordSingle(tmp, redirs[0].target, st);
+            const payload = std.fmt.allocPrint(tmp, "{s}\n", .{target}) catch return 1;
+            const saved_in = sys.beginStdinMem(payload);
+            const code = builtins.runBuiltin(args[0], args, decl_assigns, st);
+            sys.endStdinMem(saved_in);
+            return code;
+        }
         var guard = RedirGuard{};
         if (!applyRedirs(tmp, redirs, st, &guard, true)) {
             guard.restore();
@@ -2304,13 +2621,25 @@ fn execSimpleInner(
         sys.bbshell_exit_now(err_code);
     }
 
+    // External command: fast path via posix_spawn when non-interactive and no temp env prefix
+    const use_job_tty = st.interactive and st.shell_pgid > 0 and sys.bbshell_isatty(0) != 0;
+    if (!use_job_tty and temp_names.items.len == 0) {
+        switch (trySpawnSimpleExternal(tmp, args, redirs, st, -1, -1, false, &.{})) {
+            .spawned => |spid| {
+                const status = sys.bbshell_waitpid(spid);
+                return if (status < 0) 1 else status;
+            },
+            .redir_failed => return 1,
+            .fallback => {},
+        }
+    }
+
     // External command via fork + execvp
     const pid = sys.bbshell_fork();
     if (pid < 0) {
         sys.writeStderr("bbshell: fork failed\n");
         return 1;
     }
-    const use_job_tty = st.interactive and st.shell_pgid > 0 and sys.bbshell_isatty(0) != 0;
     if (pid == 0) {
         if (use_job_tty) {
             const mypid = sys.bbshell_getpid();
@@ -2351,12 +2680,27 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
     const use_lastpipe = st.opt_lastpipe and !st.interactive;
     const use_job_tty = st.interactive and st.shell_pgid > 0 and sys.bbshell_isatty(0) != 0;
     const fork_count = if (use_lastpipe) n - 1 else n;
-    var pids: std.ArrayList(i32) = .empty;
+    const StageProc = struct {
+        pid: i32,
+        fixed_code: ?i32,
+    };
+    var stages: std.ArrayList(StageProc) = .empty;
     var pipeline_pgid: i32 = 0;
     var prev_read: i32 = -1;
 
     for (0..fork_count) |i| {
         const is_last = i + 1 == n;
+        const merge_err = i < merge_stderr.len and merge_stderr[i];
+
+        // Fast path A: pure builtin stage 0 without fork()
+        if (!use_job_tty and !is_last and prev_read < 0 and !merge_err and cmds[i].* == .simple) {
+            if (tryRunPureBuiltinPipe(tmp, cmds[i].simple, st)) |inproc| {
+                stages.append(tmp, .{ .pid = 0, .fixed_code = inproc.code }) catch {};
+                prev_read = inproc.rd_fd;
+                continue;
+            }
+        }
+
         var pipe_fds: [2]i32 = .{ -1, -1 };
         if (!is_last) {
             pipe_fds = sys.pipe() orelse {
@@ -2364,6 +2708,78 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
                 return 1;
             };
         }
+
+        // Fast path B: pure external command stage via posix_spawn (no fork)
+        if (!use_job_tty and !st.xtrace and !st.nounset and !st.opt_failglob and
+            st.traps.count() == 0 and cmds[i].* == .simple)
+        {
+            const sc = cmds[i].simple;
+            if (sc.assigns.len == 0 and sc.decl_assigns.len == 0 and sc.words.len > 0) {
+                var all_pure = true;
+                for (sc.words) |w| {
+                    if (!wordIsSubshellPure(w)) {
+                        all_pure = false;
+                        break;
+                    }
+                }
+                if (all_pure) {
+                    for (sc.redirs) |r| {
+                        if (!wordIsSubshellPure(r.target)) {
+                            all_pure = false;
+                            break;
+                        }
+                    }
+                }
+                if (all_pure) {
+                    const args_mut = expandWords(tmp, sc.words, st);
+                    if (args_mut.len > 0 and !std.mem.eql(u8, args_mut[0], "exec") and
+                        !st.funcs.contains(args_mut[0]) and !builtins.isBuiltin(args_mut[0]) and
+                        (!st.opt_expand_aliases or !st.aliases.contains(args_mut[0])))
+                    {
+                        const args_const: [][]const u8 = tmp.alloc([]const u8, args_mut.len) catch &.{};
+                        if (args_const.len == args_mut.len) {
+                            for (args_mut, 0..) |a, ai| args_const[ai] = a;
+                        }
+                        const extra_close = if (!is_last) [_]i32{pipe_fds[0]} else [_]i32{-1};
+                        switch (trySpawnSimpleExternal(
+                            tmp,
+                            args_const,
+                            sc.redirs,
+                            st,
+                            prev_read,
+                            if (!is_last) pipe_fds[1] else -1,
+                            merge_err,
+                            &extra_close,
+                        )) {
+                            .spawned => |spid| {
+                                stages.append(tmp, .{ .pid = spid, .fixed_code = null }) catch {};
+                                if (prev_read >= 0) _ = sys.bbshell_close(prev_read);
+                                if (!is_last) {
+                                    _ = sys.bbshell_close(pipe_fds[1]);
+                                    prev_read = pipe_fds[0];
+                                } else {
+                                    prev_read = -1;
+                                }
+                                continue;
+                            },
+                            .redir_failed => {
+                                stages.append(tmp, .{ .pid = 0, .fixed_code = 1 }) catch {};
+                                if (prev_read >= 0) _ = sys.bbshell_close(prev_read);
+                                if (!is_last) {
+                                    _ = sys.bbshell_close(pipe_fds[1]);
+                                    prev_read = pipe_fds[0];
+                                } else {
+                                    prev_read = -1;
+                                }
+                                continue;
+                            },
+                            .fallback => {},
+                        }
+                    }
+                }
+            }
+        }
+
         const pid = sys.bbshell_fork();
         if (pid < 0) {
             if (prev_read >= 0) _ = sys.bbshell_close(prev_read);
@@ -2393,7 +2809,7 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
             if (!is_last) {
                 _ = sys.bbshell_close(pipe_fds[0]);
                 _ = sys.bbshell_dup2(pipe_fds[1], 1);
-                if (i < merge_stderr.len and merge_stderr[i]) {
+                if (merge_err) {
                     _ = sys.bbshell_dup2(pipe_fds[1], 2);
                 }
                 _ = sys.bbshell_close(pipe_fds[1]);
@@ -2407,7 +2823,7 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
             _ = sys.bbshell_setpgid(pid, pipeline_pgid);
             if (i == 0) _ = sys.bbshell_tcsetpgrp(0, pipeline_pgid);
         }
-        pids.append(tmp, pid) catch {};
+        stages.append(tmp, .{ .pid = pid, .fixed_code = null }) catch {};
         if (prev_read >= 0) _ = sys.bbshell_close(prev_read);
         if (!is_last) {
             _ = sys.bbshell_close(pipe_fds[1]);
@@ -2434,10 +2850,14 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
     if (use_job_tty and pipeline_pgid > 0) {
         var stopped = false;
         var stop_code: i32 = 146;
-        for (pids.items) |p| {
+        for (stages.items) |sp| {
+            if (sp.fixed_code) |fc| {
+                codes.append(tmp, fc) catch {};
+                continue;
+            }
             var kind: i32 = 0;
             var code: i32 = 0;
-            const r = sys.bbshell_waitpid_opts(p, 0, 1, &kind, &code);
+            const r = sys.bbshell_waitpid_opts(sp.pid, 0, 1, &kind, &code);
             if (r < 0) {
                 codes.append(tmp, 1) catch {};
             } else if (kind == 3) {
@@ -2465,9 +2885,13 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
             return stop_code;
         }
     } else {
-        for (pids.items) |p| {
-            const s = sys.bbshell_waitpid(p);
-            codes.append(tmp, if (s < 0) 1 else s) catch {};
+        for (stages.items) |sp| {
+            if (sp.fixed_code) |fc| {
+                codes.append(tmp, fc) catch {};
+            } else {
+                const s = sys.bbshell_waitpid(sp.pid);
+                codes.append(tmp, if (s < 0) 1 else s) catch {};
+            }
         }
     }
     if (use_lastpipe) codes.append(tmp, lastpipe_code) catch {};
@@ -2904,10 +3328,18 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             st.lineno = ac.line;
             builtins.runDebugTrap(st);
             check_errexit = true;
-            var arena = std.heap.ArenaAllocator.init(st.alloc);
-            defer arena.deinit();
+            if (ac.redirs.len == 0) {
+                const v = evalArithWord(ac.expr, st) catch {
+                    sys.writeStderr("bbshell: arithmetic error\n");
+                    break :blk 1;
+                };
+                break :blk if (v != 0) 0 else 1;
+            }
+            var sa: state_mod.StackArena(1024) = .{};
+            sa.init(st.alloc);
+            defer sa.deinit();
             var guard = RedirGuard{};
-            if (!applyRedirs(arena.allocator(), ac.redirs, st, &guard, true)) {
+            if (!applyRedirs(sa.allocator(), ac.redirs, st, &guard, true)) {
                 guard.restore();
                 break :blk 1;
             }
@@ -2922,25 +3354,31 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             st.lineno = cc.line;
             builtins.runDebugTrap(st);
             check_errexit = true;
-            var arena = std.heap.ArenaAllocator.init(st.alloc);
-            defer arena.deinit();
-            const tmp = arena.allocator();
+            var sa: state_mod.StackArena(1024) = .{};
+            sa.init(st.alloc);
+            defer sa.deinit();
+            const tmp = sa.allocator();
             var guard = RedirGuard{};
-            if (!applyRedirs(tmp, cc.redirs, st, &guard, true)) {
-                guard.restore();
-                break :blk 1;
+            if (cc.redirs.len > 0) {
+                if (!applyRedirs(tmp, cc.redirs, st, &guard, true)) {
+                    guard.restore();
+                    break :blk 1;
+                }
             }
             defer guard.restore();
             break :blk evalCondExpr(tmp, cc.expr, st);
         },
         .case_cmd => |cc| blk: {
-            var arena = std.heap.ArenaAllocator.init(st.alloc);
-            defer arena.deinit();
-            const tmp = arena.allocator();
+            var sa: state_mod.StackArena(1024) = .{};
+            sa.init(st.alloc);
+            defer sa.deinit();
+            const tmp = sa.allocator();
             var guard = RedirGuard{};
-            if (!applyRedirs(tmp, cc.redirs, st, &guard, true)) {
-                guard.restore();
-                break :blk 1;
+            if (cc.redirs.len > 0) {
+                if (!applyRedirs(tmp, cc.redirs, st, &guard, true)) {
+                    guard.restore();
+                    break :blk 1;
+                }
             }
             defer guard.restore();
             const subject = expandWordSingle(tmp, cc.word, st);

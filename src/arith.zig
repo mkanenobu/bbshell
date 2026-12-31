@@ -114,6 +114,9 @@ const ArithParser = struct {
     }
 
     fn readVarInt(self: *ArithParser, st: *ShellState, name: []const u8) ArithError!i64 {
+        if (st.getVarFastSlice(name)) |val_s| {
+            return self.evalStrAsInt(st, val_s);
+        }
         if (st.getVarAlloc(self.alloc, name)) |val_s| {
             return self.evalStrAsInt(st, val_s);
         }
@@ -206,21 +209,51 @@ const ArithParser = struct {
                         raw[1 .. raw.len - 1]
                     else
                         raw;
-                    if (inner.len > 1 and inner[0] == '$') {
-                        const vn = if (inner.len > 3 and inner[1] == '{' and inner[inner.len - 1] == '}')
-                            inner[2 .. inner.len - 1]
-                        else
-                            inner[1..];
-                        var all_ident = vn.len > 0 and isIdentStart(vn[0]);
-                        for (vn[1..]) |b| {
-                            if (!isIdentCont(b)) {
-                                all_ident = false;
-                                break;
+                    if (std.mem.indexOfScalar(u8, inner, '$') != null) {
+                        var exp: std.ArrayList(u8) = .empty;
+                        var j: usize = 0;
+                        while (j < inner.len) {
+                            if (inner[j] == '\\' and j + 1 < inner.len and (inner[j + 1] == '$' or inner[j + 1] == '\\' or inner[j + 1] == '"')) {
+                                exp.append(self.alloc, inner[j + 1]) catch {};
+                                j += 2;
+                                continue;
                             }
+                            if (inner[j] == '$' and j + 1 < inner.len) {
+                                if (inner[j + 1] == '{') {
+                                    if (std.mem.indexOfScalarPos(u8, inner, j + 2, '}')) |close_b| {
+                                        const vn = inner[j + 2 .. close_b];
+                                        if (vn.len > 0 and isIdentStart(vn[0])) {
+                                            var ok_id = true;
+                                            for (vn[1..]) |b| {
+                                                if (!isIdentCont(b)) {
+                                                    ok_id = false;
+                                                    break;
+                                                }
+                                            }
+                                            if (ok_id) {
+                                                if (st.getVarAlloc(self.alloc, vn)) |vv| {
+                                                    exp.appendSlice(self.alloc, vv) catch {};
+                                                }
+                                                j = close_b + 1;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                } else if (isIdentStart(inner[j + 1])) {
+                                    var end_v = j + 2;
+                                    while (end_v < inner.len and isIdentCont(inner[end_v])) : (end_v += 1) {}
+                                    const vn = inner[j + 1 .. end_v];
+                                    if (st.getVarAlloc(self.alloc, vn)) |vv| {
+                                        exp.appendSlice(self.alloc, vv) catch {};
+                                    }
+                                    j = end_v;
+                                    continue;
+                                }
+                            }
+                            exp.append(self.alloc, inner[j]) catch {};
+                            j += 1;
                         }
-                        if (all_ident) {
-                            return st.getVarAlloc(self.alloc, vn) orelse (self.alloc.dupe(u8, "") catch &.{});
-                        }
+                        return exp.toOwnedSlice(self.alloc) catch &.{};
                     }
                     return self.alloc.dupe(u8, inner) catch &.{};
                 }
@@ -697,9 +730,10 @@ fn safeMod(a: i64, b: i64) ArithError!i64 {
 fn evalWithDepth(expr: []const u8, st: *ShellState, depth: usize) ArithError!i64 {
     const trimmed = std.mem.trim(u8, expr, " \t\n\r");
     if (trimmed.len == 0) return 0;
-    var arena = std.heap.ArenaAllocator.init(st.alloc);
-    defer arena.deinit();
-    var p = ArithParser{ .alloc = arena.allocator(), .src = trimmed, .depth = depth };
+    var sa: state_mod.StackArena(512) = .{};
+    sa.init(st.alloc);
+    defer sa.deinit();
+    var p = ArithParser{ .alloc = sa.allocator(), .src = trimmed, .depth = depth };
     const v = try p.evalExpr(st);
     p.skipWs();
     if (p.pos < p.src.len) return error.SyntaxError;

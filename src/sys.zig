@@ -29,6 +29,7 @@ const posix_ext = struct {
     extern "c" fn time(tloc: ?*c.time_t) c.time_t;
     extern "c" fn localtime_r(timer: *const c.time_t, result: *Tm) ?*Tm;
     extern "c" fn strftime(s: [*]u8, maxsize: usize, format: [*:0]const u8, timeptr: *const Tm) usize;
+    extern "c" fn posix_spawnattr_setsigdefault(attr: *c.posix_spawnattr_t, sigdefault: *const c.sigset_t) c_int;
 };
 
 const STDIN_FILENO: c.fd_t = 0;
@@ -324,7 +325,31 @@ pub fn bbshell_waitpid_opts(
 
 // ---- Process & FD primitives ----
 
+pub const StdinMemState = struct {
+    prev_buf: ?[]const u8,
+    prev_pos: usize,
+};
+
+var g_stdin_mem: ?[]const u8 = null;
+var g_stdin_mem_pos: usize = 0;
+
+pub fn beginStdinMem(buf: []const u8) StdinMemState {
+    const saved = StdinMemState{
+        .prev_buf = g_stdin_mem,
+        .prev_pos = g_stdin_mem_pos,
+    };
+    g_stdin_mem = buf;
+    g_stdin_mem_pos = 0;
+    return saved;
+}
+
+pub fn endStdinMem(saved: StdinMemState) void {
+    g_stdin_mem = saved.prev_buf;
+    g_stdin_mem_pos = saved.prev_pos;
+}
+
 pub fn bbshell_isatty(fd: i32) i32 {
+    if (fd == 0 and g_stdin_mem != null) return 0;
     return if (c.isatty(fd) != 0) 1 else 0;
 }
 
@@ -366,7 +391,13 @@ pub fn bbshell_getpid() i32 {
 }
 
 pub fn bbshell_fork() i32 {
-    return @intCast(c.fork());
+    const p = c.fork();
+    if (p == 0) {
+        g_stdout_capture = null;
+        g_stdin_mem = null;
+        g_stdin_mem_pos = 0;
+    }
+    return @intCast(p);
 }
 
 pub fn bbshell_exit_now(code: i32) noreturn {
@@ -447,6 +478,17 @@ pub fn bbshell_lseek_set(fd: i32, offset: i64) i64 {
 /// timeout_ms == -1: blocking read 1 byte (>=0 byte, -1 EOF/err).
 /// timeout_ms == -3: non-consuming readiness probe (returns 1 if data/EOF ready, 0 otherwise).
 pub fn bbshell_read_byte_timeout(fd: i32, timeout_ms: i32) i32 {
+    if (fd == 0) {
+        if (g_stdin_mem) |buf| {
+            if (timeout_ms == -3) return 1;
+            if (g_stdin_mem_pos < buf.len) {
+                const ch = buf[g_stdin_mem_pos];
+                g_stdin_mem_pos += 1;
+                return @intCast(ch);
+            }
+            return -1;
+        }
+    }
     if (timeout_ms == -3) {
         var pfd = [1]c.pollfd{.{ .fd = fd, .events = c.POLL.IN, .revents = 0 }};
         const r = c.poll(&pfd, 1, 0);
@@ -706,8 +748,37 @@ pub fn pipe() ?[2]i32 {
     return .{ @intCast(p[0]), @intCast(p[1]) };
 }
 
+pub const StdoutCaptureState = struct {
+    prev_buf: ?*std.ArrayList(u8),
+    prev_alloc: std.mem.Allocator,
+};
+
+var g_stdout_capture: ?*std.ArrayList(u8) = null;
+var g_stdout_capture_alloc: std.mem.Allocator = undefined;
+
+pub fn beginStdoutCapture(buf: *std.ArrayList(u8), alloc: std.mem.Allocator) StdoutCaptureState {
+    const saved = StdoutCaptureState{
+        .prev_buf = g_stdout_capture,
+        .prev_alloc = g_stdout_capture_alloc,
+    };
+    g_stdout_capture = buf;
+    g_stdout_capture_alloc = alloc;
+    return saved;
+}
+
+pub fn endStdoutCapture(saved: StdoutCaptureState) void {
+    g_stdout_capture = saved.prev_buf;
+    g_stdout_capture_alloc = saved.prev_alloc;
+}
+
 pub fn writeFd(fd: i32, s: []const u8) i64 {
     if (s.len == 0) return 0;
+    if (fd == 1) {
+        if (g_stdout_capture) |cap| {
+            cap.appendSlice(g_stdout_capture_alloc, s) catch return -1;
+            return @intCast(s.len);
+        }
+    }
     var written: usize = 0;
     while (written < s.len) {
         const n = c.write(fd, s.ptr + written, s.len - written);
@@ -901,6 +972,74 @@ pub fn getenvOpt(alloc: std.mem.Allocator, name: []const u8) ?[]u8 {
     const n = nb.init(name) orelse return null;
     const v = c.getenv(n) orelse return null;
     return alloc.dupe(u8, std.mem.span(v)) catch null;
+}
+
+pub const SpawnFdDup = struct {
+    old_fd: i32,
+    new_fd: i32,
+};
+
+/// Spawns an external executable directly via `posix_spawn` (on macOS), avoiding `fork()`.
+/// Returns child pid (> 0) on success, or null to fall back to `fork() + execArgv()`.
+pub fn spawnExternal(
+    alloc: std.mem.Allocator,
+    resolved_path: []const u8,
+    argv: []const []const u8,
+    dups: []const SpawnFdDup,
+    closes: []const i32,
+) ?i32 {
+    if (comptime !builtin.os.tag.isDarwin()) return null;
+    if (resolved_path.len == 0 or argv.len == 0) return null;
+
+    var path_cb: CStrBuf = .{};
+    defer path_cb.deinit();
+    const path_z = path_cb.init(resolved_path) orelse return null;
+
+    var c_args = alloc.allocSentinel(?[*:0]const u8, argv.len, null) catch return null;
+    defer alloc.free(c_args);
+
+    var owned = alloc.alloc([:0]u8, argv.len) catch return null;
+    var initialized: usize = 0;
+    defer {
+        for (owned[0..initialized]) |s| alloc.free(s);
+        alloc.free(owned);
+    }
+    for (argv, 0..) |a, i| {
+        const z = alloc.allocSentinel(u8, a.len, 0) catch return null;
+        if (a.len > 0) @memcpy(z[0..a.len], a);
+        owned[i] = z;
+        c_args[i] = z.ptr;
+        initialized = i + 1;
+    }
+
+    var fa: c.posix_spawn_file_actions_t = undefined;
+    if (c.posix_spawn_file_actions_init(&fa) != 0) return null;
+    defer _ = c.posix_spawn_file_actions_destroy(&fa);
+
+    for (dups) |d| {
+        if (d.old_fd != d.new_fd) {
+            if (c.posix_spawn_file_actions_adddup2(&fa, d.old_fd, d.new_fd) != 0) return null;
+        }
+    }
+    for (closes) |cfd| {
+        if (cfd >= 0) {
+            _ = c.posix_spawn_file_actions_addclose(&fa, cfd);
+        }
+    }
+
+    var attr: c.posix_spawnattr_t = undefined;
+    if (c.posix_spawnattr_init(&attr) != 0) return null;
+    defer _ = c.posix_spawnattr_destroy(&attr);
+
+    var sigdef: c.sigset_t = std.mem.zeroes(c.sigset_t);
+    _ = c.sigfillset(&sigdef);
+    _ = posix_ext.posix_spawnattr_setsigdefault(&attr, &sigdef);
+    _ = c.posix_spawnattr_setflags(&attr, .{ .SETSIGDEF = true });
+
+    var pid: c.pid_t = 0;
+    const rc = c.posix_spawn(&pid, path_z, &fa, &attr, c_args.ptr, @ptrCast(c.environ));
+    if (rc != 0 or pid <= 0) return null;
+    return @intCast(pid);
 }
 
 pub fn execArgv(alloc: std.mem.Allocator, argv: []const []const u8) i32 {
