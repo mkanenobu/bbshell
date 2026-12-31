@@ -37,39 +37,217 @@ pub const Job = struct {
 };
 
 pub const IndexedArray = struct {
-    elems: std.AutoHashMap(i64, []u8),
+    dense: std.ArrayList([]u8) = .empty,
+    sparse: ?std.AutoHashMap(i64, []u8) = null,
     max_key: i64 = -1,
 
-    pub fn init(alloc: std.mem.Allocator) IndexedArray {
-        return .{ .elems = std.AutoHashMap(i64, []u8).init(alloc), .max_key = -1 };
+    pub fn init() IndexedArray {
+        return .{};
     }
 
     pub fn deinit(self: *IndexedArray, alloc: std.mem.Allocator) void {
-        var it = self.elems.valueIterator();
-        while (it.next()) |v| {
-            if (v.*.len > 0) alloc.free(v.*);
+        if (self.sparse) |*m| {
+            var it = m.valueIterator();
+            while (it.next()) |v| {
+                if (v.*.len > 0) alloc.free(v.*);
+            }
+            m.deinit();
+            self.sparse = null;
+        } else {
+            for (self.dense.items) |v| {
+                if (v.len > 0) alloc.free(v);
+            }
+            self.dense.deinit(alloc);
+            self.dense = .empty;
         }
-        self.elems.deinit();
+        self.max_key = -1;
     }
 
     pub fn clone(self: *const IndexedArray, alloc: std.mem.Allocator) IndexedArray {
-        var out = IndexedArray.init(alloc);
+        var out = IndexedArray.init();
         out.max_key = self.max_key;
-        var it = self.elems.iterator();
-        while (it.next()) |e| {
-            const v: []u8 = if (e.value_ptr.*.len > 0) (alloc.dupe(u8, e.value_ptr.*) catch &.{}) else &.{};
-            out.elems.put(e.key_ptr.*, v) catch {};
+        if (self.sparse) |*m| {
+            var nm = std.AutoHashMap(i64, []u8).init(alloc);
+            var had_oom = false;
+            var it = m.iterator();
+            while (it.next()) |e| {
+                const v: []u8 = if (e.value_ptr.*.len > 0) (alloc.dupe(u8, e.value_ptr.*) catch {
+                    had_oom = true;
+                    continue;
+                }) else &.{};
+                nm.put(e.key_ptr.*, v) catch {
+                    if (v.len > 0) alloc.free(v);
+                    had_oom = true;
+                };
+            }
+            out.sparse = nm;
+            if (had_oom) out.recomputeMax();
+        } else {
+            out.dense.ensureTotalCapacity(alloc, self.dense.items.len) catch {};
+            for (self.dense.items) |elem| {
+                const v: []u8 = if (elem.len > 0) (alloc.dupe(u8, elem) catch &.{}) else &.{};
+                out.dense.append(alloc, v) catch {
+                    if (v.len > 0) alloc.free(v);
+                    break;
+                };
+            }
+            out.max_key = @as(i64, @intCast(out.dense.items.len)) - 1;
         }
         return out;
     }
 
-    pub fn recomputeMax(self: *IndexedArray) void {
-        var mk: i64 = -1;
-        var it = self.elems.keyIterator();
-        while (it.next()) |k| {
-            if (k.* > mk) mk = k.*;
+    pub fn count(self: *const IndexedArray) usize {
+        return if (self.sparse) |m| m.count() else self.dense.items.len;
+    }
+
+    pub fn get(self: *const IndexedArray, k: i64) ?[]const u8 {
+        if (self.sparse) |m| return m.get(k);
+        if (k < 0) return null;
+        const uk: usize = @intCast(k);
+        if (uk >= self.dense.items.len) return null;
+        return self.dense.items[uk];
+    }
+
+    pub fn ensureDenseCapacity(self: *IndexedArray, alloc: std.mem.Allocator, cap: usize) void {
+        if (self.sparse == null) {
+            self.dense.ensureTotalCapacity(alloc, cap) catch {};
         }
-        self.max_key = mk;
+    }
+
+    fn toSparse(self: *IndexedArray, alloc: std.mem.Allocator) !void {
+        if (self.sparse != null) return;
+        var m = std.AutoHashMap(i64, []u8).init(alloc);
+        errdefer m.deinit();
+        if (self.dense.items.len > 0) {
+            try m.ensureTotalCapacity(@intCast(self.dense.items.len));
+            for (self.dense.items, 0..) |v, i| {
+                m.putAssumeCapacity(@intCast(i), v);
+            }
+        }
+        self.dense.deinit(alloc);
+        self.dense = .empty;
+        self.sparse = m;
+    }
+
+    pub fn push(self: *IndexedArray, alloc: std.mem.Allocator, val: []u8) !void {
+        if (self.sparse == null) {
+            try self.dense.append(alloc, val);
+            self.max_key = @as(i64, @intCast(self.dense.items.len)) - 1;
+        } else {
+            const next_idx = std.math.add(i64, self.max_key, 1) catch return error.SubscriptOverflow;
+            try self.sparse.?.put(next_idx, val);
+            self.max_key = next_idx;
+        }
+    }
+
+    pub fn put(self: *IndexedArray, alloc: std.mem.Allocator, k: i64, val: []u8) !void {
+        if (self.sparse == null) {
+            if (k >= 0) {
+                const uk: usize = @intCast(k);
+                if (uk < self.dense.items.len) {
+                    const old = self.dense.items[uk];
+                    if (old.len > 0) alloc.free(old);
+                    self.dense.items[uk] = val;
+                    return;
+                }
+                if (uk == self.dense.items.len) {
+                    try self.dense.append(alloc, val);
+                    self.max_key = k;
+                    return;
+                }
+            }
+            try self.toSparse(alloc);
+        }
+        const egop = try self.sparse.?.getOrPut(k);
+        if (egop.found_existing and egop.value_ptr.*.len > 0) alloc.free(egop.value_ptr.*);
+        egop.value_ptr.* = val;
+        if (k > self.max_key) self.max_key = k;
+    }
+
+    pub fn setWithAppend(
+        self: *IndexedArray,
+        alloc: std.mem.Allocator,
+        k: i64,
+        val: []const u8,
+        append: bool,
+        lower: bool,
+        upper: bool,
+    ) bool {
+        if (self.sparse == null) {
+            if (k >= 0) {
+                const uk: usize = @intCast(k);
+                if (uk < self.dense.items.len) {
+                    const old = self.dense.items[uk];
+                    if (append) {
+                        const combined = std.fmt.allocPrint(alloc, "{s}{s}", .{ old, val }) catch return false;
+                        const tr = transformCase(alloc, combined, lower, upper);
+                        alloc.free(combined);
+                        if (old.len > 0) alloc.free(old);
+                        self.dense.items[uk] = tr;
+                    } else {
+                        if (old.len > 0) alloc.free(old);
+                        self.dense.items[uk] = transformCase(alloc, val, lower, upper);
+                    }
+                    return true;
+                }
+                if (uk == self.dense.items.len) {
+                    const tr = transformCase(alloc, val, lower, upper);
+                    self.dense.append(alloc, tr) catch {
+                        if (tr.len > 0) alloc.free(tr);
+                        return false;
+                    };
+                    self.max_key = k;
+                    return true;
+                }
+            }
+            self.toSparse(alloc) catch return false;
+        }
+        const egop = self.sparse.?.getOrPut(k) catch return false;
+        if (append and egop.found_existing) {
+            const old = egop.value_ptr.*;
+            const combined = std.fmt.allocPrint(alloc, "{s}{s}", .{ old, val }) catch return false;
+            const tr = transformCase(alloc, combined, lower, upper);
+            alloc.free(combined);
+            if (old.len > 0) alloc.free(old);
+            egop.value_ptr.* = tr;
+        } else {
+            if (egop.found_existing and egop.value_ptr.*.len > 0) alloc.free(egop.value_ptr.*);
+            egop.value_ptr.* = transformCase(alloc, val, lower, upper);
+        }
+        if (k > self.max_key) self.max_key = k;
+        return true;
+    }
+
+    pub fn remove(self: *IndexedArray, alloc: std.mem.Allocator, k: i64) void {
+        if (self.sparse == null) {
+            if (k < 0) return;
+            const uk: usize = @intCast(k);
+            if (uk >= self.dense.items.len) return;
+            if (uk + 1 == self.dense.items.len) {
+                const old = self.dense.pop().?;
+                if (old.len > 0) alloc.free(old);
+                self.max_key = @as(i64, @intCast(self.dense.items.len)) - 1;
+                return;
+            }
+            self.toSparse(alloc) catch return;
+        }
+        if (self.sparse.?.fetchRemove(k)) |kv| {
+            if (kv.value.len > 0) alloc.free(kv.value);
+            if (k == self.max_key) self.recomputeMax();
+        }
+    }
+
+    pub fn recomputeMax(self: *IndexedArray) void {
+        if (self.sparse) |*m| {
+            var mk: i64 = -1;
+            var it = m.keyIterator();
+            while (it.next()) |k| {
+                if (k.* > mk) mk = k.*;
+            }
+            self.max_key = mk;
+        } else {
+            self.max_key = @as(i64, @intCast(self.dense.items.len)) - 1;
+        }
     }
 };
 
@@ -191,6 +369,87 @@ pub const SkipRange = struct {
     end: usize,
 };
 
+pub const CmdSubstCachedKind = enum {
+    unsupported,
+    read_file,
+    pure_builtin,
+};
+
+pub const CMD_SUBST_CACHE_SIZE = 32;
+pub const CMD_SUBST_MAX_KEY_LEN = 2048;
+
+pub const CmdSubstCache = struct {
+    pub const Slot = struct {
+        used: bool = false,
+        pin_count: u32 = 0,
+        hash: u64 = 0,
+        stamp: u64 = 0,
+        key: []u8 = &.{},
+        kind: CmdSubstCachedKind = .unsupported,
+        pcmd: ?*const ast.Cmd = null,
+        cmd_name: []const u8 = &.{},
+        arena: ?std.heap.ArenaAllocator = null,
+    };
+
+    slots: [CMD_SUBST_CACHE_SIZE]Slot = @splat(.{}),
+    clock: u64 = 0,
+    hits: u64 = 0,
+    misses: u64 = 0,
+
+    pub fn lookup(self: *CmdSubstCache, key: []const u8, hash: u64) ?*Slot {
+        for (&self.slots) |*slot| {
+            if (slot.used and slot.hash == hash and std.mem.eql(u8, key, slot.key)) {
+                self.clock += 1;
+                slot.stamp = self.clock;
+                self.hits += 1;
+                return slot;
+            }
+        }
+        self.misses += 1;
+        return null;
+    }
+
+    pub fn allocSlot(self: *CmdSubstCache, backing: std.mem.Allocator) ?*Slot {
+        var found = false;
+        var victim_idx: usize = 0;
+        var victim_stamp: u64 = std.math.maxInt(u64);
+        for (&self.slots, 0..) |*slot, i| {
+            if (!slot.used) {
+                victim_idx = i;
+                found = true;
+                break;
+            }
+            if (slot.pin_count == 0 and slot.stamp < victim_stamp) {
+                victim_idx = i;
+                victim_stamp = slot.stamp;
+                found = true;
+            }
+        }
+        if (!found) return null;
+        const slot = &self.slots[victim_idx];
+        if (slot.arena) |*a| {
+            a.deinit();
+            slot.arena = null;
+        }
+        self.clock += 1;
+        slot.* = .{
+            .stamp = self.clock,
+            .arena = std.heap.ArenaAllocator.init(backing),
+        };
+        return slot;
+    }
+
+    pub fn deinit(self: *CmdSubstCache) void {
+        for (&self.slots) |*slot| {
+            if (slot.arena) |*a| a.deinit();
+            slot.* = .{};
+        }
+        self.clock = 0;
+        self.hits = 0;
+        self.misses = 0;
+    }
+};
+
 pub const ShellState = struct {
     alloc: std.mem.Allocator,
     vars: std.StringHashMap(VarCell),
@@ -265,6 +524,7 @@ pub const ShellState = struct {
     in_cond_depth: u64 = 0,
     in_dquote_depth: u64 = 0,
     cmd_subst_count: u64 = 0,
+    cmd_subst_cache: CmdSubstCache = .{},
     in_exit_trap: bool = false,
     in_err_trap: bool = false,
     in_debug_trap: bool = false,
@@ -453,6 +713,7 @@ pub const ShellState = struct {
     }
 
     pub fn deinitAll(self: *ShellState) void {
+        self.cmd_subst_cache.deinit();
         self.freeRetainedAstArenas();
         self.history_skip_ranges.deinit(self.alloc);
         self.history_skip_ranges = .empty;
@@ -475,12 +736,13 @@ pub const ShellState = struct {
         if (!self.varIsSet("BASH")) self.setVar("BASH", "bbshell");
         if (!self.varIsSet("IFS")) self.setVar("IFS", " \t\n");
 
-        var bvi = IndexedArray.init(self.alloc);
+        var bvi = IndexedArray.init();
         const vers = [_][]const u8{ "5", "2", "0", "1", "release", "bbshell" };
-        for (vers, 0..) |v, i| {
-            bvi.elems.put(@intCast(i), self.alloc.dupe(u8, v) catch &.{}) catch {};
+        bvi.ensureDenseCapacity(self.alloc, vers.len);
+        for (vers) |v| {
+            const d: []u8 = self.alloc.dupe(u8, v) catch &.{};
+            bvi.push(self.alloc, d) catch if (d.len > 0) self.alloc.free(d);
         }
-        bvi.max_key = 5;
         self.putVarCell("BASH_VERSINFO", .{ .val = .{ .indexed = bvi } });
     }
 
@@ -547,16 +809,14 @@ pub const ShellState = struct {
             }
             return;
         }
-        var arr = IndexedArray.init(self.alloc);
-        var idx: i64 = 0;
+        var arr = IndexedArray.init();
+        arr.ensureDenseCapacity(self.alloc, n);
         var i = n;
         while (i > 0) {
             i -= 1;
             const d: []u8 = if (self.func_stack.items[i].len > 0) (self.alloc.dupe(u8, self.func_stack.items[i]) catch &.{}) else &.{};
-            arr.elems.put(idx, d) catch {};
-            idx += 1;
+            arr.push(self.alloc, d) catch if (d.len > 0) self.alloc.free(d);
         }
-        arr.max_key = idx - 1;
         self.putVarCell("FUNCNAME", .{ .val = .{ .indexed = arr } });
     }
 
@@ -570,16 +830,14 @@ pub const ShellState = struct {
             }
             return;
         }
-        var arr = IndexedArray.init(self.alloc);
-        var idx: i64 = 0;
+        var arr = IndexedArray.init();
+        arr.ensureDenseCapacity(self.alloc, n);
         var i = n;
         while (i > 0) {
             i -= 1;
             const s: []u8 = std.fmt.allocPrint(self.alloc, "{d}", .{self.call_lines.items[i]}) catch &.{};
-            arr.elems.put(idx, s) catch {};
-            idx += 1;
+            arr.push(self.alloc, s) catch if (s.len > 0) self.alloc.free(s);
         }
-        arr.max_key = idx - 1;
         self.putVarCell("BASH_LINENO", .{ .val = .{ .indexed = arr } });
     }
 
@@ -593,26 +851,24 @@ pub const ShellState = struct {
             }
             return;
         }
-        var arr = IndexedArray.init(self.alloc);
-        var idx: i64 = 0;
+        var arr = IndexedArray.init();
+        arr.ensureDenseCapacity(self.alloc, n);
         var i = n;
         while (i > 0) {
             i -= 1;
             const d: []u8 = if (self.source_stack.items[i].len > 0) (self.alloc.dupe(u8, self.source_stack.items[i]) catch &.{}) else &.{};
-            arr.elems.put(idx, d) catch {};
-            idx += 1;
+            arr.push(self.alloc, d) catch if (d.len > 0) self.alloc.free(d);
         }
-        arr.max_key = idx - 1;
         self.putVarCell("BASH_SOURCE", .{ .val = .{ .indexed = arr } });
     }
 
     pub fn setPipestatus(self: *ShellState, codes: []const i32) void {
-        var arr = IndexedArray.init(self.alloc);
-        for (codes, 0..) |c, i| {
+        var arr = IndexedArray.init();
+        arr.ensureDenseCapacity(self.alloc, codes.len);
+        for (codes) |c| {
             const s: []u8 = std.fmt.allocPrint(self.alloc, "{d}", .{c}) catch &.{};
-            arr.elems.put(@intCast(i), s) catch {};
+            arr.push(self.alloc, s) catch if (s.len > 0) self.alloc.free(s);
         }
-        arr.max_key = @as(i64, @intCast(codes.len)) - 1;
         self.putVarCell("PIPESTATUS", .{ .val = .{ .indexed = arr } });
     }
 
@@ -768,7 +1024,7 @@ pub const ShellState = struct {
         if (self.vars.get(resolved)) |cell| {
             return switch (cell.val) {
                 .scalar => true,
-                .indexed => |arr| arr.elems.count() > 0,
+                .indexed => |arr| arr.count() > 0,
                 .assoc => |m| m.count() > 0,
                 .nameref => false,
             };
@@ -891,7 +1147,7 @@ pub const ShellState = struct {
         if (self.vars.get(resolved)) |cell| {
             return switch (cell.val) {
                 .scalar => |s| s,
-                .indexed => |arr| arr.elems.get(0),
+                .indexed => |arr| arr.get(0),
                 .assoc => |m| m.get("0"),
                 .nameref => null,
             };
@@ -928,7 +1184,7 @@ pub const ShellState = struct {
         if (self.vars.get(resolved)) |cell| {
             return switch (cell.val) {
                 .scalar => |s| out_alloc.dupe(u8, s) catch null,
-                .indexed => |arr| if (arr.elems.get(0)) |v| (out_alloc.dupe(u8, v) catch null) else null,
+                .indexed => |arr| if (arr.get(0)) |v| (out_alloc.dupe(u8, v) catch null) else null,
                 .assoc => |m| if (m.get("0")) |v| (out_alloc.dupe(u8, v) catch null) else null,
                 .nameref => null,
             };
@@ -1145,10 +1401,9 @@ pub const ShellState = struct {
             is_low = c.lower;
             is_upp = c.upper;
         }
-        var arr = IndexedArray.init(self.alloc);
+        var arr = IndexedArray.init();
         if (self.getVarAlloc(self.alloc, name)) |old| {
-            arr.elems.put(0, old) catch {};
-            arr.max_key = 0;
+            arr.push(self.alloc, old) catch if (old.len > 0) self.alloc.free(old);
         }
         self.putVarCell(name, .{
             .val = .{ .indexed = arr },
@@ -1220,7 +1475,7 @@ pub const ShellState = struct {
         const rname = self.resolveNameref(name);
         const c = self.vars.get(rname) orelse return 0;
         return switch (c.val) {
-            .indexed => |arr| arr.max_key + 1,
+            .indexed => |arr| std.math.add(i64, arr.max_key, 1) catch std.math.maxInt(i64),
             .scalar => 1,
             .assoc, .nameref => 0,
         };
@@ -1245,7 +1500,7 @@ pub const ShellState = struct {
             is_upp = c.upper;
         }
         self.putVarCell(rname, .{
-            .val = .{ .indexed = IndexedArray.init(self.alloc) },
+            .val = .{ .indexed = IndexedArray.init() },
             .exported = exp,
             .integer = is_int,
             .lower = is_low,
@@ -1272,11 +1527,12 @@ pub const ShellState = struct {
             is_low = c.lower;
             is_upp = c.upper;
         }
-        var arr = IndexedArray.init(self.alloc);
-        for (items, 0..) |it, i| {
-            arr.elems.put(@intCast(i), transformCase(self.alloc, it, is_low, is_upp)) catch {};
+        var arr = IndexedArray.init();
+        arr.ensureDenseCapacity(self.alloc, items.len);
+        for (items) |it| {
+            const tr = transformCase(self.alloc, it, is_low, is_upp);
+            arr.push(self.alloc, tr) catch if (tr.len > 0) self.alloc.free(tr);
         }
-        arr.max_key = @as(i64, @intCast(items.len)) - 1;
         self.putVarCell(rname, .{
             .val = .{ .indexed = arr },
             .exported = exp,
@@ -1295,32 +1551,41 @@ pub const ShellState = struct {
             sys.writeStderr(": readonly variable\n");
             return false;
         }
-        const gop = self.vars.getOrPut(rname) catch return false;
-        if (!gop.found_existing) {
-            gop.key_ptr.* = self.alloc.dupe(u8, rname) catch return false;
-            gop.value_ptr.* = .{ .val = .{ .indexed = IndexedArray.init(self.alloc) } };
-        } else {
-            switch (gop.value_ptr.val) {
+        const c: *VarCell = if (self.vars.getPtr(rname)) |existing| blk: {
+            switch (existing.val) {
                 .indexed => {},
                 .scalar => |s| {
-                    var na = IndexedArray.init(self.alloc);
-                    na.elems.put(0, s) catch {};
-                    na.max_key = 0;
-                    gop.value_ptr.val = .{ .indexed = na };
+                    var na = IndexedArray.init();
+                    na.push(self.alloc, s) catch if (s.len > 0) self.alloc.free(s);
+                    existing.val = .{ .indexed = na };
                 },
                 else => {
-                    gop.value_ptr.val.deinit(self.alloc);
-                    gop.value_ptr.val = .{ .indexed = IndexedArray.init(self.alloc) };
+                    existing.val.deinit(self.alloc);
+                    existing.val = .{ .indexed = IndexedArray.init() };
                 },
             }
-        }
-        const c = gop.value_ptr;
+            break :blk existing;
+        } else blk: {
+            const k = self.alloc.dupe(u8, rname) catch return false;
+            self.vars.put(k, .{ .val = .{ .indexed = IndexedArray.init() } }) catch {
+                self.alloc.free(k);
+                return false;
+            };
+            break :blk self.vars.getPtr(rname) orelse return false;
+        };
         var arr = &c.val.indexed;
-        var next_idx = arr.max_key + 1;
+        arr.ensureDenseCapacity(self.alloc, arr.count() + items.len);
         for (items) |item| {
-            arr.elems.put(next_idx, transformCase(self.alloc, item, c.lower, c.upper)) catch {};
-            arr.max_key = next_idx;
-            next_idx += 1;
+            const tr = transformCase(self.alloc, item, c.lower, c.upper);
+            arr.push(self.alloc, tr) catch |err| {
+                if (tr.len > 0) self.alloc.free(tr);
+                if (err == error.SubscriptOverflow) {
+                    sys.writeStderr("bbshell: ");
+                    sys.writeStderr(rname);
+                    sys.writeStderr(": bad array subscript\n");
+                }
+                return false;
+            };
         }
         return true;
     }
@@ -1333,26 +1598,28 @@ pub const ShellState = struct {
             sys.writeStderr(": readonly variable\n");
             return false;
         }
-        const gop = self.vars.getOrPut(rname) catch return false;
-        if (!gop.found_existing) {
-            gop.key_ptr.* = self.alloc.dupe(u8, rname) catch return false;
-            gop.value_ptr.* = .{ .val = .{ .indexed = IndexedArray.init(self.alloc) } };
-        } else {
-            switch (gop.value_ptr.val) {
+        const c: *VarCell = if (self.vars.getPtr(rname)) |existing| blk: {
+            switch (existing.val) {
                 .indexed => {},
                 .scalar => |s| {
-                    var na = IndexedArray.init(self.alloc);
-                    na.elems.put(0, s) catch {};
-                    na.max_key = 0;
-                    gop.value_ptr.val = .{ .indexed = na };
+                    var na = IndexedArray.init();
+                    na.push(self.alloc, s) catch if (s.len > 0) self.alloc.free(s);
+                    existing.val = .{ .indexed = na };
                 },
                 else => {
-                    gop.value_ptr.val.deinit(self.alloc);
-                    gop.value_ptr.val = .{ .indexed = IndexedArray.init(self.alloc) };
+                    existing.val.deinit(self.alloc);
+                    existing.val = .{ .indexed = IndexedArray.init() };
                 },
             }
-        }
-        const c = gop.value_ptr;
+            break :blk existing;
+        } else blk: {
+            const k = self.alloc.dupe(u8, rname) catch return false;
+            self.vars.put(k, .{ .val = .{ .indexed = IndexedArray.init() } }) catch {
+                self.alloc.free(k);
+                return false;
+            };
+            break :blk self.vars.getPtr(rname) orelse return false;
+        };
         var arr = &c.val.indexed;
         const target = resolveIndexedKey(arr, idx);
         if (target < 0) {
@@ -1361,20 +1628,7 @@ pub const ShellState = struct {
             sys.writeStderr(": bad array subscript\n");
             return false;
         }
-        const egop = arr.elems.getOrPut(target) catch return false;
-        if (append and egop.found_existing) {
-            const old = egop.value_ptr.*;
-            const combined = std.fmt.allocPrint(self.alloc, "{s}{s}", .{ old, val }) catch return false;
-            const tr = transformCase(self.alloc, combined, c.lower, c.upper);
-            self.alloc.free(combined);
-            if (old.len > 0) self.alloc.free(old);
-            egop.value_ptr.* = tr;
-        } else {
-            if (egop.found_existing and egop.value_ptr.*.len > 0) self.alloc.free(egop.value_ptr.*);
-            egop.value_ptr.* = transformCase(self.alloc, val, c.lower, c.upper);
-        }
-        if (target > arr.max_key) arr.max_key = target;
-        return true;
+        return arr.setWithAppend(self.alloc, target, val, append, c.lower, c.upper);
     }
 
     pub fn setAssocElem(self: *ShellState, name: []const u8, key: []const u8, val: []const u8, append: bool) bool {
@@ -1420,7 +1674,7 @@ pub const ShellState = struct {
                 .indexed => |arr| blk: {
                     const target = resolveIndexedKey(&arr, idx);
                     if (target < 0) break :blk null;
-                    break :blk if (arr.elems.get(target)) |v| (out_alloc.dupe(u8, v) catch null) else null;
+                    break :blk if (arr.get(target)) |v| (out_alloc.dupe(u8, v) catch null) else null;
                 },
                 .scalar => |s| if (idx == 0 or idx == -1) (out_alloc.dupe(u8, s) catch null) else null,
                 .assoc => |m| blk: {
@@ -1450,19 +1704,28 @@ pub const ShellState = struct {
         if (self.vars.get(rname)) |c| {
             switch (c.val) {
                 .indexed => |arr| {
-                    const n = arr.elems.count();
-                    if (n == 0) return &.{};
-                    const keys = out_alloc.alloc(i64, n) catch return &.{};
-                    var idx: usize = 0;
-                    var it = arr.elems.keyIterator();
-                    while (it.next()) |k| {
-                        keys[idx] = k.*;
-                        idx += 1;
+                    if (arr.sparse) |m| {
+                        const n = m.count();
+                        if (n == 0) return &.{};
+                        const keys = out_alloc.alloc(i64, n) catch return &.{};
+                        var idx: usize = 0;
+                        var it = m.keyIterator();
+                        while (it.next()) |k| {
+                            keys[idx] = k.*;
+                            idx += 1;
+                        }
+                        std.mem.sort(i64, keys, {}, std.sort.asc(i64));
+                        const res = out_alloc.alloc([]u8, n) catch return &.{};
+                        for (keys, 0..) |k, i| {
+                            res[i] = out_alloc.dupe(u8, m.get(k) orelse "") catch &.{};
+                        }
+                        return res;
                     }
-                    std.mem.sort(i64, keys, {}, std.sort.asc(i64));
+                    const n = arr.dense.items.len;
+                    if (n == 0) return &.{};
                     const res = out_alloc.alloc([]u8, n) catch return &.{};
-                    for (keys, 0..) |k, i| {
-                        res[i] = out_alloc.dupe(u8, arr.elems.get(k) orelse "") catch &.{};
+                    for (arr.dense.items, 0..) |elem, i| {
+                        res[i] = out_alloc.dupe(u8, elem) catch &.{};
                     }
                     return res;
                 },
@@ -1508,19 +1771,28 @@ pub const ShellState = struct {
         if (self.vars.get(rname)) |c| {
             switch (c.val) {
                 .indexed => |arr| {
-                    const n = arr.elems.count();
-                    if (n == 0) return &.{};
-                    const keys = out_alloc.alloc(i64, n) catch return &.{};
-                    var idx: usize = 0;
-                    var it = arr.elems.keyIterator();
-                    while (it.next()) |k| {
-                        keys[idx] = k.*;
-                        idx += 1;
+                    if (arr.sparse) |m| {
+                        const n = m.count();
+                        if (n == 0) return &.{};
+                        const keys = out_alloc.alloc(i64, n) catch return &.{};
+                        var idx: usize = 0;
+                        var it = m.keyIterator();
+                        while (it.next()) |k| {
+                            keys[idx] = k.*;
+                            idx += 1;
+                        }
+                        std.mem.sort(i64, keys, {}, std.sort.asc(i64));
+                        const res = out_alloc.alloc([]u8, n) catch return &.{};
+                        for (keys, 0..) |k, i| {
+                            res[i] = std.fmt.allocPrint(out_alloc, "{d}", .{k}) catch &.{};
+                        }
+                        return res;
                     }
-                    std.mem.sort(i64, keys, {}, std.sort.asc(i64));
+                    const n = arr.dense.items.len;
+                    if (n == 0) return &.{};
                     const res = out_alloc.alloc([]u8, n) catch return &.{};
-                    for (keys, 0..) |k, i| {
-                        res[i] = std.fmt.allocPrint(out_alloc, "{d}", .{k}) catch &.{};
+                    for (0..n) |i| {
+                        res[i] = std.fmt.allocPrint(out_alloc, "{d}", .{i}) catch &.{};
                     }
                     return res;
                 },
@@ -1562,7 +1834,7 @@ pub const ShellState = struct {
         const rname = self.resolveNameref(name);
         if (self.vars.get(rname)) |c| {
             return switch (c.val) {
-                .indexed => |arr| arr.elems.count(),
+                .indexed => |arr| arr.count(),
                 .assoc => |m| m.count(),
                 .scalar => 1,
                 .nameref => 0,
@@ -1589,10 +1861,7 @@ pub const ShellState = struct {
                 const idx = idx_opt orelse 0;
                 const target = resolveIndexedKey(arr, idx);
                 if (target >= 0) {
-                    if (arr.elems.fetchRemove(target)) |kv| {
-                        if (kv.value.len > 0) self.alloc.free(kv.value);
-                        if (target == arr.max_key) arr.recomputeMax();
-                    }
+                    arr.remove(self.alloc, target);
                 }
             },
             .assoc => |*m| {
@@ -1803,7 +2072,10 @@ pub const ShellState = struct {
 
 fn resolveIndexedKey(arr: *const IndexedArray, idx: i64) i64 {
     if (idx >= 0) return idx;
-    return if (arr.max_key < 0) -1 else arr.max_key + 1 + idx;
+    if (arr.max_key < 0) return -1;
+    const wide = @as(i128, arr.max_key) + 1 + @as(i128, idx);
+    if (wide < 0 or wide > std.math.maxInt(i64)) return -1;
+    return @intCast(wide);
 }
 
 fn transformCase(alloc: std.mem.Allocator, s: []const u8, lower: bool, upper: bool) []u8 {

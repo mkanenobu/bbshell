@@ -276,6 +276,8 @@ fn arithExprIsSubshellPure(expr: []const u8) bool {
             // Allow ==, !=, <=, >= ; reject assignment =, +=, etc.
             if (next != '=' and prev != '=' and prev != '!' and prev != '<' and prev != '>') return false;
         }
+        if (ch == '`') return false;
+        if (ch == '$' and i + 1 < expr.len and (expr[i + 1] == '(' or expr[i + 1] == '{')) return false;
         if (ch == '/' or ch == '%') return false;
         if ((ch == '+' or ch == '-') and i + 1 < expr.len and expr[i + 1] == ch) return false;
     }
@@ -321,6 +323,100 @@ fn wordIsSubshellPure(w: ast.Word) bool {
     return true;
 }
 
+const ClassifiedCmdSubst = struct {
+    kind: state_mod.CmdSubstCachedKind,
+    cmd_name: []const u8 = &.{},
+};
+
+fn classifyNoForkCmd(pcmd: *const ast.Cmd) ClassifiedCmdSubst {
+    const sc = switch (pcmd.*) {
+        .simple => |s| s,
+        else => return .{ .kind = .unsupported },
+    };
+    if (sc.assigns.len != 0 or sc.decl_assigns.len != 0) return .{ .kind = .unsupported };
+
+    // Fast path 1: Bash shorthand `$(< file)` without fork
+    if (sc.words.len == 0 and sc.redirs.len == 1 and
+        sc.redirs[0].kind == .read and sc.redirs[0].fd == null and sc.redirs[0].fd_var == null and
+        wordIsSubshellPure(sc.redirs[0].target))
+    {
+        return .{ .kind = .read_file };
+    }
+
+    // Fast path 2: pure side-effect-free single builtin (`echo`, `printf`, `pwd`, `true`, `false`, `:`)
+    if (sc.redirs.len != 0 or sc.words.len == 0) return .{ .kind = .unsupported };
+    const cmd_name = sc.words[0].asSinglePlainLiteral() orelse return .{ .kind = .unsupported };
+    const is_pure_builtin = std.mem.eql(u8, cmd_name, "echo") or
+        std.mem.eql(u8, cmd_name, "printf") or
+        std.mem.eql(u8, cmd_name, "pwd") or
+        std.mem.eql(u8, cmd_name, "true") or
+        std.mem.eql(u8, cmd_name, "false") or
+        std.mem.eql(u8, cmd_name, ":");
+    if (!is_pure_builtin) return .{ .kind = .unsupported };
+
+    for (sc.words[1..]) |w| {
+        if (!wordIsSubshellPure(w)) return .{ .kind = .unsupported };
+    }
+    return .{ .kind = .pure_builtin, .cmd_name = cmd_name };
+}
+
+fn execNoForkCmdSubst(
+    out_alloc: std.mem.Allocator,
+    tmp: std.mem.Allocator,
+    kind: state_mod.CmdSubstCachedKind,
+    cmd_name: []const u8,
+    pcmd: *const ast.Cmd,
+    st: *ShellState,
+) ?[]u8 {
+    const sc = pcmd.simple;
+    switch (kind) {
+        .unsupported => return null,
+        .read_file => {
+            const wv = [_]ast.Word{sc.redirs[0].target};
+            const exp = expandWords(tmp, &wv, st);
+            st.cmd_subst_count += 1;
+            if (exp.len != 1) {
+                sys.writeStderr("bbshell: ambiguous redirect\n");
+                st.last_status = 1;
+                return out_alloc.dupe(u8, "") catch &.{};
+            }
+            const opened = sys.openRedir(exp[0], 0);
+            if (opened < 0) {
+                st.last_status = 1;
+                return out_alloc.dupe(u8, "") catch &.{};
+            }
+            defer _ = sys.bbshell_close(opened);
+            const raw = sys.readAllFd(out_alloc, opened);
+            st.last_status = 0;
+            var end = raw.len;
+            while (end > 0 and raw[end - 1] == '\n') : (end -= 1) {}
+            return raw[0..end];
+        },
+        .pure_builtin => {
+            // Check function/alias overrides live so mid-session changes always take effect.
+            if (st.funcs.contains(cmd_name)) return null;
+            if (st.opt_expand_aliases and st.aliases.contains(cmd_name)) return null;
+
+            const args = expandWords(tmp, sc.words, st);
+            if (args.len == 0 or !std.mem.eql(u8, args[0], cmd_name)) return null;
+
+            // `printf -v var ...` mutates a variable; fall back to fork to preserve subshell isolation
+            if (std.mem.eql(u8, cmd_name, "printf") and args.len >= 2 and std.mem.eql(u8, args[1], "-v")) return null;
+
+            var cap: std.ArrayList(u8) = .empty;
+            const saved = sys.beginStdoutCapture(&cap, out_alloc);
+            const code = builtins.runBuiltin(cmd_name, args, &.{}, st);
+            sys.endStdoutCapture(saved);
+
+            st.cmd_subst_count += 1;
+            st.last_status = code;
+            var end = cap.items.len;
+            while (end > 0 and cap.items[end - 1] == '\n') : (end -= 1) {}
+            return cap.items[0..end];
+        },
+    }
+}
+
 fn tryNoForkCmdSubst(out_alloc: std.mem.Allocator, body: []const u8, st: *ShellState) ?[]u8 {
     if (st.xtrace or st.nounset or st.opt_failglob) return null;
     if (st.traps.contains("DEBUG") or st.traps.contains("ERR")) return null;
@@ -337,72 +433,50 @@ fn tryNoForkCmdSubst(out_alloc: std.mem.Allocator, body: []const u8, st: *ShellS
     defer sa.deinit();
     const tmp = sa.allocator();
 
+    if (trimmed.len <= state_mod.CMD_SUBST_MAX_KEY_LEN) {
+        const h = std.hash.Wyhash.hash(0, trimmed);
+        const slot_opt: ?*state_mod.CmdSubstCache.Slot = if (st.cmd_subst_cache.lookup(trimmed, h)) |hit|
+            hit
+        else blk: {
+            const ws = st.cmd_subst_cache.allocSlot(st.alloc) orelse break :blk null;
+            const aa = ws.arena.?.allocator();
+            const key_copy = aa.dupe(u8, trimmed) catch {
+                if (ws.arena) |*a| a.deinit();
+                ws.* = .{};
+                break :blk null;
+            };
+            ws.key = key_copy;
+            ws.hash = h;
+            ws.used = true;
+            // `lineno=1` is safe because `ast.Cmd.simple` does not embed line numbers used by `expandWords`.
+            if (parser.parseFromLine(aa, key_copy, 1, false, null, null)) |pcmd| {
+                const cls = classifyNoForkCmd(pcmd);
+                ws.kind = cls.kind;
+                ws.cmd_name = cls.cmd_name;
+                ws.pcmd = if (cls.kind == .unsupported) null else pcmd;
+            } else |err| {
+                if (err == error.OutOfMemory) {
+                    if (ws.arena) |*a| a.deinit();
+                    ws.* = .{};
+                    break :blk null;
+                }
+                ws.kind = .unsupported;
+                ws.pcmd = null;
+            }
+            break :blk ws;
+        };
+        if (slot_opt) |slot| {
+            if (slot.kind == .unsupported) return null;
+            slot.pin_count += 1;
+            defer slot.pin_count -= 1;
+            return execNoForkCmdSubst(out_alloc, tmp, slot.kind, slot.cmd_name, slot.pcmd.?, st);
+        }
+    }
+
     const pcmd = parser.parseFromLine(tmp, trimmed, st.lineno, false, null, null) catch return null;
-    const sc = switch (pcmd.*) {
-        .simple => |s| s,
-        else => return null,
-    };
-    if (sc.assigns.len != 0 or sc.decl_assigns.len != 0) return null;
-
-    // Fast path 1: Bash shorthand `$(< file)` without fork
-    if (sc.words.len == 0 and sc.redirs.len == 1 and
-        sc.redirs[0].kind == .read and sc.redirs[0].fd == null and sc.redirs[0].fd_var == null and
-        wordIsSubshellPure(sc.redirs[0].target))
-    {
-        const wv = [_]ast.Word{sc.redirs[0].target};
-        const exp = expandWords(tmp, &wv, st);
-        st.cmd_subst_count += 1;
-        if (exp.len != 1) {
-            sys.writeStderr("bbshell: ambiguous redirect\n");
-            st.last_status = 1;
-            return out_alloc.dupe(u8, "") catch &.{};
-        }
-        const opened = sys.openRedir(exp[0], 0);
-        if (opened < 0) {
-            st.last_status = 1;
-            return out_alloc.dupe(u8, "") catch &.{};
-        }
-        defer _ = sys.bbshell_close(opened);
-        const raw = sys.readAllFd(out_alloc, opened);
-        st.last_status = 0;
-        var end = raw.len;
-        while (end > 0 and raw[end - 1] == '\n') : (end -= 1) {}
-        return raw[0..end];
-    }
-
-    // Fast path 2: pure side-effect-free single builtin (`echo`, `printf`, `pwd`, `true`, `false`, `:`)
-    if (sc.redirs.len != 0 or sc.words.len == 0) return null;
-    const cmd_name = sc.words[0].asSinglePlainLiteral() orelse return null;
-    const is_pure_builtin = std.mem.eql(u8, cmd_name, "echo") or
-        std.mem.eql(u8, cmd_name, "printf") or
-        std.mem.eql(u8, cmd_name, "pwd") or
-        std.mem.eql(u8, cmd_name, "true") or
-        std.mem.eql(u8, cmd_name, "false") or
-        std.mem.eql(u8, cmd_name, ":");
-    if (!is_pure_builtin) return null;
-    if (st.funcs.contains(cmd_name)) return null;
-    if (st.opt_expand_aliases and st.aliases.contains(cmd_name)) return null;
-
-    for (sc.words[1..]) |w| {
-        if (!wordIsSubshellPure(w)) return null;
-    }
-
-    const args = expandWords(tmp, sc.words, st);
-    if (args.len == 0 or !std.mem.eql(u8, args[0], cmd_name)) return null;
-
-    // `printf -v var ...` mutates a variable; fall back to fork to preserve subshell isolation
-    if (std.mem.eql(u8, cmd_name, "printf") and args.len >= 2 and std.mem.eql(u8, args[1], "-v")) return null;
-
-    var cap: std.ArrayList(u8) = .empty;
-    const saved = sys.beginStdoutCapture(&cap, out_alloc);
-    const code = builtins.runBuiltin(cmd_name, args, &.{}, st);
-    sys.endStdoutCapture(saved);
-
-    st.cmd_subst_count += 1;
-    st.last_status = code;
-    var end = cap.items.len;
-    while (end > 0 and cap.items[end - 1] == '\n') : (end -= 1) {}
-    return cap.items[0..end];
+    const cls = classifyNoForkCmd(pcmd);
+    if (cls.kind == .unsupported) return null;
+    return execNoForkCmdSubst(out_alloc, tmp, cls.kind, cls.cmd_name, pcmd, st);
 }
 
 fn captureCmdSubst(out_alloc: std.mem.Allocator, body: []const u8, st: *ShellState) []u8 {

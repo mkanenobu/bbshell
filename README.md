@@ -9,10 +9,10 @@ A POSIX `sh` / GNU Bash 5.x-compatible shell with a built-in Readline line edito
 - `src/lexer.zig` — Lexer supporting quoting, ANSI-C `$'...'`, heredocs/`case`/comments inside `$(...)`, `${ ...; }`, `((...))` vs `( (` disambiguation, IO numbers, `{fd}>`, `&>`/`&>>`/`|&`, heredocs, `<(...)`, `=~` regexes, line numbers, and incomplete-input detection
 - `src/parser.zig` — Recursive-descent parser (pipelines/`|&`/multiple `!`/`time`, redirections, `&`, `if`/`while`/`until`/`for`/`for ((...))`/`select`/`case` (`;&`, `;;&`), `[[ ... ]]`/`(( ... ))`, `coproc`, and function definitions)
 - `src/ast.zig` — Structured AST built around `Word` (`[]const WordPart`)
-- `src/state.zig` — Scalars, sparse indexed arrays, associative arrays, namerefs (`declare -n`), variable attributes (`-i`/`-l`/`-u`/`-r`/`-x`), dynamic scoping (`local`, `local -`), `shopt`/`set -o`, special variables (`LINENO`, `FUNCNAME`, `BASH_SOURCE`, `BASH_LINENO`, `PIPESTATUS`, `BASHPID`, `BASH_SUBSHELL`, `EPOCHSECONDS`, `OSTYPE`, `HOSTNAME`, `$-`), completion specs, key bindings, command hash table, and job table
+- `src/state.zig` — Scalars, indexed arrays (dense `ArrayList` fast path with lazy sparse `AutoHashMap` transition), associative arrays, namerefs (`declare -n`), variable attributes (`-i`/`-l`/`-u`/`-r`/`-x`), dynamic scoping (`local`, `local -`), `shopt`/`set -o`, special variables (`LINENO`, `FUNCNAME`, `BASH_SOURCE`, `BASH_LINENO`, `PIPESTATUS`, `BASHPID`, `BASH_SUBSHELL`, `EPOCHSECONDS`, `OSTYPE`, `HOSTNAME`, `$-`), completion specs, key bindings, command hash table, `$(...)` parse cache, and job table
 - `src/arith.zig` — `$((...))` / `((...))` / `let` arithmetic evaluator (64-bit two's-complement wrapping arithmetic, dynamic recursion, associative/indexed array elements, `++`/`--`, right-associative `**`, `base#num`, short-circuit `&&`/`||`/`?:`, and `nounset` support)
 - `src/pattern.zig` — POSIX shell pattern matching (`*`, `?`, `[...]`, `[[:class:]]`), prefix/suffix stripping, pattern replacement (with $O(N)$ literal and fixed-length fast paths), and Bash `extglob` (`?`/`*`/`+`/`@`/`!`)
-- `src/regex.zig` — PikeVM NFA-based POSIX ERE regex engine (`[[ =~ ]]` & `BASH_REMATCH`, linear-time guarantee, UTF-8, `[[:class:]]`, `{m,n}`, and `nocasematch`)
+- `src/regex.zig` — PikeVM NFA-based POSIX ERE regex engine (`[[ =~ ]]` & `BASH_REMATCH`, 16-slot LRU compile cache, stack-first scratch allocator, linear-time guarantee, UTF-8, `[[:class:]]`, `{m,n}`, and `nocasematch`)
 - `src/floatfmt.zig` — Decimal floating-point formatter (`printf %f/%F/%e/%E/%g/%G`, width, precision, flags, and round-half-to-even)
 - `src/brace.zig` — Bash brace expansion (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, nested expressions)
 - `src/alias.zig` — Alias expander with command-position checks, recursion prevention, and chained expansion
@@ -70,7 +70,7 @@ make clean                   # Remove built binary (./bbshell)
 
 ## Verification Results
 
-- `make check` & `make unit`: **100% PASS** (18/18 unit tests)
+- `make check` & `make unit`: **100% PASS** (21/21 unit tests)
 - `tests/diff_test.sh`: **178/178 PASS** (both GNU Bash 5.3 and self-hosted `./bbshell`)
 - `tests/pty_test.py`: **11/11 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**

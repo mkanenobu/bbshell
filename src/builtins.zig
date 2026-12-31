@@ -1248,21 +1248,31 @@ fn printDeclareVar(alloc: std.mem.Allocator, name: []const u8, st: *const ShellS
             writeOutFmt(alloc, "declare {s} {s}={s}\n", .{ flag_str, name, q });
         },
         .indexed => |arr| {
-            var keys: std.ArrayList(i64) = .empty;
-            var it = arr.elems.keyIterator();
-            while (it.next()) |k| keys.append(alloc, k.*) catch {};
-            std.mem.sort(i64, keys.items, {}, std.sort.asc(i64));
             var body: std.ArrayList(u8) = .empty;
             body.append(alloc, '(') catch {};
-            var first = true;
-            for (keys.items) |k| {
-                if (arr.elems.get(k)) |v| {
-                    if (!first) body.append(alloc, ' ') catch {};
+            if (arr.sparse) |m| {
+                var keys: std.ArrayList(i64) = .empty;
+                var it = m.keyIterator();
+                while (it.next()) |k| keys.append(alloc, k.*) catch {};
+                std.mem.sort(i64, keys.items, {}, std.sort.asc(i64));
+                var first = true;
+                for (keys.items) |k| {
+                    if (m.get(k)) |v| {
+                        if (!first) body.append(alloc, ' ') catch {};
+                        var kb: [32]u8 = undefined;
+                        const ks = std.fmt.bufPrint(&kb, "[{d}]=", .{k}) catch "";
+                        body.appendSlice(alloc, ks) catch {};
+                        body.appendSlice(alloc, formatDeclareQuote(alloc, v)) catch {};
+                        first = false;
+                    }
+                }
+            } else {
+                for (arr.dense.items, 0..) |v, k| {
+                    if (k > 0) body.append(alloc, ' ') catch {};
                     var kb: [32]u8 = undefined;
                     const ks = std.fmt.bufPrint(&kb, "[{d}]=", .{k}) catch "";
                     body.appendSlice(alloc, ks) catch {};
                     body.appendSlice(alloc, formatDeclareQuote(alloc, v)) catch {};
-                    first = false;
                 }
             }
             body.append(alloc, ')') catch {};

@@ -295,18 +295,6 @@ fn parseHistsize(st: *state_mod.ShellState) usize {
     return std.fmt.parseInt(usize, std.mem.trim(u8, raw, " \t\r\n"), 10) catch 1000;
 }
 
-fn syncStateHistoryFromEditor(st: *state_mod.ShellState, ed: *const readline.Editor) void {
-    for (st.history.items) |old| {
-        if (old.len > 0) st.alloc.free(old);
-    }
-    st.history.clearRetainingCapacity();
-    const entries = ed.historyEntries(st.alloc);
-    defer if (entries.len > 0) st.alloc.free(entries);
-    for (entries) |e| {
-        st.history.append(st.alloc, e) catch {};
-    }
-}
-
 fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
     st.interactive = true;
     sys.bbshell_setup_interactive_signals();
@@ -320,13 +308,12 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
     loadStartupFiles(st, opts);
     if (st.should_exit) return st.exit_code;
 
-    var ed = readline.Editor.init(st.alloc);
+    var ed = readline.Editor.initWithHistory(st.alloc, &st.history);
     const histfile = defaultHistfile(st.alloc, st);
     defer if (histfile.len > 0) st.alloc.free(histfile);
     const init_hsize = parseHistsize(st);
     if (histfile.len > 0) {
         const loaded = ed.loadHistoryFile(histfile, init_hsize);
-        syncStateHistoryFromEditor(st, &ed);
         st.history_file_offset = loaded.offset;
         st.history_file_ino = loaded.ino;
         st.clearHistorySkip();
@@ -347,7 +334,7 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
                     _ = exec.evalStr(st, pc);
                     st.last_status = saved_status;
                     if (st.history_dirty) {
-                        ed.syncFrom(st.history.items);
+                        ed.onExternalHistoryChanged();
                         st.history_dirty = false;
                     }
                     if (st.should_exit) return st.exit_code;
@@ -445,12 +432,12 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
             const hc: []const u8 = hc_opt orelse "ignoredups";
             const hsz = parseHistsize(st);
 
-            const before_len = ed.historyLen();
-            ed.addHistoryWithPolicy(buf.items, hc, hsz);
-            const after_len = ed.historyLen();
-            if (after_len > before_len) {
-                const hdup: []u8 = if (buf.items.len > 0) (st.alloc.dupe(u8, buf.items) catch &.{}) else &.{};
-                st.history.append(st.alloc, hdup) catch {};
+            const hres = ed.addHistoryWithPolicyTracked(buf.items, hc, hsz, st.history_appended_count);
+            if (hres.mutated) {
+                st.history_appended_count -|= hres.removed_before_appended;
+                st.history_appended_count = @min(st.history_appended_count, st.history.items.len);
+            }
+            if (hres.added) {
                 const cur_hf = defaultHistfile(st.alloc, st);
                 defer if (cur_hf.len > 0) st.alloc.free(cur_hf);
                 if (cur_hf.len > 0) {
@@ -459,9 +446,6 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
                         st.recordHistoryAppend(res);
                     }
                 }
-            } else if (after_len != st.history.items.len) {
-                syncStateHistoryFromEditor(st, &ed);
-                st.history_appended_count = st.history.items.len;
             }
 
             buf.clearRetainingCapacity();
@@ -476,7 +460,7 @@ fn runRepl(st: *state_mod.ShellState, opts: StartupOpts) i32 {
                 cmd_arena.deinit();
             }
             if (st.history_dirty) {
-                ed.syncFrom(st.history.items);
+                ed.onExternalHistoryChanged();
                 st.history_dirty = false;
             }
             if (st.should_exit) return st.exit_code;

@@ -423,7 +423,8 @@ const PickerMode = enum {
 pub const Editor = struct {
     alloc: std.mem.Allocator,
     buf: LineBuffer,
-    history: std.ArrayList([]u8) = .empty,
+    owned_history: std.ArrayList([]u8) = .empty,
+    history_ptr: ?*std.ArrayList([]u8) = null,
     kill_ring: std.ArrayList([]u8) = .empty,
     yank_idx: usize = 0,
     yank_start: usize = 0,
@@ -455,6 +456,29 @@ pub const Editor = struct {
             .alloc = alloc,
             .buf = LineBuffer.init(alloc),
         };
+    }
+
+    /// Creates an Editor that shares `hist` directly (zero-copy single source of truth).
+    /// Caller must ensure `hist` is allocated with `alloc` and outlives the Editor.
+    pub fn initWithHistory(alloc: std.mem.Allocator, hist: *std.ArrayList([]u8)) Editor {
+        return .{
+            .alloc = alloc,
+            .buf = LineBuffer.init(alloc),
+            .history_ptr = hist,
+        };
+    }
+
+    inline fn histMut(self: *Editor) *std.ArrayList([]u8) {
+        return self.history_ptr orelse &self.owned_history;
+    }
+
+    inline fn histConst(self: *const Editor) *const std.ArrayList([]u8) {
+        return self.history_ptr orelse &self.owned_history;
+    }
+
+    pub fn onExternalHistoryChanged(self: *Editor) void {
+        self.hist_idx = self.histConst().items.len;
+        self.yank_arg_active = false;
     }
 
     fn clearUndoStack(self: *Editor) void {
@@ -522,73 +546,94 @@ pub const Editor = struct {
 
     // ---- History Policy & File Persistence ----
 
-    pub fn addHistoryWithPolicy(self: *Editor, line: []const u8, histcontrol: []const u8, max_size: usize) void {
-        if (std.mem.trim(u8, line, " \t\r\n").len == 0) return;
+    pub const AddHistoryOutcome = struct {
+        added: bool,
+        mutated: bool,
+        removed_before_appended: usize = 0,
+    };
+
+    pub fn addHistoryWithPolicy(self: *Editor, line: []const u8, histcontrol: []const u8, max_size: usize) AddHistoryOutcome {
+        return self.addHistoryWithPolicyTracked(line, histcontrol, max_size, 0);
+    }
+
+    pub fn addHistoryWithPolicyTracked(
+        self: *Editor,
+        line: []const u8,
+        histcontrol: []const u8,
+        max_size: usize,
+        appended_count: usize,
+    ) AddHistoryOutcome {
+        if (std.mem.trim(u8, line, " \t\r\n").len == 0) return .{ .added = false, .mutated = false };
         const ignore_space = std.mem.indexOf(u8, histcontrol, "ignorespace") != null or
             std.mem.indexOf(u8, histcontrol, "ignoreboth") != null;
         const ignore_dups = std.mem.indexOf(u8, histcontrol, "ignoredups") != null or
             std.mem.indexOf(u8, histcontrol, "ignoreboth") != null;
         const erase_dups = std.mem.indexOf(u8, histcontrol, "erasedups") != null;
 
-        if (ignore_space and line.len > 0 and line[0] == ' ') return;
-        if (ignore_dups and self.history.items.len > 0 and
-            std.mem.eql(u8, self.history.items[self.history.items.len - 1], line))
+        const hist = self.histMut();
+        if (ignore_space and line.len > 0 and line[0] == ' ') return .{ .added = false, .mutated = false };
+        if (ignore_dups and hist.items.len > 0 and
+            std.mem.eql(u8, hist.items[hist.items.len - 1], line))
         {
-            return;
+            return .{ .added = false, .mutated = false };
         }
+        var mutated = false;
+        var tracked_appended = @min(appended_count, hist.items.len);
+        var removed_before: usize = 0;
         if (erase_dups) {
             var i: usize = 0;
-            while (i < self.history.items.len) {
-                if (std.mem.eql(u8, self.history.items[i], line)) {
-                    const old = self.history.orderedRemove(i);
+            while (i < hist.items.len) {
+                if (std.mem.eql(u8, hist.items[i], line)) {
+                    const old = hist.orderedRemove(i);
                     if (old.len > 0) self.alloc.free(old);
+                    if (i < tracked_appended) {
+                        removed_before += 1;
+                        tracked_appended -= 1;
+                    }
+                    mutated = true;
                 } else {
                     i += 1;
                 }
             }
         }
-        const dup = self.alloc.dupe(u8, line) catch return;
-        self.history.append(self.alloc, dup) catch {
-            self.alloc.free(dup);
-            return;
+        const dup = self.alloc.dupe(u8, line) catch return .{
+            .added = false,
+            .mutated = mutated,
+            .removed_before_appended = removed_before,
         };
-        if (max_size > 0 and self.history.items.len > max_size) {
-            const drop_n = self.history.items.len - max_size;
-            for (self.history.items[0..drop_n]) |old| {
+        hist.append(self.alloc, dup) catch {
+            self.alloc.free(dup);
+            return .{
+                .added = false,
+                .mutated = mutated,
+                .removed_before_appended = removed_before,
+            };
+        };
+        if (max_size > 0 and hist.items.len > max_size) {
+            const drop_n = hist.items.len - max_size;
+            for (hist.items[0..drop_n]) |old| {
                 if (old.len > 0) self.alloc.free(old);
             }
-            const rem = self.history.items.len - drop_n;
-            std.mem.copyForwards([]u8, self.history.items[0..rem], self.history.items[drop_n..]);
-            self.history.shrinkRetainingCapacity(rem);
+            const rem = hist.items.len - drop_n;
+            std.mem.copyForwards([]u8, hist.items[0..rem], hist.items[drop_n..]);
+            hist.shrinkRetainingCapacity(rem);
+            const front_removed = @min(drop_n, tracked_appended);
+            removed_before += front_removed;
+            mutated = true;
         }
+        return .{
+            .added = true,
+            .mutated = mutated,
+            .removed_before_appended = removed_before,
+        };
     }
 
     fn addHistory(self: *Editor, line: []const u8) void {
-        self.addHistoryWithPolicy(line, "ignoredups", 1000);
+        _ = self.addHistoryWithPolicy(line, "ignoredups", 1000);
     }
 
     pub fn historyLen(self: *const Editor) usize {
-        return self.history.items.len;
-    }
-
-    pub fn historyEntries(self: *const Editor, alloc: std.mem.Allocator) [][]u8 {
-        if (self.history.items.len == 0) return &.{};
-        const out = alloc.alloc([]u8, self.history.items.len) catch return &.{};
-        for (self.history.items, 0..) |h, i| {
-            out[i] = if (h.len > 0) (alloc.dupe(u8, h) catch &.{}) else &.{};
-        }
-        return out;
-    }
-
-    pub fn syncFrom(self: *Editor, entries: []const []const u8) void {
-        for (self.history.items) |old| {
-            if (old.len > 0) self.alloc.free(old);
-        }
-        self.history.clearRetainingCapacity();
-        for (entries) |e| {
-            const dup: []u8 = if (e.len > 0) (self.alloc.dupe(u8, e) catch &.{}) else &.{};
-            self.history.append(self.alloc, dup) catch {};
-        }
+        return self.histConst().items.len;
     }
 
     pub const HistoryLoadResult = struct {
@@ -602,6 +647,7 @@ pub const Editor = struct {
         const res = sys.readFileFromOffsetLocked(self.alloc, path, 0, 0) orelse return .{ .offset = 0, .ino = 0 };
         defer if (res.data.len > 0) self.alloc.free(res.data);
 
+        const hist = self.histMut();
         var it = std.mem.splitScalar(u8, res.data, '\n');
         while (it.next()) |raw_line| {
             const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
@@ -610,17 +656,17 @@ pub const Editor = struct {
                 raw_line;
             if (line.len > 0) {
                 const dup = self.alloc.dupe(u8, line) catch continue;
-                self.history.append(self.alloc, dup) catch {};
+                hist.append(self.alloc, dup) catch self.alloc.free(dup);
             }
         }
-        if (max_size > 0 and self.history.items.len > max_size) {
-            const drop_n = self.history.items.len - max_size;
-            for (self.history.items[0..drop_n]) |old| {
+        if (max_size > 0 and hist.items.len > max_size) {
+            const drop_n = hist.items.len - max_size;
+            for (hist.items[0..drop_n]) |old| {
                 if (old.len > 0) self.alloc.free(old);
             }
-            const rem = self.history.items.len - drop_n;
-            std.mem.copyForwards([]u8, self.history.items[0..rem], self.history.items[drop_n..]);
-            self.history.shrinkRetainingCapacity(rem);
+            const rem = hist.items.len - drop_n;
+            std.mem.copyForwards([]u8, hist.items[0..rem], hist.items[drop_n..]);
+            hist.shrinkRetainingCapacity(rem);
         }
         return .{ .offset = res.new_offset, .ino = res.file_ino };
     }
@@ -656,21 +702,23 @@ pub const Editor = struct {
     }
 
     fn historyPrev(self: *Editor) void {
-        if (self.history.items.len == 0 or self.hist_idx == 0) return;
-        if (self.hist_idx == self.history.items.len) {
+        const hist = self.histConst();
+        if (hist.items.len == 0 or self.hist_idx == 0) return;
+        if (self.hist_idx == hist.items.len) {
             self.setDraft(self.buf.text());
         }
         self.hist_idx -= 1;
-        self.buf.set(self.history.items[self.hist_idx]);
+        self.buf.set(hist.items[self.hist_idx]);
     }
 
     fn historyNext(self: *Editor) void {
-        if (self.hist_idx >= self.history.items.len) return;
+        const hist = self.histConst();
+        if (self.hist_idx >= hist.items.len) return;
         self.hist_idx += 1;
-        if (self.hist_idx == self.history.items.len) {
+        if (self.hist_idx == hist.items.len) {
             self.buf.set(self.draft);
         } else {
-            self.buf.set(self.history.items[self.hist_idx]);
+            self.buf.set(hist.items[self.hist_idx]);
         }
     }
 
@@ -719,13 +767,14 @@ pub const Editor = struct {
 
     fn buildUniqueHistory(self: *Editor) void {
         self.search_unique.clearRetainingCapacity();
-        if (self.history.items.len == 0) return;
+        const hist = self.histConst();
+        if (hist.items.len == 0) return;
         var seen = std.StringHashMap(void).init(self.alloc);
         defer seen.deinit();
-        var i = self.history.items.len;
+        var i = hist.items.len;
         while (i > 0) {
             i -= 1;
-            const entry = self.history.items[i];
+            const entry = hist.items[i];
             if (entry.len == 0) continue;
             const gop = seen.getOrPut(entry) catch continue;
             if (!gop.found_existing) {
@@ -736,7 +785,7 @@ pub const Editor = struct {
 
     fn pickerItemAt(self: *const Editor, idx: usize) []const u8 {
         return switch (self.picker_mode) {
-            .history => self.history.items[idx],
+            .history => self.histConst().items[idx],
             .files, .dirs => self.picker_items.items[idx],
             .none => "",
         };
@@ -754,10 +803,11 @@ pub const Editor = struct {
         self.search_results.clearRetainingCapacity();
         const query = std.mem.trim(u8, self.search_query.items, " \t");
         const has_query = query.len > 0;
+        const hist = self.histConst();
         switch (self.picker_mode) {
             .history => {
                 for (self.search_unique.items, 0..) |hidx, rank| {
-                    const cmd = self.history.items[hidx];
+                    const cmd = hist.items[hidx];
                     if (!has_query) {
                         self.search_results.append(self.alloc, .{ .hist_idx = hidx, .rank = rank, .score = 0 }) catch break;
                     } else if (matchFzfQuery(cmd, query)) |sc| {
@@ -795,18 +845,19 @@ pub const Editor = struct {
     }
 
     fn doYankLastArg(self: *Editor) void {
-        if (self.history.items.len == 0) return;
+        const hist = self.histConst();
+        if (hist.items.len == 0) return;
         if (self.yank_arg_active) {
             if (self.yank_arg_hist_idx == 0) return;
             self.yank_arg_hist_idx -= 1;
-            const arg = lastWordOfLine(self.history.items[self.yank_arg_hist_idx]);
+            const arg = lastWordOfLine(hist.items[self.yank_arg_hist_idx]);
             self.buf.replaceRange(self.yank_arg_start, self.yank_arg_end, arg);
             self.yank_arg_end = self.yank_arg_start + arg.len;
             return;
         }
         self.pushUndo();
-        const hidx = self.history.items.len - 1;
-        const arg = lastWordOfLine(self.history.items[hidx]);
+        const hidx = hist.items.len - 1;
+        const arg = lastWordOfLine(hist.items[hidx]);
         const start = self.buf.cursor;
         self.buf.insert(arg);
         self.yank_arg_active = true;
@@ -932,22 +983,23 @@ pub const Editor = struct {
                 if (self.picker_mode == .history and self.search_results.items.len > 0) {
                     const prev_sel = @min(self.search_selected, self.search_results.items.len - 1);
                     const hidx = self.search_results.items[prev_sel].hist_idx;
-                    if (hidx < self.history.items.len) {
-                        const target = self.alloc.dupe(u8, self.history.items[hidx]) catch return .continue_edit;
+                    const hist = self.histMut();
+                    if (hidx < hist.items.len) {
+                        const target = self.alloc.dupe(u8, hist.items[hidx]) catch return .continue_edit;
                         var keep_target = false;
                         defer if (!keep_target) self.alloc.free(target);
 
                         // Remove all identical duplicates of the deleted entry from history
                         var hi: usize = 0;
-                        while (hi < self.history.items.len) {
-                            if (std.mem.eql(u8, self.history.items[hi], target)) {
-                                const removed = self.history.orderedRemove(hi);
+                        while (hi < hist.items.len) {
+                            if (std.mem.eql(u8, hist.items[hi], target)) {
+                                const removed = hist.orderedRemove(hi);
                                 if (removed.len > 0) self.alloc.free(removed);
                             } else {
                                 hi += 1;
                             }
                         }
-                        self.hist_idx = self.history.items.len;
+                        self.hist_idx = hist.items.len;
                         if (self.deleted_history_cmd) |old| self.alloc.free(old);
                         self.deleted_history_cmd = target;
                         keep_target = true;
@@ -1308,15 +1360,17 @@ pub const Editor = struct {
     }
 
     fn persistHistoryDelete(self: *Editor, st: *state_mod.ShellState, deleted_cmd: []const u8) void {
-        for (st.history.items) |old| {
-            if (old.len > 0) st.alloc.free(old);
-        }
-        st.history.clearRetainingCapacity();
-        for (self.history.items) |h| {
-            const dup: []u8 = if (h.len > 0) (st.alloc.dupe(u8, h) catch continue) else &.{};
-            st.history.append(st.alloc, dup) catch {
-                if (dup.len > 0) st.alloc.free(dup);
-            };
+        if (self.history_ptr != &st.history) {
+            for (st.history.items) |old| {
+                if (old.len > 0) st.alloc.free(old);
+            }
+            st.history.clearRetainingCapacity();
+            for (self.histConst().items) |h| {
+                const dup: []u8 = if (h.len > 0) (st.alloc.dupe(u8, h) catch continue) else &.{};
+                st.history.append(st.alloc, dup) catch {
+                    if (dup.len > 0) st.alloc.free(dup);
+                };
+            }
         }
         st.history_appended_count = @min(st.history_appended_count, st.history.items.len);
         // Multiline entries are never stored in HISTFILE; avoid unnecessary full atomic rewrite.
@@ -1350,7 +1404,7 @@ pub const Editor = struct {
 
         self.buf.clear();
         self.clearUndoStack();
-        self.hist_idx = self.history.items.len;
+        self.hist_idx = self.histConst().items.len;
         self.setDraft("");
         self.closePicker();
         if (self.deleted_history_cmd) |d| {
@@ -1414,7 +1468,7 @@ pub const Editor = struct {
                     st.last_status = saved_status;
 
                     if (st.history_dirty) {
-                        self.syncFrom(st.history.items);
+                        self.onExternalHistoryChanged();
                         st.history_dirty = false;
                     }
                     if (new_line_opt) |new_line| {
@@ -2456,8 +2510,9 @@ fn collectSearchPreview(alloc: std.mem.Allocator, ed: *const Editor, max_items: 
     if (ed.search_selected >= scroll + max_items) scroll = ed.search_selected - max_items + 1;
     const end = @min(scroll + max_items, total);
     const out = alloc.alloc([]const u8, end - scroll) catch return &.{};
+    const hist = ed.histConst();
     for (scroll..end, 0..) |idx, k| {
-        out[k] = ed.history.items[ed.search_results.items[idx].hist_idx];
+        out[k] = hist.items[ed.search_results.items[idx].hist_idx];
     }
     return out;
 }
@@ -2761,16 +2816,16 @@ test "readline wrap layout, path escaping, HISTCONTROL, and bind" {
     try std.testing.expectEqual(@as(usize, 4), findWordStart("cat my\\ file", 12));
 
     var ed = Editor.init(alloc);
-    ed.addHistoryWithPolicy(" secret", "ignoreboth", 100);
-    try std.testing.expectEqual(@as(usize, 0), ed.history.items.len);
-    ed.addHistoryWithPolicy("echo 1", "ignoreboth", 100);
-    ed.addHistoryWithPolicy("echo 1", "ignoreboth", 100);
-    try std.testing.expectEqual(@as(usize, 1), ed.history.items.len);
-    ed.addHistoryWithPolicy("echo 2", "erasedups", 100);
-    ed.addHistoryWithPolicy("echo 1", "erasedups", 100);
-    try std.testing.expectEqual(@as(usize, 2), ed.history.items.len);
-    try std.testing.expectEqualStrings("echo 2", ed.history.items[0]);
-    try std.testing.expectEqualStrings("echo 1", ed.history.items[1]);
+    _ = ed.addHistoryWithPolicy(" secret", "ignoreboth", 100);
+    try std.testing.expectEqual(@as(usize, 0), ed.historyLen());
+    _ = ed.addHistoryWithPolicy("echo 1", "ignoreboth", 100);
+    _ = ed.addHistoryWithPolicy("echo 1", "ignoreboth", 100);
+    try std.testing.expectEqual(@as(usize, 1), ed.historyLen());
+    _ = ed.addHistoryWithPolicy("echo 2", "erasedups", 100);
+    _ = ed.addHistoryWithPolicy("echo 1", "erasedups", 100);
+    try std.testing.expectEqual(@as(usize, 2), ed.historyLen());
+    try std.testing.expectEqualStrings("echo 2", ed.histConst().items[0]);
+    try std.testing.expectEqualStrings("echo 1", ed.histConst().items[1]);
 
     var binds = std.StringHashMap([]u8).init(alloc);
     var empty_shell = std.StringHashMap([]u8).init(alloc);
@@ -2789,7 +2844,7 @@ test "readline history navigation and Ctrl-R reverse search" {
     ed.addHistory("echo first");
     ed.addHistory("git status");
     ed.addHistory("echo second");
-    ed.hist_idx = ed.history.items.len;
+    ed.hist_idx = ed.historyLen();
 
     _ = ed.handleKey(testChar("d"), &empty_bind, &empty_bind);
     _ = ed.handleKey(testChar("r"), &empty_bind, &empty_bind);
@@ -2897,7 +2952,7 @@ test "readline Shift-Delete, Ctrl-T file picker, Alt-C dir picker, and bind over
     const del_cmd = ed.takeDeletedHistoryCmd() orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("drop_me", del_cmd);
     try std.testing.expect(ed.takeDeletedHistoryCmd() == null);
-    try std.testing.expectEqual(@as(usize, 2), ed.history.items.len);
+    try std.testing.expectEqual(@as(usize, 2), ed.historyLen());
     try std.testing.expectEqualStrings("keep_two", ed.selectedSearchCommand().?);
     _ = ed.handleKey(.esc, &empty_bind, &empty_bind);
 
@@ -2941,10 +2996,11 @@ test "readline Shift-Delete, Ctrl-T file picker, Alt-C dir picker, and bind over
 
 test "readline Shift-Delete middle entry with testing allocator and safe quoting" {
     const alloc = std.testing.allocator;
-    var ed = Editor.init(alloc);
+    var shared_hist: std.ArrayList([]u8) = .empty;
+    var ed = Editor.initWithHistory(alloc, &shared_hist);
     defer {
-        for (ed.history.items) |h| alloc.free(h);
-        ed.history.deinit(alloc);
+        for (shared_hist.items) |h| alloc.free(h);
+        shared_hist.deinit(alloc);
         for (ed.picker_items.items) |it| alloc.free(it);
         ed.picker_items.deinit(alloc);
         if (ed.deleted_history_cmd) |d| alloc.free(d);
@@ -2964,6 +3020,9 @@ test "readline Shift-Delete middle entry with testing allocator and safe quoting
     ed.addHistory("first");
     ed.addHistory("middle");
     ed.addHistory("last");
+    // Shared history pointer identity: zero copy
+    try std.testing.expectEqual(@as(usize, 3), shared_hist.items.len);
+    try std.testing.expect(ed.histConst() == &shared_hist);
     _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
     _ = ed.handleKey(.down, &empty_bind, &empty_bind);
     try std.testing.expectEqualStrings("middle", ed.selectedSearchCommand().?);
@@ -2971,7 +3030,7 @@ test "readline Shift-Delete middle entry with testing allocator and safe quoting
     const del_cmd = ed.takeDeletedHistoryCmd() orelse return error.TestUnexpectedResult;
     defer alloc.free(del_cmd);
     try std.testing.expectEqualStrings("middle", del_cmd);
-    try std.testing.expectEqual(@as(usize, 2), ed.history.items.len);
+    try std.testing.expectEqual(@as(usize, 2), shared_hist.items.len);
     _ = ed.handleKey(.esc, &empty_bind, &empty_bind);
 
     // Single-quote helper escapes embedded quotes safely

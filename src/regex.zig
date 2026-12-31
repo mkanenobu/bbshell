@@ -3,8 +3,102 @@
 //! POSIX character classes, capture groups (BASH_REMATCH), and nocasematch.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const MAX_GROUPS = 32;
+const CACHE_SIZE = 16;
+const MAX_CACHED_PAT_LEN = 4096;
+
+inline fn cacheAlloc() std.mem.Allocator {
+    return if (builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;
+}
+
+const CacheSlot = struct {
+    used: bool = false,
+    valid: bool = false,
+    hash: u64 = 0,
+    stamp: u64 = 0,
+    pat: []u8 = &.{},
+    prog: Prog = undefined,
+    arena: ?std.heap.ArenaAllocator = null,
+};
+
+const CacheLookup = struct {
+    valid: bool,
+    prog: Prog,
+};
+
+var regex_cache_slots: [CACHE_SIZE]CacheSlot = @splat(.{});
+var regex_cache_clock: u64 = 0;
+var regex_cache_hits: u64 = 0;
+var regex_cache_misses: u64 = 0;
+
+pub fn clearCache() void {
+    for (&regex_cache_slots) |*slot| {
+        if (slot.arena) |*a| a.deinit();
+        slot.* = .{};
+    }
+    regex_cache_clock = 0;
+    regex_cache_hits = 0;
+    regex_cache_misses = 0;
+}
+
+pub fn cacheStats() struct { hits: u64, misses: u64 } {
+    return .{ .hits = regex_cache_hits, .misses = regex_cache_misses };
+}
+
+fn getOrCompileCached(pat: []const u8) ?CacheLookup {
+    const h = std.hash.Wyhash.hash(0, pat);
+    var victim_idx: usize = 0;
+    var victim_stamp: u64 = std.math.maxInt(u64);
+
+    for (&regex_cache_slots, 0..) |*slot, i| {
+        if (slot.used and slot.hash == h and std.mem.eql(u8, pat, slot.pat)) {
+            regex_cache_clock += 1;
+            slot.stamp = regex_cache_clock;
+            regex_cache_hits += 1;
+            return .{ .valid = slot.valid, .prog = slot.prog };
+        }
+        if (!slot.used) {
+            victim_idx = i;
+            victim_stamp = 0;
+        } else if (victim_stamp > 0 and slot.stamp < victim_stamp) {
+            victim_idx = i;
+            victim_stamp = slot.stamp;
+        }
+    }
+
+    regex_cache_misses += 1;
+    const slot = &regex_cache_slots[victim_idx];
+    if (slot.arena) |*a| {
+        a.deinit();
+        slot.arena = null;
+    }
+    slot.used = false;
+
+    var arena = std.heap.ArenaAllocator.init(cacheAlloc());
+    const aa = arena.allocator();
+    const pat_copy = aa.dupe(u8, pat) catch {
+        arena.deinit();
+        return null;
+    };
+    const prog_opt = compileEre(aa, pat_copy);
+    regex_cache_clock += 1;
+    slot.arena = arena;
+    slot.pat = pat_copy;
+    slot.hash = h;
+    slot.stamp = regex_cache_clock;
+    slot.used = true;
+    if (prog_opt) |p| {
+        slot.valid = true;
+        slot.prog = p;
+        return .{ .valid = true, .prog = p };
+    } else {
+        slot.valid = false;
+        slot.prog = undefined;
+        return .{ .valid = false, .prog = undefined };
+    }
+}
 
 inline fn decodeUtf8(s: []const u8, pos: usize) struct { cp: u32, next: usize } {
     if (pos >= s.len) return .{ .cp = 0, .next = pos };
@@ -461,14 +555,16 @@ fn compileEre(alloc: std.mem.Allocator, pat: []const u8) ?Prog {
     if (parser.failed or parser.pos != pat.len) return null;
     var insts: std.ArrayList(Inst) = .empty;
     var overflow = false;
-    insts.append(alloc, .{ .save = 0 }) catch {};
+    insts.append(alloc, .{ .save = 0 }) catch return null;
     compileNode(alloc, root, &insts, &overflow);
-    insts.append(alloc, .{ .save = 1 }) catch {};
-    insts.append(alloc, .match) catch {};
+    insts.append(alloc, .{ .save = 1 }) catch return null;
+    insts.append(alloc, .match) catch return null;
     if (overflow) return null;
+    const insts_slice = insts.toOwnedSlice(alloc) catch return null;
+    const classes_slice = parser.classes.toOwnedSlice(alloc) catch return null;
     return .{
-        .insts = insts.toOwnedSlice(alloc) catch &.{},
-        .classes = parser.classes.toOwnedSlice(alloc) catch &.{},
+        .insts = insts_slice,
+        .classes = classes_slice,
         .num_groups = parser.num_groups,
     };
 }
@@ -590,11 +686,20 @@ pub const MatchResult = struct {
 
 /// Runs POSIX ERE match. Caller owns returned `groups` slices (allocated from `out_alloc`).
 pub fn matchEre(out_alloc: std.mem.Allocator, text: []const u8, pat: []const u8, icase: bool) MatchResult {
-    var arena = std.heap.ArenaAllocator.init(out_alloc);
-    defer arena.deinit();
-    const alloc = arena.allocator();
+    var stack_buf: [8192]u8 = undefined;
+    var scratch_arena = std.heap.ArenaAllocator.init(out_alloc);
+    defer scratch_arena.deinit();
+    var bfa = std.heap.BufferFirstAllocator.init(&stack_buf, scratch_arena.allocator());
+    const alloc = bfa.allocator();
 
-    const prog = compileEre(alloc, pat) orelse return .{ .status = 2, .groups = &.{} };
+    const prog: Prog = if (pat.len <= MAX_CACHED_PAT_LEN) blk: {
+        if (getOrCompileCached(pat)) |entry| {
+            if (!entry.valid) return .{ .status = 2, .groups = &.{} };
+            break :blk entry.prog;
+        }
+        break :blk compileEre(alloc, pat) orelse return .{ .status = 2, .groups = &.{} };
+    } else (compileEre(alloc, pat) orelse return .{ .status = 2, .groups = &.{} });
+
     const visited = alloc.alloc(u32, prog.insts.len) catch return .{ .status = 2, .groups = &.{} };
     @memset(visited, 0);
     var gen: u32 = 0;
@@ -657,4 +762,41 @@ test "pure Zig POSIX ERE regex engine" {
 
     try std.testing.expectEqual(@as(i32, 1), matchEre(a, "あ", "^.$", false).status);
     try std.testing.expectEqual(@as(i32, 1), matchEre(a, "あいう", "^.{3}$", false).status);
+}
+
+test "regex compile LRU cache hits, icase, invalid, and eviction" {
+    clearCache();
+    defer clearCache();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const pat = "^([a-z]+)_([0-9]+)$";
+    try std.testing.expectEqual(@as(i32, 1), matchEre(a, "abc_12", pat, false).status);
+    const s1 = cacheStats();
+    try std.testing.expectEqual(@as(u64, 0), s1.hits);
+    try std.testing.expectEqual(@as(u64, 1), s1.misses);
+
+    // Cache hit with both icase=false and icase=true
+    try std.testing.expectEqual(@as(i32, 0), matchEre(a, "ABC_12", pat, false).status);
+    try std.testing.expectEqual(@as(i32, 1), matchEre(a, "ABC_12", pat, true).status);
+    const s2 = cacheStats();
+    try std.testing.expectEqual(@as(u64, 2), s2.hits);
+    try std.testing.expectEqual(@as(u64, 1), s2.misses);
+
+    // Invalid regex cached cleanly
+    try std.testing.expectEqual(@as(i32, 2), matchEre(a, "x", "[bad", false).status);
+    try std.testing.expectEqual(@as(i32, 2), matchEre(a, "x", "[bad", false).status);
+    try std.testing.expectEqual(@as(u64, 3), cacheStats().hits);
+
+    // Eviction across > CACHE_SIZE distinct patterns
+    var i: usize = 0;
+    while (i < CACHE_SIZE + 8) : (i += 1) {
+        const p = try std.fmt.allocPrint(a, "^pat_{d}_([0-9]+)$", .{i});
+        const t = try std.fmt.allocPrint(a, "pat_{d}_99", .{i});
+        const r = matchEre(a, t, p, false);
+        try std.testing.expectEqual(@as(i32, 1), r.status);
+        try std.testing.expectEqualStrings("99", r.groups[1]);
+    }
 }

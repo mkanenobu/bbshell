@@ -158,3 +158,102 @@ test "AST arenas freed for non-func evals and retained accurately for func_def" 
     st.freeRetainedAstArenas();
     try std.testing.expectEqual(@as(usize, 0), st.retained_ast_arenas.items.len);
 }
+
+test "IndexedArray dense fast path and sparse transitions" {
+    const state_mod = @import("state.zig");
+    const alloc = std.testing.allocator;
+
+    var arr = state_mod.IndexedArray.init();
+    defer arr.deinit(alloc);
+
+    try arr.push(alloc, try alloc.dupe(u8, "zero"));
+    try arr.push(alloc, try alloc.dupe(u8, "one"));
+    try arr.push(alloc, try alloc.dupe(u8, "two"));
+    try std.testing.expect(arr.sparse == null);
+    try std.testing.expectEqual(@as(i64, 2), arr.max_key);
+    try std.testing.expectEqual(@as(usize, 3), arr.count());
+    try std.testing.expectEqualStrings("one", arr.get(1).?);
+
+    // Overwrite and pop-last stay in dense mode
+    try arr.put(alloc, 1, try alloc.dupe(u8, "ONE"));
+    arr.remove(alloc, 2);
+    try std.testing.expect(arr.sparse == null);
+    try std.testing.expectEqual(@as(i64, 1), arr.max_key);
+    try std.testing.expectEqualStrings("ONE", arr.get(1).?);
+
+    // Clone in dense mode
+    var c1 = arr.clone(alloc);
+    defer c1.deinit(alloc);
+    try std.testing.expect(c1.sparse == null);
+    try std.testing.expectEqualStrings("ONE", c1.get(1).?);
+
+    // Sparse write transitions cleanly to HashMap
+    try arr.put(alloc, 10, try alloc.dupe(u8, "ten"));
+    try std.testing.expect(arr.sparse != null);
+    try std.testing.expectEqual(@as(usize, 0), arr.dense.items.len);
+    try std.testing.expectEqual(@as(i64, 10), arr.max_key);
+    try std.testing.expectEqual(@as(usize, 3), arr.count());
+    try std.testing.expectEqualStrings("zero", arr.get(0).?);
+    try std.testing.expectEqualStrings("ten", arr.get(10).?);
+
+    // Removing max_key in sparse mode recomputes max_key
+    arr.remove(alloc, 10);
+    try std.testing.expectEqual(@as(i64, 1), arr.max_key);
+    try std.testing.expectEqual(@as(usize, 2), arr.count());
+
+    // Middle delete on a dense array transitions to sparse cleanly
+    var arr2 = state_mod.IndexedArray.init();
+    defer arr2.deinit(alloc);
+    try arr2.push(alloc, try alloc.dupe(u8, "a"));
+    try arr2.push(alloc, try alloc.dupe(u8, "b"));
+    try arr2.push(alloc, try alloc.dupe(u8, "c"));
+    arr2.remove(alloc, 1);
+    try std.testing.expect(arr2.sparse != null);
+    try std.testing.expectEqual(@as(usize, 2), arr2.count());
+    try std.testing.expectEqualStrings("a", arr2.get(0).?);
+    try std.testing.expect(arr2.get(1) == null);
+    try std.testing.expectEqualStrings("c", arr2.get(2).?);
+}
+
+test "cmd_subst parse cache hits and respects live function overrides" {
+    const state_mod = @import("state.zig");
+    const exec = @import("exec.zig");
+    var st = state_mod.ShellState.init(std.heap.c_allocator, "bbshell");
+    defer st.deinitAll();
+
+    _ = exec.evalStr(&st, "x=$(printf '%s' hi)");
+    _ = exec.evalStr(&st, "y=$(printf '%s' hi)");
+    try std.testing.expect(st.cmd_subst_cache.hits >= 1);
+    const xv = st.getVarAlloc(std.testing.allocator, "x") orelse "";
+    defer if (xv.len > 0) std.testing.allocator.free(xv);
+    const yv = st.getVarAlloc(std.testing.allocator, "y") orelse "";
+    defer if (yv.len > 0) std.testing.allocator.free(yv);
+    try std.testing.expectEqualStrings("hi", xv);
+    try std.testing.expectEqualStrings("hi", yv);
+
+    // Populate cache for `echo ok`, then override `echo` with a shell function
+    _ = exec.evalStr(&st, "a=$(echo ok)");
+    _ = exec.evalStr(&st, "echo() { printf 'overridden:%s\\n' \"$1\"; }");
+    _ = exec.evalStr(&st, "b=$(echo ok)");
+    const av = st.getVarAlloc(std.testing.allocator, "a") orelse "";
+    defer if (av.len > 0) std.testing.allocator.free(av);
+    const bv = st.getVarAlloc(std.testing.allocator, "b") orelse "";
+    defer if (bv.len > 0) std.testing.allocator.free(bv);
+    try std.testing.expectEqualStrings("ok", av);
+    try std.testing.expectEqualStrings("overridden:ok", bv);
+
+    // Nested 35x $(...) inside $(( ... )) must not trigger UAF via CmdSubstCache eviction
+    _ = exec.evalStr(&st, "unset -f echo");
+    _ = exec.evalStr(&st, "sum=$(echo $(( $(echo 1) + $(echo 2) + $(echo 3) + $(echo 4) + $(echo 5) + $(echo 6) + $(echo 7) + $(echo 8) + $(echo 9) + $(echo 10) + $(echo 11) + $(echo 12) + $(echo 13) + $(echo 14) + $(echo 15) + $(echo 16) + $(echo 17) + $(echo 18) + $(echo 19) + $(echo 20) + $(echo 21) + $(echo 22) + $(echo 23) + $(echo 24) + $(echo 25) + $(echo 26) + $(echo 27) + $(echo 28) + $(echo 29) + $(echo 30) + $(echo 31) + $(echo 32) + $(echo 33) + $(echo 34) + $(echo 35) )))");
+    const sv = st.getVarAlloc(std.testing.allocator, "sum") orelse "";
+    defer if (sv.len > 0) std.testing.allocator.free(sv);
+    try std.testing.expectEqualStrings("630", sv);
+
+    // Sparse max_key == maxInt(i64) push must fail with SubscriptOverflow instead of wrapping negative
+    var ov = state_mod.IndexedArray.init();
+    defer ov.deinit(std.testing.allocator);
+    try ov.put(std.testing.allocator, std.math.maxInt(i64), try std.testing.allocator.dupe(u8, "x"));
+    const y = try std.testing.allocator.dupe(u8, "y");
+    try std.testing.expectError(error.SubscriptOverflow, ov.push(std.testing.allocator, y));
+    std.testing.allocator.free(y);
+}
