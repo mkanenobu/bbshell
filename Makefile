@@ -5,7 +5,7 @@ BASH_REF   ?= $(shell [ -x /opt/homebrew/bin/bash ] && echo /opt/homebrew/bin/ba
 PYTHON     ?= python3
 BIN        ?= $(CURDIR)/bbshell
 
-SRCS       := src/main.zig csrc/bbshell_shim.c
+SRCS       := src/main.zig
 FUZZ_COUNT ?= 400
 FUZZ_SEED  ?= 42
 TIMEOUT    ?= 5.0
@@ -33,7 +33,7 @@ check: fmt-check ## Check formatting and syntax of Zig sources
 	@for f in src/*.zig; do $(ZIG) ast-check "$$f" || exit 1; done
 
 unit: ## Run Zig unit tests
-	$(ZIG) test $(ZIG_FLAGS) src/tests.zig csrc/bbshell_shim.c
+	$(ZIG) test $(ZIG_FLAGS) src/tests.zig
 
 test-diff: build ## Run POSIX & Bash differential tests (GNU Bash + self-hosted bbshell)
 	$(BASH_REF) tests/diff_test.sh

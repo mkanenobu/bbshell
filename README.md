@@ -20,7 +20,7 @@ A POSIX `sh` / GNU Bash 5.x-compatible shell with a built-in Readline line edito
 - `src/builtins.zig` — Shell builtins (`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `ulimit`, `caller`, `hash`, `type`, `command`, `complete`/`compgen`/`compopt`, `jobs`/`fg`/`bg`/`wait`/`kill`, etc.)
 - `src/readline.zig` — Built-in Readline (multiline wrapping, `SIGWINCH`, UTF-8/wide-character display width, Emacs keybindings, Undo `Ctrl-_`, Kill Ring `Alt-Y`, `Alt-.`, `Ctrl-R`/`Ctrl-S` 23-line candidate preview UI, `bind -x` with `READLINE_LINE`/`READLINE_POINT` including `fzf` integration, `~/.inputrc` `completion-ignore-case`/`completion-map-case`, and programmable Tab completion)
 - `src/comp_plugins.zig` — Standalone pluggable completion loader decoupled from the main shell module (lazy loading on first Tab press, supporting both `.sh` scripts and executable plugins)
-- `src/sys.zig` — Native OS syscall bindings
+- `src/sys.zig` — Pure-Zig POSIX/OS syscall layer calling system libc directly (`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execv`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `mkstemp`/`unlink` for >4KB heredocs, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir` with `d_type`, `stat`/`fstatat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`)
 - `src/tests.zig` — Aggregated unit test entry point
 
 ### Pluggable Completion Plugins (`completions/`)
@@ -35,9 +35,6 @@ Two plugin formats are supported per command `<cmd>` (no rebuild required):
 - `<cmd>` (`chmod +x`) — Executable plugin in any language; receives `COMP_LINE`, `COMP_POINT`, `COMP_CWORD`, and `COMP_CMD` in its environment plus command words as arguments, and prints one candidate per line to stdout
 
 Bundled task-runner plugins: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `just`, and `cargo` (`Makefile` targets, nearest `package.json` `"scripts"` across parent directories, `justfile` recipes, and `Cargo.toml` bins/examples).
-
-### POSIX Syscall Shim
-- `csrc/bbshell_shim.c` — Thin OS syscall wrapper (`termios`, `ioctl(TIOCGWINSZ)`, `poll`, `fork`/`execvp`/`waitpid`, `pipe`/`dup2`/`fcntl`, `mkstemp`/`unlink` for >4KB heredocs, `sigaction`/`setpgid`/`tcsetpgrp`, `opendir`/`readdir`/`stat`, `getrlimit`/`setrlimit`, `localtime_r`/`strftime`). Zero dependencies on `glob`, `regex`, or `stdio`.
 
 ### Test Suites
 - `Makefile` — Task runner for building, static checks, and test suites
