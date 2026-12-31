@@ -424,7 +424,7 @@ fn captureCmdSubst(out_alloc: std.mem.Allocator, body: []const u8, st: *ShellSta
         st.shell_pgid = 0;
         st.subshell_level += 1;
         st.traps.clearRetainingCapacity();
-        if (!(getShoptVal(st, "inherit_errexit") orelse false)) {
+        if (!(getShoptVal(st, "inherit_errexit") orelse false) and !(getSetOptVal(st, "posix") orelse false)) {
             st.errexit = false;
         }
         // Bash shorthand: `$(< file)`
@@ -3118,6 +3118,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             var guard = RedirGuard{};
             if (!applyRedirs(arena.allocator(), g.redirs, st, &guard, true)) {
                 guard.restore();
+                check_errexit = true;
                 break :blk 1;
             }
             defer guard.restore();
@@ -3129,6 +3130,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             var guard = RedirGuard{};
             if (!applyRedirs(arena.allocator(), ic.redirs, st, &guard, true)) {
                 guard.restore();
+                check_errexit = true;
                 break :blk 1;
             }
             defer guard.restore();
@@ -3161,6 +3163,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             var guard = RedirGuard{};
             if (!applyRedirs(arena.allocator(), wc.redirs, st, &guard, true)) {
                 guard.restore();
+                check_errexit = true;
                 break :blk 1;
             }
             defer guard.restore();
@@ -3199,6 +3202,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             var guard = RedirGuard{};
             if (!applyRedirs(tmp, sc.redirs, st, &guard, true)) {
                 guard.restore();
+                check_errexit = true;
                 break :blk 1;
             }
             defer guard.restore();
@@ -3267,6 +3271,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             var guard = RedirGuard{};
             if (!applyRedirs(tmp, fc.redirs, st, &guard, true)) {
                 guard.restore();
+                check_errexit = true;
                 break :blk 1;
             }
             defer guard.restore();
@@ -3297,6 +3302,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             var guard = RedirGuard{};
             if (!applyRedirs(arena.allocator(), fa.redirs, st, &guard, true)) {
                 guard.restore();
+                check_errexit = true;
                 break :blk 1;
             }
             defer guard.restore();
@@ -3305,6 +3311,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 _ = evalArithWord(fa.init, st) catch {
                     sys.writeStderr("bbshell: arithmetic error\n");
                     arith_err = true;
+                    check_errexit = true;
                 };
             }
             st.loop_depth += 1;
@@ -3315,6 +3322,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                     const cv = evalArithWord(fa.cond, st) catch {
                         sys.writeStderr("bbshell: arithmetic error\n");
                         arith_err = true;
+                        check_errexit = true;
                         res = 1;
                         break :blk2 false;
                     };
@@ -3335,6 +3343,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 if (std.mem.trim(u8, fa.step, " \t\n\r").len > 0) {
                     _ = evalArithWord(fa.step, st) catch {
                         sys.writeStderr("bbshell: arithmetic error\n");
+                        check_errexit = true;
                         res = 1;
                         break;
                     };
@@ -3395,6 +3404,7 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
             if (cc.redirs.len > 0) {
                 if (!applyRedirs(tmp, cc.redirs, st, &guard, true)) {
                     guard.restore();
+                    check_errexit = true;
                     break :blk 1;
                 }
             }

@@ -247,6 +247,8 @@ EOF
 run_bash_case "assoc array subscript expansion inside arithmetic (( ))" 'declare -A m=(); for ((i=0; i<5; i++)); do m[k$i]=$i; done; s=0; for ((i=0; i<5; i++)); do ((s += m[k$i])); done; echo "$s"'
 run_bash_case "cmd subst pure builtins and subshell isolation" 'x=1; a=$(echo hi); b=$(printf "%s:%d" ok 7); c=$(printf -v x 99; echo "$x"); d=$(echo "${x:=55}"); echo "$a|$b|$c|$d|$x"'
 run_bash_case "buffered read rewinds seekable fd for subsequent commands and IFS prefix isolation" 'f="/tmp/bbshell_rbuf_$$"; printf "a:b:c\nsecond line\nthird line\n" > "$f"; { IFS=: read -r x y z; rest=$(cat); } < "$f"; IFS=: read -r IFS <<< "p:q"; echo "$x|$y|$z|${rest//$'\''\n'\''/,}|${IFS:+set}"; rm -f "$f"'
+run_bash_case "set -e aborts on compound command redirect failure (group/while/if/for/case)" '(set -e; { echo ok; } < /nonexistent_bbshell_e_1; echo bad1) 2>/dev/null; echo "g:$?"; (set -e; while read l; do :; done < /nonexistent_bbshell_e_2; echo bad2) 2>/dev/null; echo "w:$?"; (set -e; if true; then :; fi < /nonexistent_bbshell_e_3; echo bad3) 2>/dev/null; echo "i:$?"; (set -e; for x in 1; do :; done < /nonexistent_bbshell_e_4; echo bad4) 2>/dev/null; echo "f:$?"; (set -e; case a in a) : ;; esac < /nonexistent_bbshell_e_5; echo bad5) 2>/dev/null; echo "c:$?"; (set -e; { echo ok; } < /nonexistent_bbshell_e_6 || echo suppressed; echo after) 2>/dev/null'
+run_bash_case "set -o posix inherits errexit in command substitution" 'z=$(set -o posix; set -e; x=$(false; echo posix_no); echo "x=$x"); echo "$z"'
 
 # CLI flag checks (-euo pipefail -c, -s with args, -n noexec)
 cli_bash=$(bash -euo pipefail -c 'false | true; echo no' 2>&1); cli_brc=$?

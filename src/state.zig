@@ -1663,18 +1663,18 @@ pub const ShellState = struct {
         if (std.mem.eql(u8, name, "0")) return out_alloc.dupe(u8, self.arg0) catch null;
         if (std.mem.eql(u8, name, "-")) {
             var fl: std.ArrayList(u8) = .empty;
-            fl.append(out_alloc, 'h') catch {};
-            if (self.interactive) fl.append(out_alloc, 'i') catch {};
+            if (self.allexport) fl.append(out_alloc, 'a') catch {};
             if (self.errexit) fl.append(out_alloc, 'e') catch {};
+            if (self.noglob) fl.append(out_alloc, 'f') catch {};
+            if (self.seto_extra.get("hashall") orelse true) fl.append(out_alloc, 'h') catch {};
+            if (self.interactive) fl.append(out_alloc, 'i') catch {};
+            if (self.noexec) fl.append(out_alloc, 'n') catch {};
             if (self.nounset) fl.append(out_alloc, 'u') catch {};
             if (self.xtrace) fl.append(out_alloc, 'x') catch {};
+            if (self.seto_extra.get("braceexpand") orelse true) fl.append(out_alloc, 'B') catch {};
+            if (self.noclobber) fl.append(out_alloc, 'C') catch {};
             if (self.errtrace) fl.append(out_alloc, 'E') catch {};
             if (self.functrace) fl.append(out_alloc, 'T') catch {};
-            if (self.noexec) fl.append(out_alloc, 'n') catch {};
-            if (self.noclobber) fl.append(out_alloc, 'C') catch {};
-            if (self.noglob) fl.append(out_alloc, 'f') catch {};
-            if (self.allexport) fl.append(out_alloc, 'a') catch {};
-            fl.append(out_alloc, 'B') catch {};
             return fl.toOwnedSlice(out_alloc) catch null;
         }
         if (std.mem.eql(u8, name, "*") or std.mem.eql(u8, name, "@")) {
