@@ -3681,6 +3681,10 @@ fn parseTimeoutMs(raw: []const u8) ?i64 {
 }
 
 fn builtinRead(args: []const []const u8, st: *ShellState) i32 {
+    return runBuiltinReadWithIfs(args, st, null);
+}
+
+pub fn runBuiltinReadWithIfs(args: []const []const u8, st: *ShellState, ifs_override: ?[]const u8) i32 {
     var sa: state_mod.StackArena(1024) = .{};
     sa.init(st.alloc);
     defer sa.deinit();
@@ -3805,43 +3809,60 @@ fn builtinRead(args: []const []const u8, st: *ShellState) i32 {
     var escaped = false;
     var read_count: usize = 0;
 
-    while (true) {
-        if (nchars) |lim| {
-            if (read_count >= lim) break;
+    if (raw and nchars == null and deadline_ms == null) {
+        if (sys.readLineRawBuffered(read_fd, delim, alloc, &line)) |found_delim| {
+            got_eof = !found_delim;
+        } else {
+            while (true) {
+                const r = sys.bbshell_read_byte_timeout(read_fd, -1);
+                if (r < 0) {
+                    got_eof = true;
+                    break;
+                }
+                const b: u8 = @intCast(r & 255);
+                if (b == delim) break;
+                line.append(alloc, b) catch {};
+            }
         }
-        const r: i32 = if (deadline_ms) |dl| blk: {
-            const rem = dl - sys.bbshell_time_ms();
-            if (rem <= 0) break :blk -2;
-            break :blk sys.bbshell_read_byte_timeout(read_fd, @intCast(@min(rem, std.math.maxInt(i32))));
-        } else sys.bbshell_read_byte_timeout(read_fd, -1);
+    } else {
+        while (true) {
+            if (nchars) |lim| {
+                if (read_count >= lim) break;
+            }
+            const r: i32 = if (deadline_ms) |dl| blk: {
+                const rem = dl - sys.bbshell_time_ms();
+                if (rem <= 0) break :blk -2;
+                break :blk sys.bbshell_read_byte_timeout(read_fd, @intCast(@min(rem, std.math.maxInt(i32))));
+            } else sys.readByteBuffered(read_fd);
 
-        if (r == -2) {
-            timed_out = true;
-            break;
-        }
-        if (r < 0) {
-            got_eof = true;
-            break;
-        }
-        const b: u8 = @intCast(r & 255);
-        if (escaped) {
-            escaped = false;
-            if (b == '\n') continue;
+            if (r == -2) {
+                timed_out = true;
+                break;
+            }
+            if (r < 0) {
+                got_eof = true;
+                break;
+            }
+            const b: u8 = @intCast(r & 255);
+            if (escaped) {
+                escaped = false;
+                if (b == '\n') continue;
+                line.append(alloc, b) catch {};
+                read_count += 1;
+                continue;
+            }
+            if (!raw and b == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (b == delim) break;
             line.append(alloc, b) catch {};
             read_count += 1;
-            continue;
         }
-        if (!raw and b == '\\') {
-            escaped = true;
-            continue;
-        }
-        if (b == delim) break;
-        line.append(alloc, b) catch {};
-        read_count += 1;
     }
 
     const text = line.items;
-    const ifs = st.ifsAlloc(alloc);
+    const ifs = ifs_override orelse st.ifsSlice(alloc);
     const exit_rc: i32 = if (timed_out) 142 else if (got_eof) 1 else 0;
 
     if (array_name) |aname| {

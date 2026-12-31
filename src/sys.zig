@@ -390,12 +390,129 @@ pub fn bbshell_getpid() i32 {
     return @intCast(c.getpid());
 }
 
+// ---- Seekable regular-file read buffer (like Bash zread/zsyncfd) ----
+
+const FdReadCache = struct {
+    buf: [8192]u8 = undefined,
+    fd: i32 = -1,
+    pos: usize = 0,
+    len: usize = 0,
+    active: bool = false,
+};
+
+var g_read_cache: FdReadCache = .{};
+
+/// Rewinds the OS kernel file offset for any unread buffered bytes and invalidates the cache.
+pub fn syncFdReadCache() void {
+    if (!g_read_cache.active) return;
+    const rem = g_read_cache.len - g_read_cache.pos;
+    if (rem > 0) {
+        _ = c.lseek(g_read_cache.fd, -@as(c.off_t, @intCast(rem)), c.SEEK.CUR);
+    }
+    g_read_cache.active = false;
+    g_read_cache.fd = -1;
+    g_read_cache.pos = 0;
+    g_read_cache.len = 0;
+}
+
+fn ensureFdReadCache(fd: i32) bool {
+    if (fd < 0) return false;
+    if (fd == 0 and g_stdin_mem != null) return false;
+    if (g_read_cache.active) {
+        if (g_read_cache.fd == fd) return true;
+        syncFdReadCache();
+    }
+    var st: c.Stat = undefined;
+    if (c.fstat(fd, &st) != 0) return false;
+    if ((st.mode & c.S.IFMT) != c.S.IFREG) return false;
+    if (c.lseek(fd, 0, c.SEEK.CUR) < 0) return false;
+    g_read_cache.fd = fd;
+    g_read_cache.pos = 0;
+    g_read_cache.len = 0;
+    g_read_cache.active = true;
+    return true;
+}
+
+fn refillFdReadCache() bool {
+    while (true) {
+        const n = c.read(g_read_cache.fd, &g_read_cache.buf, g_read_cache.buf.len);
+        if (n < 0 and lastErrno() == .INTR) continue;
+        if (n <= 0) {
+            g_read_cache.pos = 0;
+            g_read_cache.len = 0;
+            return false;
+        }
+        g_read_cache.pos = 0;
+        g_read_cache.len = @intCast(n);
+        return true;
+    }
+}
+
+/// Reads 1 byte with 8KB buffering for seekable regular files, falling back to 1-byte read for pipes/TTYs.
+pub fn readByteBuffered(fd: i32) i32 {
+    if (fd == 0) {
+        if (g_stdin_mem) |buf| {
+            if (g_stdin_mem_pos < buf.len) {
+                const ch = buf[g_stdin_mem_pos];
+                g_stdin_mem_pos += 1;
+                return @intCast(ch);
+            }
+            return -1;
+        }
+    }
+    if (ensureFdReadCache(fd)) {
+        if (g_read_cache.pos >= g_read_cache.len) {
+            if (!refillFdReadCache()) return -1;
+        }
+        const ch = g_read_cache.buf[g_read_cache.pos];
+        g_read_cache.pos += 1;
+        return @intCast(ch);
+    }
+    return bbshell_read_byte_timeout(fd, -1);
+}
+
+/// Fast raw line reader (no backslash escaping, no nchars, no timeout).
+/// Returns: `true` if delimiter was found, `false` if EOF was reached before delimiter,
+/// or `null` if `fd` is non-seekable (pipe/TTY) and caller should read byte-by-byte.
+pub fn readLineRawBuffered(fd: i32, delim: u8, alloc: std.mem.Allocator, out: *std.ArrayList(u8)) ?bool {
+    if (fd == 0) {
+        if (g_stdin_mem) |buf| {
+            if (g_stdin_mem_pos >= buf.len) return false;
+            const rem = buf[g_stdin_mem_pos..];
+            if (std.mem.indexOfScalar(u8, rem, delim)) |idx| {
+                if (idx > 0) out.appendSlice(alloc, rem[0..idx]) catch {};
+                g_stdin_mem_pos += idx + 1;
+                return true;
+            }
+            out.appendSlice(alloc, rem) catch {};
+            g_stdin_mem_pos = buf.len;
+            return false;
+        }
+    }
+    if (!ensureFdReadCache(fd)) return null;
+    while (true) {
+        if (g_read_cache.pos >= g_read_cache.len) {
+            if (!refillFdReadCache()) return false;
+        }
+        const chunk = g_read_cache.buf[g_read_cache.pos..g_read_cache.len];
+        if (std.mem.indexOfScalar(u8, chunk, delim)) |idx| {
+            if (idx > 0) out.appendSlice(alloc, chunk[0..idx]) catch {};
+            g_read_cache.pos += idx + 1;
+            return true;
+        }
+        out.appendSlice(alloc, chunk) catch {};
+        g_read_cache.pos = g_read_cache.len;
+    }
+}
+
 pub fn bbshell_fork() i32 {
+    syncFdReadCache();
     const p = c.fork();
     if (p == 0) {
         g_stdout_capture = null;
         g_stdin_mem = null;
         g_stdin_mem_pos = 0;
+        g_read_cache.active = false;
     }
     return @intCast(p);
 }
@@ -445,6 +562,9 @@ pub fn bbshell_close_saved_fds() void {
 }
 
 pub fn bbshell_dup2(oldfd: i32, newfd: i32) i32 {
+    if (g_read_cache.active and (g_read_cache.fd == oldfd or g_read_cache.fd == newfd)) {
+        syncFdReadCache();
+    }
     return @intCast(c.dup2(oldfd, newfd));
 }
 
@@ -459,6 +579,9 @@ pub fn bbshell_set_nosigpipe(fd: i32) void {
 }
 
 pub fn bbshell_close(fd: i32) i32 {
+    if (g_read_cache.active and g_read_cache.fd == fd) {
+        syncFdReadCache();
+    }
     for (0..g_saved_fd_count) |i| {
         if (g_saved_fds[i] == fd) {
             g_saved_fds[i] = g_saved_fds[g_saved_fd_count - 1];
@@ -470,6 +593,9 @@ pub fn bbshell_close(fd: i32) i32 {
 }
 
 pub fn bbshell_lseek_set(fd: i32, offset: i64) i64 {
+    if (g_read_cache.active and g_read_cache.fd == fd) {
+        syncFdReadCache();
+    }
     const r = c.lseek(fd, @intCast(offset), c.SEEK.SET);
     return if (r < 0) -1 else @intCast(r);
 }
@@ -478,6 +604,9 @@ pub fn bbshell_lseek_set(fd: i32, offset: i64) i64 {
 /// timeout_ms == -1: blocking read 1 byte (>=0 byte, -1 EOF/err).
 /// timeout_ms == -3: non-consuming readiness probe (returns 1 if data/EOF ready, 0 otherwise).
 pub fn bbshell_read_byte_timeout(fd: i32, timeout_ms: i32) i32 {
+    if (g_read_cache.active and g_read_cache.fd == fd) {
+        syncFdReadCache();
+    }
     if (fd == 0) {
         if (g_stdin_mem) |buf| {
             if (timeout_ms == -3) return 1;
@@ -773,6 +902,9 @@ pub fn endStdoutCapture(saved: StdoutCaptureState) void {
 
 pub fn writeFd(fd: i32, s: []const u8) i64 {
     if (s.len == 0) return 0;
+    if (g_read_cache.active and g_read_cache.fd == fd) {
+        syncFdReadCache();
+    }
     if (fd == 1) {
         if (g_stdout_capture) |cap| {
             cap.appendSlice(g_stdout_capture_alloc, s) catch return -1;
@@ -801,6 +933,9 @@ pub fn writeStderr(s: []const u8) void {
 
 pub fn readFd(fd: i32, buf: []u8) i64 {
     if (buf.len == 0) return 0;
+    if (g_read_cache.active and g_read_cache.fd == fd) {
+        syncFdReadCache();
+    }
     while (true) {
         const n = c.read(fd, buf.ptr, buf.len);
         if (n < 0 and lastErrno() == .INTR) continue;
@@ -990,6 +1125,7 @@ pub fn spawnExternal(
 ) ?i32 {
     if (comptime !builtin.os.tag.isDarwin()) return null;
     if (resolved_path.len == 0 or argv.len == 0) return null;
+    syncFdReadCache();
 
     var path_cb: CStrBuf = .{};
     defer path_cb.deinit();
@@ -1044,6 +1180,7 @@ pub fn spawnExternal(
 
 pub fn execArgv(alloc: std.mem.Allocator, argv: []const []const u8) i32 {
     if (argv.len == 0) return 127;
+    syncFdReadCache();
 
     var c_args = alloc.allocSentinel(?[*:0]const u8, argv.len, null) catch return 126;
     defer alloc.free(c_args);

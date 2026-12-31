@@ -2568,17 +2568,35 @@ fn execSimpleInner(
 
     // Builtin
     if (builtins.isBuiltin(args[0])) {
-        // Fast path: `read ... <<< word` using zero-syscall in-memory stdin buffer
-        if (std.mem.eql(u8, args[0], "read") and temp_names.items.len == 0 and
-            redirs.len == 1 and redirs[0].kind == .herestring and
-            redirs[0].fd == null and redirs[0].fd_var == null)
-        {
-            const target = expandWordSingle(tmp, redirs[0].target, st);
-            const payload = std.fmt.allocPrint(tmp, "{s}\n", .{target}) catch return 1;
-            const saved_in = sys.beginStdinMem(payload);
-            const code = builtins.runBuiltin(args[0], args, decl_assigns, st);
-            sys.endStdinMem(saved_in);
-            return code;
+        // Fast path for `read`: supports optional single `IFS=...` prefix without scope/setenv overhead
+        // and optional `<<< word` herestring via zero-syscall in-memory stdin buffer.
+        if (std.mem.eql(u8, args[0], "read")) {
+            const single_ifs_prefix = temp_names.items.len == 1 and std.mem.eql(u8, temp_names.items[0], "IFS");
+            var reads_into_ifs = false;
+            if (single_ifs_prefix) {
+                for (args[1..]) |arg| {
+                    if (std.mem.eql(u8, arg, "IFS")) {
+                        reads_into_ifs = true;
+                        break;
+                    }
+                }
+            }
+            if ((temp_names.items.len == 0 or (single_ifs_prefix and !reads_into_ifs))) {
+                const ifs_ov: ?[]const u8 = if (single_ifs_prefix) temp_vals.items[0] else null;
+                if (redirs.len == 1 and redirs[0].kind == .herestring and
+                    redirs[0].fd == null and redirs[0].fd_var == null)
+                {
+                    const target = expandWordSingle(tmp, redirs[0].target, st);
+                    const payload = std.fmt.allocPrint(tmp, "{s}\n", .{target}) catch return 1;
+                    const saved_in = sys.beginStdinMem(payload);
+                    const code = builtins.runBuiltinReadWithIfs(args, st, ifs_ov);
+                    sys.endStdinMem(saved_in);
+                    return code;
+                }
+                if (redirs.len == 0 and single_ifs_prefix) {
+                    return builtins.runBuiltinReadWithIfs(args, st, ifs_ov);
+                }
+            }
         }
         var guard = RedirGuard{};
         if (!applyRedirs(tmp, redirs, st, &guard, true)) {
