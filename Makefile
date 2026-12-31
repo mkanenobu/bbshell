@@ -4,6 +4,9 @@ ZIG_FLAGS  ?= -target $(ZIG_TARGET) -lc
 BASH_REF   ?= $(shell [ -x /opt/homebrew/bin/bash ] && echo /opt/homebrew/bin/bash || echo /bin/bash)
 PYTHON     ?= python3
 BIN        ?= $(CURDIR)/bbshell
+PREFIX     ?= $(HOME)/.local
+BINDIR     ?= $(PREFIX)/bin
+DATADIR    ?= $(PREFIX)/share/bbshell
 
 SRCS       := src/main.zig
 FUZZ_COUNT ?= 400
@@ -12,7 +15,7 @@ TIMEOUT    ?= 5.0
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build dev fmt fmt-check check unit test test-diff test-pty test-fuzz test-spec test-bash test-all run clean
+.PHONY: help build dev install uninstall fmt fmt-check check unit test test-diff test-pty test-fuzz test-spec test-bash test-all run clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -22,6 +25,15 @@ build: ## Build release binary (./bbshell)
 
 dev: ## Build debug binary (./bbshell)
 	$(ZIG) build-exe $(ZIG_FLAGS) -O Debug $(SRCS) -femit-bin=$(BIN)
+
+install: build ## Install binary to ~/.local/bin/bbshell and completions to ~/.local/share/bbshell
+	mkdir -p $(BINDIR) $(DATADIR)/completions
+	install -m 755 $(BIN) $(BINDIR)/bbshell
+	install -m 644 completions/*.sh $(DATADIR)/completions/
+
+uninstall: ## Remove installed binary and completions
+	rm -f $(BINDIR)/bbshell
+	rm -rf $(DATADIR)/completions
 
 fmt: ## Format Zig sources in place (zig fmt)
 	$(ZIG) fmt src

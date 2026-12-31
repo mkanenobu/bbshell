@@ -63,6 +63,7 @@ fn joinPath(alloc: std.mem.Allocator, dir: []const u8, file: []const u8) []u8 {
 /// 1. `$BBSHELL_COMPLETION_DIRS` (colon-separated)
 /// 2. `$XDG_CONFIG_HOME/bbshell/completions` or `$HOME/.config/bbshell/completions`
 /// 3. `<bbshell-binary-dir>/completions`
+/// 4. `<bbshell-binary-dir>/../share/bbshell/completions` (e.g. `~/.local/share/bbshell/completions`)
 pub fn pluginDirs(alloc: std.mem.Allocator, st: *state_mod.ShellState) [][]u8 {
     var dirs: std.ArrayList([]u8) = .empty;
     const home_opt = st.getVarAlloc(alloc, "HOME");
@@ -93,6 +94,10 @@ pub fn pluginDirs(alloc: std.mem.Allocator, st: *state_mod.ShellState) [][]u8 {
     defer if (bin_dir.len > 0) alloc.free(bin_dir);
     if (bin_dir.len > 0) {
         pushUniqueDir(alloc, &dirs, joinPath(alloc, bin_dir, "completions"));
+        if (std.mem.lastIndexOfScalar(u8, bin_dir, '/')) |slash| {
+            const parent: []const u8 = if (slash == 0) "/" else bin_dir[0..slash];
+            pushUniqueDir(alloc, &dirs, joinPath(alloc, parent, "share/bbshell/completions"));
+        }
     }
 
     return dirs.toOwnedSlice(alloc) catch &.{};

@@ -28,7 +28,8 @@ When Tab completion is triggered for a command without an existing `complete` re
 
 1. `$BBSHELL_COMPLETION_DIRS` (colon-separated)
 2. `$XDG_CONFIG_HOME/bbshell/completions` (defaults to `~/.config/bbshell/completions`)
-3. `<bbshell-binary-dir>/completions` (bundled plugins)
+3. `<bbshell-binary-dir>/completions` (in-repo bundled plugins)
+4. `<bbshell-binary-dir>/../share/bbshell/completions` (installed bundled plugins, e.g. `~/.local/share/bbshell/completions`)
 
 Two plugin formats are supported per command `<cmd>` (no rebuild required):
 - `<cmd>.sh` — Standard Bash completion script sourced once on first Tab to register `complete -F ... <cmd>`
@@ -50,6 +51,8 @@ Bundled task-runner plugins: `make` (`gmake`), `npm`, `pnpm`, `yarn`, `bun`, `ju
 make help                    # Show available targets
 make                         # Build release binary (./bbshell)
 make dev                     # Build debug binary
+make install                 # Install to ~/.local/bin/bbshell (and ~/.local/share/bbshell/completions)
+make uninstall               # Remove installed binary and completions
 make run                     # Build and launch interactive REPL
 make fmt                     # Format sources (zig fmt)
 make fmt-check               # Check source formatting
