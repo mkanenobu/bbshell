@@ -1419,18 +1419,18 @@ fn longestCommonPrefix(alloc: std.mem.Allocator, items: []const []const u8, mode
 }
 
 const BUILTIN_NAMES = [_][]const u8{
-    "alias",    "bg",       "bind",     "break",
-    "builtin",  "cd",       "command",  "compgen",
-    "complete", "compopt",  "continue", "declare",
-    "dirs",     "echo",     "eval",     "exec",
-    "exit",     "export",   "false",    "fc",
-    "fg",       "getopts",  "hash",     "history",
-    "jobs",     "kill",     "let",      "local",
-    "mapfile",  "popd",     "printf",   "pushd",
-    "pwd",      "read",     "readarray", "readonly",
-    "return",   "set",      "shift",    "shopt",
-    "source",   "test",     "trap",     "true",
-    "type",     "typeset",  "umask",    "unalias",
+    "alias",    "bg",      "bind",      "break",
+    "builtin",  "cd",      "command",   "compgen",
+    "complete", "compopt", "continue",  "declare",
+    "dirs",     "echo",    "eval",      "exec",
+    "exit",     "export",  "false",     "fc",
+    "fg",       "getopts", "hash",      "history",
+    "jobs",     "kill",    "let",       "local",
+    "mapfile",  "popd",    "printf",    "pushd",
+    "pwd",      "read",    "readarray", "readonly",
+    "return",   "set",     "shift",     "shopt",
+    "source",   "test",    "trap",      "true",
+    "type",     "typeset", "umask",     "unalias",
     "unset",    "wait",
 };
 

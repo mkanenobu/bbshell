@@ -48,10 +48,16 @@ const CharClass = struct {
                 }
                 if (raw_cp >= 97 and raw_cp <= 122) {
                     const up = raw_cp - 32;
-                    if (up >= r.lo and up <= r.hi) { hit = true; break; }
+                    if (up >= r.lo and up <= r.hi) {
+                        hit = true;
+                        break;
+                    }
                 } else if (raw_cp >= 65 and raw_cp <= 90) {
                     const dn = raw_cp + 32;
-                    if (dn >= r.lo and dn <= r.hi) { hit = true; break; }
+                    if (dn >= r.lo and dn <= r.hi) {
+                        hit = true;
+                        break;
+                    }
                 }
             } else if (raw_cp >= r.lo and raw_cp <= r.hi) {
                 hit = true;
@@ -214,7 +220,10 @@ const Parser = struct {
         var min_v: usize = 0;
         while (i < n and self.src[i] >= '0' and self.src[i] <= '9') : (i += 1) {
             min_v = min_v * 10 + (self.src[i] - '0');
-            if (min_v > 512) { self.failed = true; return null; }
+            if (min_v > 512) {
+                self.failed = true;
+                return null;
+            }
         }
         if (i < n and self.src[i] == '}') {
             self.pos = i + 1;
@@ -233,10 +242,16 @@ const Parser = struct {
             var max_v: usize = 0;
             while (i < n and self.src[i] >= '0' and self.src[i] <= '9') : (i += 1) {
                 max_v = max_v * 10 + (self.src[i] - '0');
-                if (max_v > 512) { self.failed = true; return null; }
+                if (max_v > 512) {
+                    self.failed = true;
+                    return null;
+                }
             }
             if (i < n and self.src[i] == '}') {
-                if (max_v < min_v) { self.failed = true; return null; }
+                if (max_v < min_v) {
+                    self.failed = true;
+                    return null;
+                }
                 self.pos = i + 1;
                 return .{ .min = min_v, .max = max_v };
             }
@@ -248,10 +263,22 @@ const Parser = struct {
     fn parseAtom(self: *Parser) *const ReNode {
         if (self.pos >= self.src.len) return self.allocNode(.empty);
         const b = self.src[self.pos];
-        if (b == '^') { self.pos += 1; return self.allocNode(.bol); }
-        if (b == '$') { self.pos += 1; return self.allocNode(.eol); }
-        if (b == '.') { self.pos += 1; return self.allocNode(.any); }
-        if (b == '[') { self.pos += 1; return self.parseClass(); }
+        if (b == '^') {
+            self.pos += 1;
+            return self.allocNode(.bol);
+        }
+        if (b == '$') {
+            self.pos += 1;
+            return self.allocNode(.eol);
+        }
+        if (b == '.') {
+            self.pos += 1;
+            return self.allocNode(.any);
+        }
+        if (b == '[') {
+            self.pos += 1;
+            return self.parseClass();
+        }
         if (b == '(') {
             self.pos += 1;
             const gid = self.num_groups;
@@ -268,7 +295,10 @@ const Parser = struct {
         }
         if (b == '\\') {
             self.pos += 1;
-            if (self.pos >= self.src.len) { self.failed = true; return self.allocNode(.empty); }
+            if (self.pos >= self.src.len) {
+                self.failed = true;
+                return self.allocNode(.empty);
+            }
             const d = decodeUtf8(self.src, self.pos);
             self.pos = d.next;
             return self.allocNode(.{ .lit = d.cp });

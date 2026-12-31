@@ -54,7 +54,9 @@ make help                    # Show available targets
 make                         # Build release binary (./bbshell)
 make dev                     # Build debug binary
 make run                     # Build and launch interactive REPL
-make check                   # Syntax check sources
+make fmt                     # Format sources (zig fmt)
+make fmt-check               # Check source formatting
+make check                   # Formatting and syntax check
 make unit                    # Run unit tests
 make test                    # Full regression suite (check + unit + build + diff + pty + fuzz)
 make test-diff               # Run tests/diff_test.sh (GNU Bash & self-hosted ./bbshell)

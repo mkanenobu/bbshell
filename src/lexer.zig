@@ -342,21 +342,33 @@ pub const Lexer = struct {
                 continue;
             }
             if (in_dq) {
-                if (c == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; continue; }
+                if (c == '\\' and self.pos + 1 < self.src.len) {
+                    self.pos += 2;
+                    continue;
+                }
                 if (c == '"') in_dq = false;
                 self.pos += 1;
                 continue;
             }
-            if (c == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; continue; }
+            if (c == '\\' and self.pos + 1 < self.src.len) {
+                self.pos += 2;
+                continue;
+            }
             if (c == '$' and self.peekAt(1) == '(' and self.peekAt(2) != '(') {
                 self.pos += 2;
                 _ = self.readCmdSubst() catch return null;
                 continue;
             }
-            if (c == '\'') { in_sq = true; self.pos += 1; }
-            else if (c == '"') { in_dq = true; self.pos += 1; }
-            else if (c == '(') { paren_depth += 1; self.pos += 1; }
-            else if (c == ')') {
+            if (c == '\'') {
+                in_sq = true;
+                self.pos += 1;
+            } else if (c == '"') {
+                in_dq = true;
+                self.pos += 1;
+            } else if (c == '(') {
+                paren_depth += 1;
+                self.pos += 1;
+            } else if (c == ')') {
                 if (paren_depth == 0) {
                     if (self.peekAt(1) == ')') {
                         const end = self.pos;
@@ -379,9 +391,14 @@ pub const Lexer = struct {
         var depth: usize = 1;
         while (!self.atEnd()) {
             const c = self.peek();
-            if (c == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; continue; }
-            if (c == '[') { depth += 1; self.pos += 1; }
-            else if (c == ']') {
+            if (c == '\\' and self.pos + 1 < self.src.len) {
+                self.pos += 2;
+                continue;
+            }
+            if (c == '[') {
+                depth += 1;
+                self.pos += 1;
+            } else if (c == ']') {
                 depth -= 1;
                 if (depth == 0) {
                     const end = self.pos;
@@ -499,9 +516,7 @@ pub const Lexer = struct {
             }
             if (in_dq) {
                 self.pos += 1;
-                if (ch == '"') in_dq = false
-                else if (ch == '{') depth += 1
-                else if (ch == '}') {
+                if (ch == '"') in_dq = false else if (ch == '{') depth += 1 else if (ch == '}') {
                     depth -= 1;
                     if (depth == 0) {
                         return .{ .param = .{ .name = "", .op = .{ .bad_subst = self.src[start .. self.pos - 1] } } };
@@ -509,10 +524,16 @@ pub const Lexer = struct {
                 }
                 continue;
             }
-            if (ch == '\'') { in_sq = true; self.pos += 1; }
-            else if (ch == '"') { in_dq = true; self.pos += 1; }
-            else if (ch == '{') { depth += 1; self.pos += 1; }
-            else if (ch == '}') {
+            if (ch == '\'') {
+                in_sq = true;
+                self.pos += 1;
+            } else if (ch == '"') {
+                in_dq = true;
+                self.pos += 1;
+            } else if (ch == '{') {
+                depth += 1;
+                self.pos += 1;
+            } else if (ch == '}') {
                 depth -= 1;
                 self.pos += 1;
                 if (depth == 0) {
@@ -607,11 +628,19 @@ pub const Lexer = struct {
         var op_kind: u8 = 0;
         if (c == ':') {
             const next = self.peekAt(1);
-            if (next == '-') { op_kind = 1; self.pos += 2; }
-            else if (next == '=') { op_kind = 3; self.pos += 2; }
-            else if (next == '+') { op_kind = 4; self.pos += 2; }
-            else if (next == '?') { op_kind = 5; self.pos += 2; }
-            else {
+            if (next == '-') {
+                op_kind = 1;
+                self.pos += 2;
+            } else if (next == '=') {
+                op_kind = 3;
+                self.pos += 2;
+            } else if (next == '+') {
+                op_kind = 4;
+                self.pos += 2;
+            } else if (next == '?') {
+                op_kind = 5;
+                self.pos += 2;
+            } else {
                 // ${var:off[:len]}
                 self.pos += 1;
                 const off_start = self.pos;
@@ -621,8 +650,9 @@ pub const Lexer = struct {
                 var off_end = self.pos;
                 while (!self.atEnd()) {
                     const ch = self.peek();
-                    if (ch == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; }
-                    else if (ch == '`') {
+                    if (ch == '\\' and self.pos + 1 < self.src.len) {
+                        self.pos += 2;
+                    } else if (ch == '`') {
                         self.pos += 1;
                         while (!self.atEnd() and self.peek() != '`') {
                             if (self.peek() == '\\' and self.pos + 1 < self.src.len) self.pos += 2 else self.pos += 1;
@@ -638,11 +668,19 @@ pub const Lexer = struct {
                             if (self.peek() == '\\' and self.pos + 1 < self.src.len) self.pos += 2 else self.pos += 1;
                         }
                         if (!self.atEnd()) self.pos += 1;
-                    } else if (ch == '$' and self.peekAt(1) == '{') { brace_d += 1; self.pos += 2; }
-                    else if (ch == '(') { paren_d += 1; self.pos += 1; }
-                    else if (ch == ')' and paren_d > 0) { paren_d -= 1; self.pos += 1; }
-                    else if (ch == '}' and brace_d > 0) { brace_d -= 1; self.pos += 1; }
-                    else if (ch == ':' and paren_d == 0 and brace_d == 0) {
+                    } else if (ch == '$' and self.peekAt(1) == '{') {
+                        brace_d += 1;
+                        self.pos += 2;
+                    } else if (ch == '(') {
+                        paren_d += 1;
+                        self.pos += 1;
+                    } else if (ch == ')' and paren_d > 0) {
+                        paren_d -= 1;
+                        self.pos += 1;
+                    } else if (ch == '}' and brace_d > 0) {
+                        brace_d -= 1;
+                        self.pos += 1;
+                    } else if (ch == ':' and paren_d == 0 and brace_d == 0) {
                         off_end = self.pos;
                         self.pos += 1;
                         found_colon = true;
@@ -661,8 +699,9 @@ pub const Lexer = struct {
                     var lb: usize = 0;
                     while (!self.atEnd()) {
                         const ch = self.peek();
-                        if (ch == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; }
-                        else if (ch == '`') {
+                        if (ch == '\\' and self.pos + 1 < self.src.len) {
+                            self.pos += 2;
+                        } else if (ch == '`') {
                             self.pos += 1;
                             while (!self.atEnd() and self.peek() != '`') {
                                 if (self.peek() == '\\' and self.pos + 1 < self.src.len) self.pos += 2 else self.pos += 1;
@@ -678,12 +717,19 @@ pub const Lexer = struct {
                                 if (self.peek() == '\\' and self.pos + 1 < self.src.len) self.pos += 2 else self.pos += 1;
                             }
                             if (!self.atEnd()) self.pos += 1;
-                        } else if (ch == '$' and self.peekAt(1) == '{') { lb += 1; self.pos += 2; }
-                        else if (ch == '(') { lp += 1; self.pos += 1; }
-                        else if (ch == ')' and lp > 0) { lp -= 1; self.pos += 1; }
-                        else if (ch == '}' and lb > 0) { lb -= 1; self.pos += 1; }
-                        else if (ch == '}' and lp == 0 and lb == 0) break
-                        else self.pos += 1;
+                        } else if (ch == '$' and self.peekAt(1) == '{') {
+                            lb += 1;
+                            self.pos += 2;
+                        } else if (ch == '(') {
+                            lp += 1;
+                            self.pos += 1;
+                        } else if (ch == ')' and lp > 0) {
+                            lp -= 1;
+                            self.pos += 1;
+                        } else if (ch == '}' and lb > 0) {
+                            lb -= 1;
+                            self.pos += 1;
+                        } else if (ch == '}' and lp == 0 and lb == 0) break else self.pos += 1;
                     }
                     if (self.atEnd()) return self.failLex("unterminated ${...}", start, true);
                     length = self.src[len_start..self.pos];
@@ -691,16 +737,34 @@ pub const Lexer = struct {
                 }
                 return .{ .param = .{ .name = name, .subscript = subscript, .op = .{ .slice = .{ .offset = offset, .length = length } } } };
             }
-        } else if (c == '-') { op_kind = 2; self.pos += 1; }
-        else if (c == '=') { op_kind = 10; self.pos += 1; }
-        else if (c == '+') { op_kind = 11; self.pos += 1; }
-        else if (c == '?') { op_kind = 12; self.pos += 1; }
-        else if (c == '#') {
-            if (self.peekAt(1) == '#') { op_kind = 7; self.pos += 2; }
-            else { op_kind = 6; self.pos += 1; }
+        } else if (c == '-') {
+            op_kind = 2;
+            self.pos += 1;
+        } else if (c == '=') {
+            op_kind = 10;
+            self.pos += 1;
+        } else if (c == '+') {
+            op_kind = 11;
+            self.pos += 1;
+        } else if (c == '?') {
+            op_kind = 12;
+            self.pos += 1;
+        } else if (c == '#') {
+            if (self.peekAt(1) == '#') {
+                op_kind = 7;
+                self.pos += 2;
+            } else {
+                op_kind = 6;
+                self.pos += 1;
+            }
         } else if (c == '%') {
-            if (self.peekAt(1) == '%') { op_kind = 9; self.pos += 2; }
-            else { op_kind = 8; self.pos += 1; }
+            if (self.peekAt(1) == '%') {
+                op_kind = 9;
+                self.pos += 2;
+            } else {
+                op_kind = 8;
+                self.pos += 1;
+            }
         } else {
             return self.skipBalancedBracedParam(start);
         }
@@ -792,13 +856,31 @@ pub const Lexer = struct {
         var in_dq = false;
         while (!self.atEnd()) {
             const c = self.peek();
-            if (in_sq) { self.pos += 1; if (c == '\'') in_sq = false; continue; }
-            if (c == '\\') { self.pos += 1; if (!self.atEnd()) self.pos += 1; continue; }
-            if (in_dq) { if (c == '"') in_dq = false; self.pos += 1; continue; }
-            if (c == '\'') { in_sq = true; self.pos += 1; }
-            else if (c == '"') { in_dq = true; self.pos += 1; }
-            else if (c == '{') { depth += 1; self.pos += 1; }
-            else if (c == '}') {
+            if (in_sq) {
+                self.pos += 1;
+                if (c == '\'') in_sq = false;
+                continue;
+            }
+            if (c == '\\') {
+                self.pos += 1;
+                if (!self.atEnd()) self.pos += 1;
+                continue;
+            }
+            if (in_dq) {
+                if (c == '"') in_dq = false;
+                self.pos += 1;
+                continue;
+            }
+            if (c == '\'') {
+                in_sq = true;
+                self.pos += 1;
+            } else if (c == '"') {
+                in_dq = true;
+                self.pos += 1;
+            } else if (c == '{') {
+                depth += 1;
+                self.pos += 1;
+            } else if (c == '}') {
                 depth -= 1;
                 if (depth == 0) {
                     const end = self.pos;
@@ -1040,7 +1122,10 @@ pub const Lexer = struct {
                     const vn = raw[1 .. raw.len - 1];
                     if (vn.len > 0 and isNameStart(vn[0])) {
                         var ok = true;
-                        for (vn[1..]) |b| if (!isNameCont(b)) { ok = false; break; };
+                        for (vn[1..]) |b| if (!isNameCont(b)) {
+                            ok = false;
+                            break;
+                        };
                         if (ok) return .{ .fd_var = vn };
                     }
                 }
@@ -1061,16 +1146,28 @@ pub const Lexer = struct {
             return .newline;
         }
         if (c == '|') {
-            if (self.peekAt(1) == '|') { self.pos += 2; return .or_if; }
-            if (self.peekAt(1) == '&') { self.pos += 2; return .pipe_amp; }
+            if (self.peekAt(1) == '|') {
+                self.pos += 2;
+                return .or_if;
+            }
+            if (self.peekAt(1) == '&') {
+                self.pos += 2;
+                return .pipe_amp;
+            }
             self.pos += 1;
             return .pipe;
         }
         if (c == '&') {
             const next = self.peekAt(1);
-            if (next == '&') { self.pos += 2; return .and_if; }
+            if (next == '&') {
+                self.pos += 2;
+                return .and_if;
+            }
             if (next == '>') {
-                if (self.peekAt(2) == '>') { self.pos += 3; return .and_dgreat; }
+                if (self.peekAt(2) == '>') {
+                    self.pos += 3;
+                    return .and_dgreat;
+                }
                 self.pos += 2;
                 return .and_great;
             }
@@ -1079,11 +1176,17 @@ pub const Lexer = struct {
         }
         if (c == ';') {
             if (self.peekAt(1) == ';') {
-                if (self.peekAt(2) == '&') { self.pos += 3; return .dsemi_amp; }
+                if (self.peekAt(2) == '&') {
+                    self.pos += 3;
+                    return .dsemi_amp;
+                }
                 self.pos += 2;
                 return .dsemi;
             }
-            if (self.peekAt(1) == '&') { self.pos += 2; return .semi_amp; }
+            if (self.peekAt(1) == '&') {
+                self.pos += 2;
+                return .semi_amp;
+            }
             self.pos += 1;
             return .semi;
         }
@@ -1100,13 +1203,25 @@ pub const Lexer = struct {
             self.pos += 1;
             return .lparen;
         }
-        if (c == ')') { self.pos += 1; return .rparen; }
+        if (c == ')') {
+            self.pos += 1;
+            return .rparen;
+        }
         if (c == '>') {
             const next = self.peekAt(1);
             if (next == '(') return self.readWord();
-            if (next == '>') { self.pos += 2; return .dgreat; }
-            if (next == '&') { self.pos += 2; return .great_and; }
-            if (next == '|') { self.pos += 2; return .great_pipe; }
+            if (next == '>') {
+                self.pos += 2;
+                return .dgreat;
+            }
+            if (next == '&') {
+                self.pos += 2;
+                return .great_and;
+            }
+            if (next == '|') {
+                self.pos += 2;
+                return .great_pipe;
+            }
             self.pos += 1;
             return .great;
         }
@@ -1114,13 +1229,25 @@ pub const Lexer = struct {
             const next = self.peekAt(1);
             if (next == '(') return self.readWord();
             if (next == '<') {
-                if (self.peekAt(2) == '<') { self.pos += 3; return .tless; }
-                if (self.peekAt(2) == '-') { self.pos += 3; return .dless_dash; }
+                if (self.peekAt(2) == '<') {
+                    self.pos += 3;
+                    return .tless;
+                }
+                if (self.peekAt(2) == '-') {
+                    self.pos += 3;
+                    return .dless_dash;
+                }
                 self.pos += 2;
                 return .dless;
             }
-            if (next == '>') { self.pos += 2; return .less_great; }
-            if (next == '&') { self.pos += 2; return .less_and; }
+            if (next == '>') {
+                self.pos += 2;
+                return .less_great;
+            }
+            if (next == '&') {
+                self.pos += 2;
+                return .less_and;
+            }
             self.pos += 1;
             return .less;
         }
@@ -1288,9 +1415,7 @@ pub fn tokenizeFromLine(
         switch (t) {
             .word => |w| {
                 if (w.asPlainLiteral(alloc)) |lit| {
-                    if (std.mem.eql(u8, lit, "[[")) in_cond = true
-                    else if (std.mem.eql(u8, lit, "]]")) in_cond = false
-                    else if (in_cond and std.mem.eql(u8, lit, "=~")) expect_regex = true;
+                    if (std.mem.eql(u8, lit, "[[")) in_cond = true else if (std.mem.eql(u8, lit, "]]")) in_cond = false else if (in_cond and std.mem.eql(u8, lit, "=~")) expect_regex = true;
                 }
             },
             .dless, .dless_dash => {

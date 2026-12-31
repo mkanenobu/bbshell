@@ -227,11 +227,7 @@ fn isValidIdent(s: []const u8) bool {
 fn utf8CharStep(s: []const u8, pos: usize) usize {
     if (pos >= s.len) return s.len;
     const b = s[pos];
-    const w: usize = if ((b & 0x80) == 0) 1
-        else if ((b & 0xE0) == 0xC0) 2
-        else if ((b & 0xF0) == 0xE0) 3
-        else if ((b & 0xF8) == 0xF0) 4
-        else 1;
+    const w: usize = if ((b & 0x80) == 0) 1 else if ((b & 0xE0) == 0xC0) 2 else if ((b & 0xF0) == 0xE0) 3 else if ((b & 0xF8) == 0xF0) 4 else 1;
     const nx = pos + w;
     return if (nx > s.len) s.len else nx;
 }
@@ -504,30 +500,30 @@ fn writeHistoryFile(alloc: std.mem.Allocator, path: []const u8, entries: []const
 }
 
 const compgen_builtin_names = [_][]const u8{
-    "alias",    "bg",       "bind",     "break",    "builtin",  "caller",
-    "cd",       "command",  "compgen",  "complete", "compopt",  "continue",
-    "declare",  "dirs",     "echo",     "eval",     "exec",     "exit",
-    "export",   "false",    "fc",       "fg",       "getopts",  "hash",
-    "history",  "jobs",     "kill",     "let",      "local",    "mapfile",
-    "popd",     "printf",   "pushd",    "pwd",      "read",     "readarray",
-    "readonly", "return",   "set",      "shift",    "shopt",    "source",
-    "test",     "trap",     "true",     "type",     "typeset",  "ulimit",
-    "umask",    "unalias",  "unset",    "wait",
+    "alias",    "bg",      "bind",    "break",    "builtin", "caller",
+    "cd",       "command", "compgen", "complete", "compopt", "continue",
+    "declare",  "dirs",    "echo",    "eval",     "exec",    "exit",
+    "export",   "false",   "fc",      "fg",       "getopts", "hash",
+    "history",  "jobs",    "kill",    "let",      "local",   "mapfile",
+    "popd",     "printf",  "pushd",   "pwd",      "read",    "readarray",
+    "readonly", "return",  "set",     "shift",    "shopt",   "source",
+    "test",     "trap",    "true",    "type",     "typeset", "ulimit",
+    "umask",    "unalias", "unset",   "wait",
 };
 
 // ---- Builtin Dispatch ----
 
 pub fn isBuiltin(name: []const u8) bool {
     const names = [_][]const u8{
-        ":",       ".",        "source",   "true",     "false",     "echo",
-        "printf",  "read",     "trap",     "jobs",     "wait",      "fg",
-        "bg",      "alias",    "unalias",  "history",  "fc",        "declare",
-        "typeset", "local",    "readonly", "shopt",    "mapfile",   "readarray",
-        "command", "builtin",  "type",     "compgen",  "complete",  "compopt",
-        "getopts", "exec",     "bind",     "pushd",    "popd",      "dirs",
-        "kill",    "umask",    "hash",     "caller",   "ulimit",    "let",
-        "pwd",     "cd",       "export",   "unset",    "set",       "shift",
-        "test",    "[",        "exit",     "return",   "break",     "continue",
+        ":",       ".",       "source",   "true",    "false",    "echo",
+        "printf",  "read",    "trap",     "jobs",    "wait",     "fg",
+        "bg",      "alias",   "unalias",  "history", "fc",       "declare",
+        "typeset", "local",   "readonly", "shopt",   "mapfile",  "readarray",
+        "command", "builtin", "type",     "compgen", "complete", "compopt",
+        "getopts", "exec",    "bind",     "pushd",   "popd",     "dirs",
+        "kill",    "umask",   "hash",     "caller",  "ulimit",   "let",
+        "pwd",     "cd",      "export",   "unset",   "set",      "shift",
+        "test",    "[",       "exit",     "return",  "break",    "continue",
         "eval",
     };
     for (names) |n| {
@@ -615,9 +611,7 @@ fn builtinEcho(args: []const []const u8, st: *ShellState) i32 {
             }
             if (!valid) break;
             for (a[1..]) |c| {
-                if (c == 'n') newline = false
-                else if (c == 'e') interp = true
-                else if (c == 'E') interp = false;
+                if (c == 'n') newline = false else if (c == 'e') interp = true else if (c == 'E') interp = false;
             }
             start += 1;
         } else break;
@@ -680,8 +674,7 @@ fn builtinPwd(args: []const []const u8, st: *ShellState) i32 {
     var physical = false;
     var pi: usize = 1;
     while (pi < args.len) : (pi += 1) {
-        if (std.mem.eql(u8, args[pi], "-P")) physical = true
-        else if (std.mem.eql(u8, args[pi], "-L")) physical = false;
+        if (std.mem.eql(u8, args[pi], "-P")) physical = true else if (std.mem.eql(u8, args[pi], "-L")) physical = false;
     }
     const cwd = if (!physical) blk: {
         const p = st.getVarAlloc(alloc, "PWD") orelse "";
@@ -708,9 +701,7 @@ fn builtinCd(args: []const []const u8, st: *ShellState) i32 {
         if (std.mem.eql(u8, a, "-") or !std.mem.startsWith(u8, a, "-")) break;
         var valid = true;
         for (a[1..]) |c| {
-            if (c == 'P') physical = true
-            else if (c == 'L') physical = false
-            else if (c != 'e' and c != '@') {
+            if (c == 'P') physical = true else if (c == 'L') physical = false else if (c != 'e' and c != '@') {
                 valid = false;
                 break;
             }
@@ -800,8 +791,7 @@ fn builtinExport(args: []const []const u8, st: *ShellState) i32 {
             break;
         }
         for (fl[1..]) |c| {
-            if (c == 'n') unexport = true
-            else if (c == 'p') print_mode = true;
+            if (c == 'n') unexport = true else if (c == 'p') print_mode = true;
         }
         i += 1;
     }
@@ -829,7 +819,7 @@ fn builtinExport(args: []const []const u8, st: *ShellState) i32 {
             st.unexportVar(name);
         } else if (eq < a.len) {
             const append = eq >= 2 and a[eq - 1] == '+';
-            const name = a[0 .. if (append) eq - 1 else eq];
+            const name = a[0..if (append) eq - 1 else eq];
             const val = a[eq + 1 ..];
             const final_val: []const u8 = if (st.isIntegerVar(name)) blk: {
                 const rhs_n = exec.evalArithWord(val, st) catch 0;
@@ -1132,16 +1122,40 @@ fn printDeclareVar(alloc: std.mem.Allocator, name: []const u8, st: *const ShellS
     var flags_buf: [16]u8 = undefined;
     var flen: usize = 0;
     switch (cell.val) {
-        .indexed => { flags_buf[flen] = 'a'; flen += 1; },
-        .assoc => { flags_buf[flen] = 'A'; flen += 1; },
-        .nameref => { flags_buf[flen] = 'n'; flen += 1; },
+        .indexed => {
+            flags_buf[flen] = 'a';
+            flen += 1;
+        },
+        .assoc => {
+            flags_buf[flen] = 'A';
+            flen += 1;
+        },
+        .nameref => {
+            flags_buf[flen] = 'n';
+            flen += 1;
+        },
         .scalar => {},
     }
-    if (cell.integer) { flags_buf[flen] = 'i'; flen += 1; }
-    if (cell.lower) { flags_buf[flen] = 'l'; flen += 1; }
-    if (cell.upper) { flags_buf[flen] = 'u'; flen += 1; }
-    if (cell.readonly) { flags_buf[flen] = 'r'; flen += 1; }
-    if (cell.exported) { flags_buf[flen] = 'x'; flen += 1; }
+    if (cell.integer) {
+        flags_buf[flen] = 'i';
+        flen += 1;
+    }
+    if (cell.lower) {
+        flags_buf[flen] = 'l';
+        flen += 1;
+    }
+    if (cell.upper) {
+        flags_buf[flen] = 'u';
+        flen += 1;
+    }
+    if (cell.readonly) {
+        flags_buf[flen] = 'r';
+        flen += 1;
+    }
+    if (cell.exported) {
+        flags_buf[flen] = 'x';
+        flen += 1;
+    }
 
     var flag_full: [18]u8 = undefined;
     const flag_str: []const u8 = if (flen == 0) "--" else blk: {
@@ -1253,8 +1267,14 @@ fn builtinDeclare(cmd: []const u8, args: []const []const u8, decl_assigns: []con
                     'x' => flag_export = true,
                     'g' => flag_global = true,
                     'i' => flag_int = true,
-                    'l' => { flag_lower = true; flag_upper = false; },
-                    'u' => { flag_upper = true; flag_lower = false; },
+                    'l' => {
+                        flag_lower = true;
+                        flag_upper = false;
+                    },
+                    'u' => {
+                        flag_upper = true;
+                        flag_lower = false;
+                    },
                     'p' => flag_print = true,
                     'F' => flag_func_names = true,
                     'f' => flag_func_defs = true,
@@ -1344,7 +1364,7 @@ fn builtinDeclare(cmd: []const u8, args: []const []const u8, decl_assigns: []con
         const eq = std.mem.indexOfScalar(u8, arg, '=') orelse arg.len;
         if (eq < arg.len) {
             const append = eq >= 2 and arg[eq - 1] == '+';
-            const name = arg[0 .. if (append) eq - 1 else eq];
+            const name = arg[0..if (append) eq - 1 else eq];
             const val = arg[eq + 1 ..];
             if (make_local) st.markLocal(name);
             if (flag_nameref) {
@@ -1472,14 +1492,38 @@ pub fn getShoptVal(st: *const ShellState, name: []const u8) ?bool {
 }
 
 pub fn setShoptVal(st: *ShellState, name: []const u8, val: bool) bool {
-    if (std.mem.eql(u8, name, "nullglob")) { st.opt_nullglob = val; return true; }
-    if (std.mem.eql(u8, name, "dotglob")) { st.opt_dotglob = val; return true; }
-    if (std.mem.eql(u8, name, "nocaseglob")) { st.opt_nocaseglob = val; return true; }
-    if (std.mem.eql(u8, name, "nocasematch")) { st.opt_nocasematch = val; return true; }
-    if (std.mem.eql(u8, name, "lastpipe")) { st.opt_lastpipe = val; return true; }
-    if (std.mem.eql(u8, name, "expand_aliases")) { st.opt_expand_aliases = val; return true; }
-    if (std.mem.eql(u8, name, "extglob")) { st.opt_extglob = val; return true; }
-    if (std.mem.eql(u8, name, "failglob")) { st.opt_failglob = val; return true; }
+    if (std.mem.eql(u8, name, "nullglob")) {
+        st.opt_nullglob = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "dotglob")) {
+        st.opt_dotglob = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "nocaseglob")) {
+        st.opt_nocaseglob = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "nocasematch")) {
+        st.opt_nocasematch = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "lastpipe")) {
+        st.opt_lastpipe = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "expand_aliases")) {
+        st.opt_expand_aliases = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "extglob")) {
+        st.opt_extglob = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "failglob")) {
+        st.opt_failglob = val;
+        return true;
+    }
     if (st.shopt_extra.getPtr(name)) |ptr| {
         ptr.* = val;
         return true;
@@ -1502,16 +1546,46 @@ pub fn getSetOptVal(st: *const ShellState, name: []const u8) ?bool {
 }
 
 pub fn setSetOptVal(st: *ShellState, name: []const u8, val: bool) bool {
-    if (std.mem.eql(u8, name, "pipefail")) { st.pipefail = val; return true; }
-    if (std.mem.eql(u8, name, "errexit")) { st.errexit = val; return true; }
-    if (std.mem.eql(u8, name, "nounset")) { st.nounset = val; return true; }
-    if (std.mem.eql(u8, name, "xtrace")) { st.xtrace = val; return true; }
-    if (std.mem.eql(u8, name, "errtrace")) { st.errtrace = val; return true; }
-    if (std.mem.eql(u8, name, "functrace")) { st.functrace = val; return true; }
-    if (std.mem.eql(u8, name, "noexec")) { st.noexec = val; return true; }
-    if (std.mem.eql(u8, name, "noclobber")) { st.noclobber = val; return true; }
-    if (std.mem.eql(u8, name, "noglob")) { st.noglob = val; return true; }
-    if (std.mem.eql(u8, name, "allexport")) { st.allexport = val; return true; }
+    if (std.mem.eql(u8, name, "pipefail")) {
+        st.pipefail = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "errexit")) {
+        st.errexit = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "nounset")) {
+        st.nounset = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "xtrace")) {
+        st.xtrace = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "errtrace")) {
+        st.errtrace = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "functrace")) {
+        st.functrace = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "noexec")) {
+        st.noexec = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "noclobber")) {
+        st.noclobber = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "noglob")) {
+        st.noglob = val;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "allexport")) {
+        st.allexport = val;
+        return true;
+    }
     if (std.mem.eql(u8, name, "history")) {
         if (st.seto_extra.getPtr("history")) |p| p.* = val else st.seto_extra.put("history", val) catch {};
         if (val and st.history.items.len == 0) {
@@ -1656,8 +1730,8 @@ fn builtinShopt(args: []const []const u8, st: *ShellState) i32 {
         const names = if (mode_seto) collectSetOptNames(alloc, st) else blk: {
             var ns: std.ArrayList([]const u8) = .empty;
             const core = [_][]const u8{
-                "dotglob", "expand_aliases", "extglob", "failglob",
-                "lastpipe", "nocaseglob", "nocasematch", "nullglob",
+                "dotglob",  "expand_aliases", "extglob",     "failglob",
+                "lastpipe", "nocaseglob",     "nocasematch", "nullglob",
             };
             for (core) |c| ns.append(alloc, c) catch {};
             var it = st.shopt_extra.keyIterator();
@@ -2373,17 +2447,7 @@ fn builtinCompgen(args: []const []const u8, st: *ShellState) i32 {
             i += 1;
         } else if (std.mem.eql(u8, fl, "-A") and i + 1 < args.len) {
             const act = args[i + 1];
-            if (std.mem.eql(u8, act, "file")) want_files = true
-            else if (std.mem.eql(u8, act, "directory")) want_dirs = true
-            else if (std.mem.eql(u8, act, "builtin") or std.mem.eql(u8, act, "enabled") or std.mem.eql(u8, act, "helptopic")) want_builtins = true
-            else if (std.mem.eql(u8, act, "variable") or std.mem.eql(u8, act, "export") or std.mem.eql(u8, act, "arrayvar")) want_vars = true
-            else if (std.mem.eql(u8, act, "alias")) want_aliases = true
-            else if (std.mem.eql(u8, act, "function")) want_funcs = true
-            else if (std.mem.eql(u8, act, "command")) want_cmds = true
-            else if (std.mem.eql(u8, act, "keyword")) want_keywords = true
-            else if (std.mem.eql(u8, act, "shopt")) want_shopt = true
-            else if (std.mem.eql(u8, act, "setopt")) want_setopt = true
-            else if (std.mem.eql(u8, act, "binding") or std.mem.eql(u8, act, "disabled") or std.mem.eql(u8, act, "group") or
+            if (std.mem.eql(u8, act, "file")) want_files = true else if (std.mem.eql(u8, act, "directory")) want_dirs = true else if (std.mem.eql(u8, act, "builtin") or std.mem.eql(u8, act, "enabled") or std.mem.eql(u8, act, "helptopic")) want_builtins = true else if (std.mem.eql(u8, act, "variable") or std.mem.eql(u8, act, "export") or std.mem.eql(u8, act, "arrayvar")) want_vars = true else if (std.mem.eql(u8, act, "alias")) want_aliases = true else if (std.mem.eql(u8, act, "function")) want_funcs = true else if (std.mem.eql(u8, act, "command")) want_cmds = true else if (std.mem.eql(u8, act, "keyword")) want_keywords = true else if (std.mem.eql(u8, act, "shopt")) want_shopt = true else if (std.mem.eql(u8, act, "setopt")) want_setopt = true else if (std.mem.eql(u8, act, "binding") or std.mem.eql(u8, act, "disabled") or std.mem.eql(u8, act, "group") or
                 std.mem.eql(u8, act, "hostname") or std.mem.eql(u8, act, "job") or std.mem.eql(u8, act, "running") or
                 std.mem.eql(u8, act, "service") or std.mem.eql(u8, act, "signal") or std.mem.eql(u8, act, "stopped") or
                 std.mem.eql(u8, act, "user"))
@@ -2410,8 +2474,8 @@ fn builtinCompgen(args: []const []const u8, st: *ShellState) i32 {
     if (want_shopt) {
         var ns: std.ArrayList([]const u8) = .empty;
         const core = [_][]const u8{
-            "dotglob", "expand_aliases", "extglob", "failglob",
-            "lastpipe", "nocaseglob", "nocasematch", "nullglob",
+            "dotglob",  "expand_aliases", "extglob",     "failglob",
+            "lastpipe", "nocaseglob",     "nocasematch", "nullglob",
         };
         for (core) |c| ns.append(alloc, c) catch {};
         var it = st.shopt_extra.keyIterator();
@@ -2448,8 +2512,8 @@ fn builtinCompgen(args: []const []const u8, st: *ShellState) i32 {
     }
     if (want_keywords or want_cmds) {
         const kws = [_][]const u8{
-            "if",   "then", "else", "elif", "fi",   "for", "while", "until",
-            "do",   "done", "case", "esac", "in",   "function", "coproc",
+            "if", "then", "else", "elif", "fi", "for",      "while",  "until",
+            "do", "done", "case", "esac", "in", "function", "coproc",
         };
         for (kws) |kw| {
             if (std.mem.startsWith(u8, kw, prefix)) out.append(alloc, kw) catch {};
@@ -2640,31 +2704,14 @@ fn builtinComplete(args: []const []const u8, st: *ShellState) i32 {
             }
             const val = args[i + 1];
             const val_dup: []u8 = if (val.len > 0) (alloc.dupe(u8, val) catch &.{}) else &.{};
-            if (std.mem.eql(u8, fl, "-W")) spec.wordlist = val_dup
-            else if (std.mem.eql(u8, fl, "-F")) spec.func_name = val_dup
-            else if (std.mem.eql(u8, fl, "-G")) spec.globpat = val_dup
-            else if (std.mem.eql(u8, fl, "-C")) spec.command = val_dup
-            else if (std.mem.eql(u8, fl, "-X")) spec.filterpat = val_dup
-            else if (std.mem.eql(u8, fl, "-P")) spec.prefix = val_dup
-            else if (std.mem.eql(u8, fl, "-S")) spec.suffix = val_dup
-            else if (std.mem.eql(u8, fl, "-A")) {
-                if (std.mem.eql(u8, val, "alias")) addUniqueU8(alloc, &spec.short_flags, 'a')
-                else if (std.mem.eql(u8, val, "builtin")) addUniqueU8(alloc, &spec.short_flags, 'b')
-                else if (std.mem.eql(u8, val, "command")) addUniqueU8(alloc, &spec.short_flags, 'c')
-                else if (std.mem.eql(u8, val, "directory")) {
+            if (std.mem.eql(u8, fl, "-W")) spec.wordlist = val_dup else if (std.mem.eql(u8, fl, "-F")) spec.func_name = val_dup else if (std.mem.eql(u8, fl, "-G")) spec.globpat = val_dup else if (std.mem.eql(u8, fl, "-C")) spec.command = val_dup else if (std.mem.eql(u8, fl, "-X")) spec.filterpat = val_dup else if (std.mem.eql(u8, fl, "-P")) spec.prefix = val_dup else if (std.mem.eql(u8, fl, "-S")) spec.suffix = val_dup else if (std.mem.eql(u8, fl, "-A")) {
+                if (std.mem.eql(u8, val, "alias")) addUniqueU8(alloc, &spec.short_flags, 'a') else if (std.mem.eql(u8, val, "builtin")) addUniqueU8(alloc, &spec.short_flags, 'b') else if (std.mem.eql(u8, val, "command")) addUniqueU8(alloc, &spec.short_flags, 'c') else if (std.mem.eql(u8, val, "directory")) {
                     addUniqueU8(alloc, &spec.short_flags, 'd');
                     spec.dirs = true;
-                } else if (std.mem.eql(u8, val, "export")) addUniqueU8(alloc, &spec.short_flags, 'e')
-                else if (std.mem.eql(u8, val, "file")) {
+                } else if (std.mem.eql(u8, val, "export")) addUniqueU8(alloc, &spec.short_flags, 'e') else if (std.mem.eql(u8, val, "file")) {
                     addUniqueU8(alloc, &spec.short_flags, 'f');
                     spec.files = true;
-                } else if (std.mem.eql(u8, val, "group")) addUniqueU8(alloc, &spec.short_flags, 'g')
-                else if (std.mem.eql(u8, val, "job")) addUniqueU8(alloc, &spec.short_flags, 'j')
-                else if (std.mem.eql(u8, val, "keyword")) addUniqueU8(alloc, &spec.short_flags, 'k')
-                else if (std.mem.eql(u8, val, "service")) addUniqueU8(alloc, &spec.short_flags, 's')
-                else if (std.mem.eql(u8, val, "user")) addUniqueU8(alloc, &spec.short_flags, 'u')
-                else if (std.mem.eql(u8, val, "variable")) addUniqueU8(alloc, &spec.short_flags, 'v')
-                else if (std.mem.eql(u8, val, "arrayvar") or std.mem.eql(u8, val, "binding") or
+                } else if (std.mem.eql(u8, val, "group")) addUniqueU8(alloc, &spec.short_flags, 'g') else if (std.mem.eql(u8, val, "job")) addUniqueU8(alloc, &spec.short_flags, 'j') else if (std.mem.eql(u8, val, "keyword")) addUniqueU8(alloc, &spec.short_flags, 'k') else if (std.mem.eql(u8, val, "service")) addUniqueU8(alloc, &spec.short_flags, 's') else if (std.mem.eql(u8, val, "user")) addUniqueU8(alloc, &spec.short_flags, 'u') else if (std.mem.eql(u8, val, "variable")) addUniqueU8(alloc, &spec.short_flags, 'v') else if (std.mem.eql(u8, val, "arrayvar") or std.mem.eql(u8, val, "binding") or
                     std.mem.eql(u8, val, "disabled") or std.mem.eql(u8, val, "enabled") or
                     std.mem.eql(u8, val, "function") or std.mem.eql(u8, val, "helptopic") or
                     std.mem.eql(u8, val, "hostname") or std.mem.eql(u8, val, "running") or
@@ -2679,9 +2726,7 @@ fn builtinComplete(args: []const []const u8, st: *ShellState) i32 {
             } else if (std.mem.eql(u8, fl, "-o")) {
                 if (isValidCompOption(val)) {
                     addUniqueStr(alloc, &spec.options, val);
-                    if (std.mem.eql(u8, val, "nospace")) spec.nospace = true
-                    else if (std.mem.eql(u8, val, "default") or std.mem.eql(u8, val, "bashdefault")) spec.default_fallback = true
-                    else if (std.mem.eql(u8, val, "dirnames")) spec.dirs = true;
+                    if (std.mem.eql(u8, val, "nospace")) spec.nospace = true else if (std.mem.eql(u8, val, "default") or std.mem.eql(u8, val, "bashdefault")) spec.default_fallback = true else if (std.mem.eql(u8, val, "dirnames")) spec.dirs = true;
                 } else {
                     writeErrFmt(alloc, "bbshell: complete: {s}: invalid option name\n", .{val});
                     return 2;
@@ -3320,15 +3365,7 @@ fn builtinShift(args: []const []const u8, st: *ShellState) i32 {
 // ---- test / [ ----
 
 fn evalFileUnary(op: []const u8, path: []const u8) bool {
-    const kind: i32 = if (std.mem.eql(u8, op, "-e")) 0
-        else if (std.mem.eql(u8, op, "-f")) 1
-        else if (std.mem.eql(u8, op, "-d")) 2
-        else if (std.mem.eql(u8, op, "-r")) 3
-        else if (std.mem.eql(u8, op, "-w")) 4
-        else if (std.mem.eql(u8, op, "-x")) 5
-        else if (std.mem.eql(u8, op, "-s")) 6
-        else if (std.mem.eql(u8, op, "-L") or std.mem.eql(u8, op, "-h")) 7
-        else -1;
+    const kind: i32 = if (std.mem.eql(u8, op, "-e")) 0 else if (std.mem.eql(u8, op, "-f")) 1 else if (std.mem.eql(u8, op, "-d")) 2 else if (std.mem.eql(u8, op, "-r")) 3 else if (std.mem.eql(u8, op, "-w")) 4 else if (std.mem.eql(u8, op, "-x")) 5 else if (std.mem.eql(u8, op, "-s")) 6 else if (std.mem.eql(u8, op, "-L") or std.mem.eql(u8, op, "-h")) 7 else -1;
     if (kind < 0) return false;
     return sys.statTest(path, kind);
 }
@@ -3704,16 +3741,31 @@ fn builtinRead(args: []const []const u8, st: *ShellState) i32 {
                 switch (c) {
                     'r' => raw = true,
                     's' => silent = true,
-                    'a' => if (idx + 1 < args.len) { idx += 1; array_name = args[idx]; },
+                    'a' => if (idx + 1 < args.len) {
+                        idx += 1;
+                        array_name = args[idx];
+                    },
                     'd' => if (idx + 1 < args.len) {
                         idx += 1;
                         const ds = args[idx];
                         delim = if (ds.len == 0) 0 else ds[0];
                     },
-                    'p' => if (idx + 1 < args.len) { idx += 1; prompt = args[idx]; },
-                    'n' => if (idx + 1 < args.len) { idx += 1; nchars = std.fmt.parseInt(usize, args[idx], 10) catch 0; },
-                    'u' => if (idx + 1 < args.len) { idx += 1; read_fd = @truncate(std.fmt.parseInt(i64, args[idx], 10) catch 0); },
-                    't' => if (idx + 1 < args.len) { idx += 1; timeout_ms = parseTimeoutMs(args[idx]); },
+                    'p' => if (idx + 1 < args.len) {
+                        idx += 1;
+                        prompt = args[idx];
+                    },
+                    'n' => if (idx + 1 < args.len) {
+                        idx += 1;
+                        nchars = std.fmt.parseInt(usize, args[idx], 10) catch 0;
+                    },
+                    'u' => if (idx + 1 < args.len) {
+                        idx += 1;
+                        read_fd = @truncate(std.fmt.parseInt(i64, args[idx], 10) catch 0);
+                    },
+                    't' => if (idx + 1 < args.len) {
+                        idx += 1;
+                        timeout_ms = parseTimeoutMs(args[idx]);
+                    },
                     else => {},
                 }
             }
@@ -3740,7 +3792,9 @@ fn builtinRead(args: []const []const u8, st: *ShellState) i32 {
     }
 
     if (silent) _ = sys.bbshell_tty_set_echo(read_fd, 0);
-    defer if (silent) { _ = sys.bbshell_tty_set_echo(read_fd, 1); };
+    defer if (silent) {
+        _ = sys.bbshell_tty_set_echo(read_fd, 1);
+    };
 
     const deadline_ms: ?i64 = if (timeout_ms) |ms| sys.bbshell_time_ms() + ms else null;
 
@@ -3943,12 +3997,30 @@ fn builtinPrintf(args: []const []const u8, st: *ShellState) i32 {
             if (c == '\\' and i + 1 < fmt.len) {
                 const nc = fmt[i + 1];
                 switch (nc) {
-                    'n' => { out.append(alloc, '\n') catch {}; i += 2; },
-                    't' => { out.append(alloc, '\t') catch {}; i += 2; },
-                    'r' => { out.append(alloc, '\r') catch {}; i += 2; },
-                    '\\' => { out.append(alloc, '\\') catch {}; i += 2; },
-                    '"' => { out.append(alloc, '"') catch {}; i += 2; },
-                    '\'' => { out.append(alloc, '\'') catch {}; i += 2; },
+                    'n' => {
+                        out.append(alloc, '\n') catch {};
+                        i += 2;
+                    },
+                    't' => {
+                        out.append(alloc, '\t') catch {};
+                        i += 2;
+                    },
+                    'r' => {
+                        out.append(alloc, '\r') catch {};
+                        i += 2;
+                    },
+                    '\\' => {
+                        out.append(alloc, '\\') catch {};
+                        i += 2;
+                    },
+                    '"' => {
+                        out.append(alloc, '"') catch {};
+                        i += 2;
+                    },
+                    '\'' => {
+                        out.append(alloc, '\'') catch {};
+                        i += 2;
+                    },
                     '0'...'7' => {
                         var v: u32 = 0;
                         var cnt: usize = 0;
@@ -3977,7 +4049,10 @@ fn builtinPrintf(args: []const []const u8, st: *ShellState) i32 {
                             out.append(alloc, 'x') catch {};
                         }
                     },
-                    else => { out.append(alloc, nc) catch {}; i += 2; },
+                    else => {
+                        out.append(alloc, nc) catch {};
+                        i += 2;
+                    },
                 }
                 continue;
             }
@@ -3994,11 +4069,19 @@ fn builtinPrintf(args: []const []const u8, st: *ShellState) i32 {
                 var space_sign = false;
                 while (i < fmt.len) {
                     const fc = fmt[i];
-                    if (fc == '-') { left_align = true; i += 1; }
-                    else if (fc == '0') { zero_pad = true; i += 1; }
-                    else if (fc == '+') { plus_sign = true; i += 1; }
-                    else if (fc == ' ') { space_sign = true; i += 1; }
-                    else break;
+                    if (fc == '-') {
+                        left_align = true;
+                        i += 1;
+                    } else if (fc == '0') {
+                        zero_pad = true;
+                        i += 1;
+                    } else if (fc == '+') {
+                        plus_sign = true;
+                        i += 1;
+                    } else if (fc == ' ') {
+                        space_sign = true;
+                        i += 1;
+                    } else break;
                 }
                 var width: u64 = 0;
                 var width_overflow = false;
@@ -4221,8 +4304,7 @@ fn builtinJobs(st: *ShellState) i32 {
             var code: i32 = 0;
             const r = sys.bbshell_waitpid_opts(j.pgid, 1, 1, &kind, &code);
             if (r > 0) {
-                if (kind == 1 or kind == 2) j.status = .{ .done = code }
-                else if (kind == 3) j.status = .stopped;
+                if (kind == 1 or kind == 2) j.status = .{ .done = code } else if (kind == 3) j.status = .stopped;
             }
         }
         const label: []const u8 = switch (j.status) {
@@ -4601,10 +4683,7 @@ fn builtinFc(args: []const []const u8, st: *ShellState) i32 {
         }
         if (fl[1] >= '0' and fl[1] <= '9') break;
         for (fl[1..]) |c| {
-            if (c == 'l') list_mode = true
-            else if (c == 'n') no_nums = true
-            else if (c == 'r') reverse = true
-            else if (c == 'e' and i + 1 < args.len) {
+            if (c == 'l') list_mode = true else if (c == 'n') no_nums = true else if (c == 'r') reverse = true else if (c == 'e' and i + 1 < args.len) {
                 i += 1;
                 break;
             }

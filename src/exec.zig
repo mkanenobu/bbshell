@@ -73,9 +73,9 @@ pub fn getSetOptVal(st: *const ShellState, name: []const u8) ?bool {
 
 pub fn isShellKeyword(name: []const u8) bool {
     const kws = [_][]const u8{
-        "if", "then", "else", "elif", "fi", "do", "done", "case", "esac",
-        "while", "until", "for", "select", "in", "{", "}", "!", "[[", "]]",
-        "function", "time", "coproc",
+        "if",    "then",     "else", "elif",   "fi", "do", "done", "case", "esac",
+        "while", "until",    "for",  "select", "in", "{",  "}",    "!",    "[[",
+        "]]",    "function", "time", "coproc",
     };
     for (kws) |k| if (std.mem.eql(u8, name, k)) return true;
     return false;
@@ -453,8 +453,14 @@ pub fn evalArithWord(expr: []const u8, st: *ShellState) arith.ArithError!i64 {
         var k: usize = 1;
         var balanced = true;
         while (k + 1 < trimmed.len) {
-            if (trimmed[k] == '\\' and k + 2 < trimmed.len) { k += 2; continue; }
-            if (trimmed[k] == '"') { balanced = false; break; }
+            if (trimmed[k] == '\\' and k + 2 < trimmed.len) {
+                k += 2;
+                continue;
+            }
+            if (trimmed[k] == '"') {
+                balanced = false;
+                break;
+            }
             k += 1;
         }
         if (balanced) unwrapped = trimmed[1 .. trimmed.len - 1];
@@ -818,7 +824,10 @@ fn expandScalarOp(alloc: std.mem.Allocator, name: []const u8, val_opt: ?[]const 
             sys.writeStderr(if (m.len > 0) m else "parameter null or not set");
             sys.writeStderr("\n");
             st.last_status = 1;
-            if (!st.interactive) { st.should_exit = true; st.exit_code = 1; }
+            if (!st.interactive) {
+                st.should_exit = true;
+                st.exit_code = 1;
+            }
             return alloc.dupe(u8, "") catch &.{};
         },
         .err_unset => |mw| {
@@ -830,41 +839,64 @@ fn expandScalarOp(alloc: std.mem.Allocator, name: []const u8, val_opt: ?[]const 
             sys.writeStderr(if (m.len > 0) m else "parameter not set");
             sys.writeStderr("\n");
             st.last_status = 1;
-            if (!st.interactive) { st.should_exit = true; st.exit_code = 1; }
+            if (!st.interactive) {
+                st.should_exit = true;
+                st.exit_code = 1;
+            }
             return alloc.dupe(u8, "") catch &.{};
         },
         .trim_prefix_short => |pw| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             return pattern.stripPrefixShort(alloc, val_opt orelse "", expandWordPattern(alloc, pw, st), st.opt_extglob);
         },
         .trim_prefix_long => |pw| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             return pattern.stripPrefixLong(alloc, val_opt orelse "", expandWordPattern(alloc, pw, st), st.opt_extglob);
         },
         .trim_suffix_short => |pw| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             return pattern.stripSuffixShort(alloc, val_opt orelse "", expandWordPattern(alloc, pw, st), st.opt_extglob);
         },
         .trim_suffix_long => |pw| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             return pattern.stripSuffixLong(alloc, val_opt orelse "", expandWordPattern(alloc, pw, st), st.opt_extglob);
         },
         .slice => |sl| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             const off = evalArithWord(sl.offset, st) catch 0;
             const len_opt: ?i64 = if (sl.length) |ls| (evalArithWord(ls, st) catch 0) else null;
@@ -872,8 +904,12 @@ fn expandScalarOp(alloc: std.mem.Allocator, name: []const u8, val_opt: ?[]const 
         },
         .replace => |rp| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             const p = expandWordPattern(alloc, rp.pat, st);
             const r = expandWordSingle(alloc, rp.rep, st);
@@ -881,8 +917,12 @@ fn expandScalarOp(alloc: std.mem.Allocator, name: []const u8, val_opt: ?[]const 
         },
         .case_mod => |cm| {
             if (val_opt == null and st.nounset and !isSpecialNounsetExempt(name)) {
-                sys.writeStderr("bbshell: "); sys.writeStderr(name); sys.writeStderr(": unbound variable\n");
-                st.should_exit = true; st.exit_code = 127; return alloc.dupe(u8, "") catch &.{};
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": unbound variable\n");
+                st.should_exit = true;
+                st.exit_code = 127;
+                return alloc.dupe(u8, "") catch &.{};
             }
             const pat_s: ?[]const u8 = if (cm.pat) |pw| expandWordPattern(alloc, pw, st) else null;
             return applyCaseMod(alloc, val_opt orelse "", cm.upper, cm.all, pat_s, st.opt_extglob);
@@ -1069,11 +1109,7 @@ pub fn expandWordSingle(alloc: std.mem.Allocator, w: ast.Word, st: *ShellState) 
 inline fn utf8CharStep(s: []const u8, pos: usize) usize {
     if (pos >= s.len) return s.len;
     const b = s[pos];
-    const w: usize = if ((b & 0x80) == 0) 1
-        else if ((b & 0xE0) == 0xC0) 2
-        else if ((b & 0xF0) == 0xE0) 3
-        else if ((b & 0xF8) == 0xF0) 4
-        else 1;
+    const w: usize = if ((b & 0x80) == 0) 1 else if ((b & 0xE0) == 0xC0) 2 else if ((b & 0xF0) == 0xE0) 3 else if ((b & 0xF8) == 0xF0) 4 else 1;
     return @min(pos + w, s.len);
 }
 
@@ -1218,7 +1254,10 @@ fn segHasUnescapedGlob(seg: []const u8) bool {
     var i: usize = 0;
     while (i < seg.len) {
         const c = seg[i];
-        if (c == '\\' and i + 1 < seg.len) { i += 2; continue; }
+        if (c == '\\' and i + 1 < seg.len) {
+            i += 2;
+            continue;
+        }
         if (c == '*' or c == '?' or c == '[') return true;
         i += 1;
     }
@@ -1324,7 +1363,9 @@ fn expandGlobWithOpts(alloc: std.mem.Allocator, pat: []const u8, st: *const Shel
     globWalk(alloc, ctx, if (abs) "/" else ".", if (abs) "/" else "", 0, &seen, &out);
     const slice = out.toOwnedSlice(alloc) catch return &.{};
     std.mem.sort([]u8, slice, {}, struct {
-        fn lt(_: void, a: []u8, b: []u8) bool { return std.mem.order(u8, a, b) == .lt; }
+        fn lt(_: void, a: []u8, b: []u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
     }.lt);
     return slice;
 }
@@ -1632,7 +1673,10 @@ pub fn applyAssign(a: ast.Assign, st: *ShellState) bool {
             return true;
         }
         var has_keyed = false;
-        for (items_w) |iw| if (wordIsKeyedArrayItem(iw)) { has_keyed = true; break; };
+        for (items_w) |iw| if (wordIsKeyedArrayItem(iw)) {
+            has_keyed = true;
+            break;
+        };
         if (has_keyed) {
             var next_idx: i64 = if (!a.append) blk: {
                 if (!st.clearIndexedArray(a.name)) return false;
@@ -1760,9 +1804,21 @@ fn formatWordPretty(alloc: std.mem.Allocator, w: ast.Word) []u8 {
                     out.append(alloc, '}') catch {};
                 }
             },
-            .cmd_subst => |b| { out.appendSlice(alloc, "$(") catch {}; out.appendSlice(alloc, b) catch {}; out.append(alloc, ')') catch {}; },
-            .arith_subst => |e| { out.appendSlice(alloc, "$((") catch {}; out.appendSlice(alloc, e) catch {}; out.appendSlice(alloc, "))") catch {}; },
-            .proc_subst => |ps| { out.appendSlice(alloc, if (ps.is_out) ">(" else "<(") catch {}; out.appendSlice(alloc, ps.body) catch {}; out.append(alloc, ')') catch {}; },
+            .cmd_subst => |b| {
+                out.appendSlice(alloc, "$(") catch {};
+                out.appendSlice(alloc, b) catch {};
+                out.append(alloc, ')') catch {};
+            },
+            .arith_subst => |e| {
+                out.appendSlice(alloc, "$((") catch {};
+                out.appendSlice(alloc, e) catch {};
+                out.appendSlice(alloc, "))") catch {};
+            },
+            .proc_subst => |ps| {
+                out.appendSlice(alloc, if (ps.is_out) ">(" else "<(") catch {};
+                out.appendSlice(alloc, ps.body) catch {};
+                out.append(alloc, ')') catch {};
+            },
         }
     }
     return out.toOwnedSlice(alloc) catch &.{};
@@ -1823,15 +1879,7 @@ pub fn evalUnaryFileTest(op: []const u8, arg: []const u8, st: *ShellState) bool 
         return fd >= 0 and sys.bbshell_isatty(fd) != 0;
     }
     if (std.mem.eql(u8, op, "-v")) return varOrElemIsSet(arg, st);
-    const kind: i32 = if (std.mem.eql(u8, op, "-e") or std.mem.eql(u8, op, "-a")) 0
-        else if (std.mem.eql(u8, op, "-f")) 1
-        else if (std.mem.eql(u8, op, "-d")) 2
-        else if (std.mem.eql(u8, op, "-r")) 3
-        else if (std.mem.eql(u8, op, "-w")) 4
-        else if (std.mem.eql(u8, op, "-x")) 5
-        else if (std.mem.eql(u8, op, "-s")) 6
-        else if (std.mem.eql(u8, op, "-L") or std.mem.eql(u8, op, "-h")) 7
-        else return false;
+    const kind: i32 = if (std.mem.eql(u8, op, "-e") or std.mem.eql(u8, op, "-a")) 0 else if (std.mem.eql(u8, op, "-f")) 1 else if (std.mem.eql(u8, op, "-d")) 2 else if (std.mem.eql(u8, op, "-r")) 3 else if (std.mem.eql(u8, op, "-w")) 4 else if (std.mem.eql(u8, op, "-x")) 5 else if (std.mem.eql(u8, op, "-s")) 6 else if (std.mem.eql(u8, op, "-L") or std.mem.eql(u8, op, "-h")) 7 else return false;
     return sys.statTest(arg, kind);
 }
 
@@ -1956,13 +2004,7 @@ fn evalCondExpr(tmp: std.mem.Allocator, expr: *const ast.CondExpr, st: *ShellSta
             if (std.mem.eql(u8, b.op, "-ef")) return if (sys.statCmp(lv, rv, 2)) 0 else 1;
             const a = arith.evalArith(lv, st) catch 0;
             const c = arith.evalArith(rv, st) catch 0;
-            const ok = if (std.mem.eql(u8, b.op, "-eq")) a == c
-                else if (std.mem.eql(u8, b.op, "-ne")) a != c
-                else if (std.mem.eql(u8, b.op, "-lt")) a < c
-                else if (std.mem.eql(u8, b.op, "-le")) a <= c
-                else if (std.mem.eql(u8, b.op, "-gt")) a > c
-                else if (std.mem.eql(u8, b.op, "-ge")) a >= c
-                else false;
+            const ok = if (std.mem.eql(u8, b.op, "-eq")) a == c else if (std.mem.eql(u8, b.op, "-ne")) a != c else if (std.mem.eql(u8, b.op, "-lt")) a < c else if (std.mem.eql(u8, b.op, "-le")) a <= c else if (std.mem.eql(u8, b.op, "-gt")) a > c else if (std.mem.eql(u8, b.op, "-ge")) a >= c else false;
             return if (ok) 0 else 1;
         },
     }
@@ -2138,7 +2180,10 @@ fn execSimpleInner(
 
     if (st.xtrace) {
         sys.writeStderr("+");
-        for (args) |a| { sys.writeStderr(" "); sys.writeStderr(a); }
+        for (args) |a| {
+            sys.writeStderr(" ");
+            sys.writeStderr(a);
+        }
         sys.writeStderr("\n");
     }
 
@@ -2147,9 +2192,18 @@ fn execSimpleInner(
         var k: usize = 1;
         while (k < args.len) {
             const a = args[k];
-            if (std.mem.eql(u8, a, "--")) { k += 1; break; }
-            if (std.mem.eql(u8, a, "-c") or std.mem.eql(u8, a, "-l")) { k += 1; continue; }
-            if (std.mem.eql(u8, a, "-a") and k + 1 < args.len) { k += 2; continue; }
+            if (std.mem.eql(u8, a, "--")) {
+                k += 1;
+                break;
+            }
+            if (std.mem.eql(u8, a, "-c") or std.mem.eql(u8, a, "-l")) {
+                k += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, a, "-a") and k + 1 < args.len) {
+                k += 2;
+                continue;
+            }
             if (a.len > 1 and a[0] == '-') {
                 sys.writeStderr("bbshell: exec: ");
                 sys.writeStderr(a);
@@ -2421,7 +2475,9 @@ fn execPipeline(negated: bool, cmds: []const *const ast.Cmd, merge_stderr: []con
 
     const result_code: i32 = if (st.pipefail) blk: {
         var pf: i32 = 0;
-        for (codes.items) |c| if (c != 0) { pf = c; };
+        for (codes.items) |c| if (c != 0) {
+            pf = c;
+        };
         break :blk pf;
     } else if (codes.items.len > 0) codes.items[codes.items.len - 1] else 0;
 
@@ -2456,8 +2512,14 @@ fn execCoproc(name: []const u8, body: *const ast.Cmd, st: *ShellState) i32 {
         st.traps.clearRetainingCapacity();
         _ = sys.bbshell_close(p_in[1]);
         _ = sys.bbshell_close(p_out[0]);
-        if (p_in[0] != 0) { _ = sys.bbshell_dup2(p_in[0], 0); _ = sys.bbshell_close(p_in[0]); }
-        if (p_out[1] != 1) { _ = sys.bbshell_dup2(p_out[1], 1); _ = sys.bbshell_close(p_out[1]); }
+        if (p_in[0] != 0) {
+            _ = sys.bbshell_dup2(p_in[0], 0);
+            _ = sys.bbshell_close(p_in[0]);
+        }
+        if (p_out[1] != 1) {
+            _ = sys.bbshell_dup2(p_out[1], 1);
+            _ = sys.bbshell_close(p_out[1]);
+        }
         const c = execCmd(st, body);
         const fc = if (st.should_exit) st.exit_code else c;
         builtins.runExitTrap(st);
@@ -2635,8 +2697,16 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 const c = execCmd(st, br.cond);
                 st.in_cond_depth -= 1;
                 st.last_status = c;
-                if (st.stopping()) { res = c; matched = true; break; }
-                if (c == 0) { res = execCmd(st, br.body); matched = true; break; }
+                if (st.stopping()) {
+                    res = c;
+                    matched = true;
+                    break;
+                }
+                if (c == 0) {
+                    res = execCmd(st, br.body);
+                    matched = true;
+                    break;
+                }
             }
             if (!matched) {
                 if (ic.else_body) |eb| res = execCmd(st, eb);
@@ -2659,13 +2729,19 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 st.in_cond_depth += 1;
                 const c = execCmd(st, wc.cond);
                 st.in_cond_depth -= 1;
-                if (st.should_exit or st.should_return) { res = c; break; }
+                if (st.should_exit or st.should_return) {
+                    res = c;
+                    break;
+                }
                 const keep = if (wc.until) c != 0 else c == 0;
                 if (!keep) break;
                 res = execCmd(st, wc.body);
                 st.last_status = res;
                 if (st.should_exit or st.should_return) break;
-                if (st.break_count > 0) { st.break_count -= 1; break; }
+                if (st.break_count > 0) {
+                    st.break_count -= 1;
+                    break;
+                }
                 if (st.continue_count > 0) {
                     st.continue_count -= 1;
                     if (st.continue_count > 0) break;
@@ -2707,7 +2783,10 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 var eof = false;
                 while (true) {
                     const r = sys.bbshell_read_byte_timeout(0, -1);
-                    if (r < 0) { eof = true; break; }
+                    if (r < 0) {
+                        eof = true;
+                        break;
+                    }
                     const b: u8 = @intCast(r & 255);
                     if (b == '\n') break;
                     if (b != '\r') line.append(tmp, b) catch {};
@@ -2715,7 +2794,10 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 if (eof and line.items.len == 0) break;
                 st.setVar("REPLY", line.items);
                 const trimmed = std.mem.trim(u8, line.items, " \t\n\r");
-                if (trimmed.len == 0) { print_menu = true; continue; }
+                if (trimmed.len == 0) {
+                    print_menu = true;
+                    continue;
+                }
                 const chosen: []const u8 = if (std.fmt.parseInt(usize, trimmed, 10)) |n|
                     (if (n >= 1 and n <= items.len) items[n - 1] else "")
                 else |_|
@@ -2724,7 +2806,10 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 res = execCmd(st, sc.body);
                 st.last_status = res;
                 if (st.should_exit or st.should_return) break;
-                if (st.break_count > 0) { st.break_count -= 1; break; }
+                if (st.break_count > 0) {
+                    st.break_count -= 1;
+                    break;
+                }
                 if (st.continue_count > 0) {
                     st.continue_count -= 1;
                     if (st.continue_count > 0) break;
@@ -2752,7 +2837,10 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 res = execCmd(st, fc.body);
                 st.last_status = res;
                 if (st.should_exit or st.should_return) break;
-                if (st.break_count > 0) { st.break_count -= 1; break; }
+                if (st.break_count > 0) {
+                    st.break_count -= 1;
+                    break;
+                }
                 if (st.continue_count > 0) {
                     st.continue_count -= 1;
                     if (st.continue_count > 0) break;
@@ -2794,7 +2882,10 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 res = execCmd(st, fa.body);
                 st.last_status = res;
                 if (st.should_exit or st.should_return) break;
-                if (st.break_count > 0) { st.break_count -= 1; break; }
+                if (st.break_count > 0) {
+                    st.break_count -= 1;
+                    break;
+                }
                 if (st.continue_count > 0) {
                     st.continue_count -= 1;
                     if (st.continue_count > 0) break;
@@ -2861,7 +2952,10 @@ pub fn execCmd(st: *ShellState, cmd: *const ast.Cmd) i32 {
                 if (!hit) {
                     for (arm.patterns) |pat_w| {
                         const pat = expandWordPattern(tmp, pat_w, st);
-                        if (pattern.matchPatternWith(pat, subject, mopts)) { hit = true; break; }
+                        if (pattern.matchPatternWith(pat, subject, mopts)) {
+                            hit = true;
+                            break;
+                        }
                     }
                 }
                 if (hit) {

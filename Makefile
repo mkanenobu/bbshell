@@ -12,7 +12,7 @@ TIMEOUT    ?= 5.0
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build dev check unit test test-diff test-pty test-fuzz test-spec test-bash test-all run clean
+.PHONY: help build dev fmt fmt-check check unit test test-diff test-pty test-fuzz test-spec test-bash test-all run clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -23,7 +23,13 @@ build: ## Build release binary (./bbshell)
 dev: ## Build debug binary (./bbshell)
 	$(ZIG) build-exe $(ZIG_FLAGS) -O Debug $(SRCS) -femit-bin=$(BIN)
 
-check: ## Syntax check Zig sources
+fmt: ## Format Zig sources in place (zig fmt)
+	$(ZIG) fmt src
+
+fmt-check: ## Check Zig source formatting
+	$(ZIG) fmt --check src
+
+check: fmt-check ## Check formatting and syntax of Zig sources
 	@for f in src/*.zig; do $(ZIG) ast-check "$$f" || exit 1; done
 
 unit: ## Run Zig unit tests

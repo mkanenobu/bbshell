@@ -25,12 +25,7 @@ inline fn isIdentCont(b: u8) bool {
 }
 
 fn baseDigitVal(c: u8, base: i64) ?i64 {
-    const d: i64 = if (c >= '0' and c <= '9') c - '0'
-        else if (c >= 'a' and c <= 'z') 10 + (c - 'a')
-        else if (c >= 'A' and c <= 'Z') (if (base <= 36) 10 + (c - 'A') else 36 + (c - 'A'))
-        else if (c == '@') 62
-        else if (c == '_') 63
-        else return null;
+    const d: i64 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'z') 10 + (c - 'a') else if (c >= 'A' and c <= 'Z') (if (base <= 36) 10 + (c - 'A') else 36 + (c - 'A')) else if (c == '@') 62 else if (c == '_') 63 else return null;
     if (d >= base) return null;
     return d;
 }
@@ -68,10 +63,7 @@ pub fn parseIntLiteral(s: []const u8) ?i64 {
         if (idx >= s.len) return null;
         while (idx < s.len) : (idx += 1) {
             const c = s[idx];
-            const d: i64 = if (c >= '0' and c <= '9') c - '0'
-                else if (c >= 'a' and c <= 'f') 10 + (c - 'a')
-                else if (c >= 'A' and c <= 'F') 10 + (c - 'A')
-                else return null;
+            const d: i64 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') 10 + (c - 'a') else if (c >= 'A' and c <= 'F') 10 + (c - 'A') else return null;
             val = val *% 16 +% d;
         }
     } else if (s[idx] == '0' and idx + 1 < s.len) {
@@ -181,16 +173,28 @@ const ArithParser = struct {
                 continue;
             }
             if (in_dq) {
-                if (ch == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; continue; }
+                if (ch == '\\' and self.pos + 1 < self.src.len) {
+                    self.pos += 2;
+                    continue;
+                }
                 if (ch == '"') in_dq = false;
                 self.pos += 1;
                 continue;
             }
-            if (ch == '\\' and self.pos + 1 < self.src.len) { self.pos += 2; continue; }
-            if (ch == '\'') { in_sq = true; self.pos += 1; }
-            else if (ch == '"') { in_dq = true; self.pos += 1; }
-            else if (ch == '[') { depth += 1; self.pos += 1; }
-            else if (ch == ']') {
+            if (ch == '\\' and self.pos + 1 < self.src.len) {
+                self.pos += 2;
+                continue;
+            }
+            if (ch == '\'') {
+                in_sq = true;
+                self.pos += 1;
+            } else if (ch == '"') {
+                in_dq = true;
+                self.pos += 1;
+            } else if (ch == '[') {
+                depth += 1;
+                self.pos += 1;
+            } else if (ch == ']') {
                 depth -= 1;
                 if (depth == 0) {
                     const raw = self.src[start..self.pos];
@@ -209,7 +213,10 @@ const ArithParser = struct {
                             inner[1..];
                         var all_ident = vn.len > 0 and isIdentStart(vn[0]);
                         for (vn[1..]) |b| {
-                            if (!isIdentCont(b)) { all_ident = false; break; }
+                            if (!isIdentCont(b)) {
+                                all_ident = false;
+                                break;
+                            }
                         }
                         if (all_ident) {
                             return st.getVarAlloc(self.alloc, vn) orelse (self.alloc.dupe(u8, "") catch &.{});
@@ -512,12 +519,18 @@ const ArithParser = struct {
             } else if (c == '/') {
                 self.pos += 1;
                 const rhs = try self.evalPow(st);
-                if (!self.eval_enabled) { v = 0; continue; }
+                if (!self.eval_enabled) {
+                    v = 0;
+                    continue;
+                }
                 v = try safeDiv(v, rhs);
             } else if (c == '%') {
                 self.pos += 1;
                 const rhs = try self.evalPow(st);
-                if (!self.eval_enabled) { v = 0; continue; }
+                if (!self.eval_enabled) {
+                    v = 0;
+                    continue;
+                }
                 v = try safeMod(v, rhs);
             } else break;
         }
@@ -559,10 +572,22 @@ const ArithParser = struct {
             writeVarInt(st, name, next);
             return next;
         }
-        if (c == '+') { self.pos += 1; return self.evalUnary(st); }
-        if (c == '-') { self.pos += 1; return 0 -% try self.evalUnary(st); }
-        if (c == '!') { self.pos += 1; return if (try self.evalUnary(st) == 0) 1 else 0; }
-        if (c == '~') { self.pos += 1; return ~(try self.evalUnary(st)); }
+        if (c == '+') {
+            self.pos += 1;
+            return self.evalUnary(st);
+        }
+        if (c == '-') {
+            self.pos += 1;
+            return 0 -% try self.evalUnary(st);
+        }
+        if (c == '!') {
+            self.pos += 1;
+            return if (try self.evalUnary(st) == 0) 1 else 0;
+        }
+        if (c == '~') {
+            self.pos += 1;
+            return ~(try self.evalUnary(st));
+        }
         return self.evalPrimary(st);
     }
 

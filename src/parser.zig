@@ -27,8 +27,9 @@ inline fn isValidVarName(s: []const u8) bool {
 fn isValidFuncName(s: []const u8) bool {
     if (s.len == 0) return false;
     const kws = [_][]const u8{
-        "if", "then", "else", "elif", "fi", "do", "done", "case", "esac",
-        "while", "until", "for", "select", "in", "{", "}", "!", "[[", "]]", "function",
+        "if",    "then",     "else", "elif",   "fi", "do", "done", "case", "esac",
+        "while", "until",    "for",  "select", "in", "{",  "}",    "!",    "[[",
+        "]]",    "function",
     };
     for (kws) |k| if (std.mem.eql(u8, s, k)) return false;
     for (s) |b| {
@@ -164,9 +165,7 @@ fn splitForArithHeader(expr: []const u8) ?struct { init: []const u8, cond: []con
     var s2: ?usize = null;
     var depth: usize = 0;
     for (expr, 0..) |c, i| {
-        if (c == '(') depth += 1
-        else if (c == ')' and depth > 0) depth -= 1
-        else if (c == ';' and depth == 0) {
+        if (c == '(') depth += 1 else if (c == ')' and depth > 0) depth -= 1 else if (c == ';' and depth == 0) {
             if (s1 == null) s1 = i else if (s2 == null) s2 = i else return null;
         }
     }
@@ -354,8 +353,14 @@ const Parser = struct {
         var rest: std.ArrayList(ast.ListItem) = .empty;
         while (self.pos < self.tokens.len) {
             const lop: ast.ListOp = switch (self.tokens[self.pos]) {
-                .and_if => blk: { self.pos += 1; break :blk .and_op; },
-                .or_if => blk: { self.pos += 1; break :blk .or_op; },
+                .and_if => blk: {
+                    self.pos += 1;
+                    break :blk .and_op;
+                },
+                .or_if => blk: {
+                    self.pos += 1;
+                    break :blk .or_op;
+                },
                 else => break,
             };
             self.skipNewlines();
@@ -570,7 +575,10 @@ const Parser = struct {
             var ws: std.ArrayList(ast.Word) = .empty;
             while (self.pos < self.tokens.len) {
                 switch (self.tokens[self.pos]) {
-                    .word => |w| { ws.append(self.alloc, w) catch {}; self.pos += 1; },
+                    .word => |w| {
+                        ws.append(self.alloc, w) catch {};
+                        self.pos += 1;
+                    },
                     else => break,
                 }
             }
@@ -625,7 +633,10 @@ const Parser = struct {
             var ws: std.ArrayList(ast.Word) = .empty;
             while (self.pos < self.tokens.len) {
                 switch (self.tokens[self.pos]) {
-                    .word => |w| { ws.append(self.alloc, w) catch {}; self.pos += 1; },
+                    .word => |w| {
+                        ws.append(self.alloc, w) catch {};
+                        self.pos += 1;
+                    },
                     else => break,
                 }
             }
@@ -646,7 +657,10 @@ const Parser = struct {
         try self.expectKw("case");
         if (self.pos >= self.tokens.len) return self.failParse("expected word after 'case'", false);
         const word = switch (self.tokens[self.pos]) {
-            .word => |w| blk: { self.pos += 1; break :blk w; },
+            .word => |w| blk: {
+                self.pos += 1;
+                break :blk w;
+            },
             else => return self.failParse("expected word after 'case'", false),
         };
         self.skipNewlines();
@@ -654,14 +668,20 @@ const Parser = struct {
         var arms: std.ArrayList(ast.CaseArm) = .empty;
         while (true) {
             self.skipNewlines();
-            if (self.peekIsKw("esac")) { self.pos += 1; break; }
+            if (self.peekIsKw("esac")) {
+                self.pos += 1;
+                break;
+            }
             if (self.peekIsEof()) return self.failParse("unterminated case statement", true);
             if (self.tokens[self.pos] == .lparen) self.pos += 1;
             var pats: std.ArrayList(ast.Word) = .empty;
             while (true) {
                 if (self.pos >= self.tokens.len) return self.failParse("unexpected EOF in case pattern", true);
                 switch (self.tokens[self.pos]) {
-                    .word => |w| { pats.append(self.alloc, w) catch {}; self.pos += 1; },
+                    .word => |w| {
+                        pats.append(self.alloc, w) catch {};
+                        self.pos += 1;
+                    },
                     else => return self.failParse("expected pattern in case arm", false),
                 }
                 if (self.pos < self.tokens.len and self.tokens[self.pos] == .pipe) {
@@ -679,9 +699,18 @@ const Parser = struct {
             var term: ast.CaseTerm = .brk;
             if (self.pos < self.tokens.len) {
                 switch (self.tokens[self.pos]) {
-                    .dsemi => { term = .brk; self.pos += 1; },
-                    .semi_amp => { term = .fallthrough; self.pos += 1; },
-                    .dsemi_amp => { term = .continue_test; self.pos += 1; },
+                    .dsemi => {
+                        term = .brk;
+                        self.pos += 1;
+                    },
+                    .semi_amp => {
+                        term = .fallthrough;
+                        self.pos += 1;
+                    },
+                    .dsemi_amp => {
+                        term = .continue_test;
+                        self.pos += 1;
+                    },
                     else => {},
                 }
             }
@@ -805,7 +834,10 @@ const Parser = struct {
             self.pos += 1;
             if (self.pos >= self.tokens.len) return self.failParse("expected right-hand operand in [[ ... ]]", true);
             const rhs = switch (self.tokens[self.pos]) {
-                .word => |w| blk: { self.pos += 1; break :blk w; },
+                .word => |w| blk: {
+                    self.pos += 1;
+                    break :blk w;
+                },
                 else => return self.failParse("expected word after binary op in [[ ... ]]", false),
             };
             return self.allocCond(.{ .binary = .{ .lhs = lhs, .op = bop, .rhs = rhs } });
@@ -827,14 +859,23 @@ const Parser = struct {
                 break;
             }
             switch (self.tokens[self.pos]) {
-                .word => |w| { items.append(self.alloc, w) catch {}; self.pos += 1; },
+                .word => |w| {
+                    items.append(self.alloc, w) catch {};
+                    self.pos += 1;
+                },
                 else => {
                     bad = true;
                     var depth: usize = 1;
                     while (self.pos < self.tokens.len and !self.peekIsEof() and depth > 0) {
                         switch (self.tokens[self.pos]) {
-                            .lparen => { depth += 1; self.pos += 1; },
-                            .rparen => { depth -= 1; self.pos += 1; },
+                            .lparen => {
+                                depth += 1;
+                                self.pos += 1;
+                            },
+                            .rparen => {
+                                depth -= 1;
+                                self.pos += 1;
+                            },
                             .newline => break,
                             else => self.pos += 1,
                         }

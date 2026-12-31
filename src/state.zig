@@ -693,8 +693,14 @@ pub const ShellState = struct {
         const resolved = self.resolveNameref(name);
         if (self.vars.getPtr(resolved)) |c| {
             if (flags.integer) c.integer = true;
-            if (flags.lower) { c.lower = true; c.upper = false; }
-            if (flags.upper) { c.upper = true; c.lower = false; }
+            if (flags.lower) {
+                c.lower = true;
+                c.upper = false;
+            }
+            if (flags.upper) {
+                c.upper = true;
+                c.lower = false;
+            }
             switch (c.val) {
                 .scalar => |s| {
                     const tr = transformCase(self.alloc, s, c.lower, c.upper);
@@ -1189,7 +1195,10 @@ pub const ShellState = struct {
                     const keys = out_alloc.alloc(i64, n) catch return &.{};
                     var idx: usize = 0;
                     var it = arr.elems.keyIterator();
-                    while (it.next()) |k| { keys[idx] = k.*; idx += 1; }
+                    while (it.next()) |k| {
+                        keys[idx] = k.*;
+                        idx += 1;
+                    }
                     std.mem.sort(i64, keys, {}, std.sort.asc(i64));
                     const res = out_alloc.alloc([]u8, n) catch return &.{};
                     for (keys, 0..) |k, i| {
@@ -1203,9 +1212,14 @@ pub const ShellState = struct {
                     const keys = out_alloc.alloc([]const u8, n) catch return &.{};
                     var idx: usize = 0;
                     var it = m.keyIterator();
-                    while (it.next()) |k| { keys[idx] = k.*; idx += 1; }
+                    while (it.next()) |k| {
+                        keys[idx] = k.*;
+                        idx += 1;
+                    }
                     std.mem.sort([]const u8, keys, {}, struct {
-                        fn lt(_: void, a: []const u8, b: []const u8) bool { return std.mem.order(u8, a, b) == .lt; }
+                        fn lt(_: void, a: []const u8, b: []const u8) bool {
+                            return std.mem.order(u8, a, b) == .lt;
+                        }
                     }.lt);
                     const res = out_alloc.alloc([]u8, n) catch return &.{};
                     for (keys, 0..) |k, i| {
@@ -1239,7 +1253,10 @@ pub const ShellState = struct {
                     const keys = out_alloc.alloc(i64, n) catch return &.{};
                     var idx: usize = 0;
                     var it = arr.elems.keyIterator();
-                    while (it.next()) |k| { keys[idx] = k.*; idx += 1; }
+                    while (it.next()) |k| {
+                        keys[idx] = k.*;
+                        idx += 1;
+                    }
                     std.mem.sort(i64, keys, {}, std.sort.asc(i64));
                     const res = out_alloc.alloc([]u8, n) catch return &.{};
                     for (keys, 0..) |k, i| {
@@ -1258,7 +1275,9 @@ pub const ShellState = struct {
                         idx += 1;
                     }
                     std.mem.sort([]u8, res, {}, struct {
-                        fn lt(_: void, a: []u8, b: []u8) bool { return std.mem.order(u8, a, b) == .lt; }
+                        fn lt(_: void, a: []u8, b: []u8) bool {
+                            return std.mem.order(u8, a, b) == .lt;
+                        }
                     }.lt);
                     return res;
                 },
@@ -1438,11 +1457,7 @@ pub const ShellState = struct {
             const sep: []const u8 = if (std.mem.eql(u8, name, "@")) " " else blk: {
                 if (ifs.len == 0) break :blk "";
                 const b0 = ifs[0];
-                const w: usize = if ((b0 & 0x80) == 0) 1
-                    else if ((b0 & 0xE0) == 0xC0) 2
-                    else if ((b0 & 0xF0) == 0xE0) 3
-                    else if ((b0 & 0xF8) == 0xF0) 4
-                    else 1;
+                const w: usize = if ((b0 & 0x80) == 0) 1 else if ((b0 & 0xE0) == 0xC0) 2 else if ((b0 & 0xF0) == 0xE0) 3 else if ((b0 & 0xF8) == 0xF0) 4 else 1;
                 break :blk ifs[0..@min(w, ifs.len)];
             };
             var out: std.ArrayList(u8) = .empty;
@@ -1504,9 +1519,7 @@ fn transformCase(alloc: std.mem.Allocator, s: []const u8, lower: bool, upper: bo
         return out;
     }
     for (s, 0..) |b, i| {
-        if (lower and b >= 'A' and b <= 'Z') out[i] = b + 32
-        else if (upper and b >= 'a' and b <= 'z') out[i] = b - 32
-        else out[i] = b;
+        if (lower and b >= 'A' and b <= 'Z') out[i] = b + 32 else if (upper and b >= 'a' and b <= 'z') out[i] = b - 32 else out[i] = b;
     }
     return out;
 }

@@ -139,8 +139,8 @@ pub const IfBranch = struct {
 };
 
 pub const CaseTerm = enum {
-    brk,           // ;;
-    fallthrough,   // ;&
+    brk, // ;;
+    fallthrough, // ;&
     continue_test, // ;;&
 };
 
