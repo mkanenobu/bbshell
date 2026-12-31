@@ -34,7 +34,7 @@ static char *dup_cstr(const uint8_t *ptr, size_t len) {
     return s;
 }
 
-/* ---- Minimal POSIX TTY raw mode (for Blood readline) ---- */
+/* ---- Minimal POSIX TTY raw mode (for built-in readline) ---- */
 
 static struct termios g_orig_termios;
 static int g_raw_active = 0;

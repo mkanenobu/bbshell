@@ -170,7 +170,7 @@ def main():
                     else:
                         status = "DIFF"
                     note = f"bash_lines={len(b_norm.splitlines())} bbshell_lines={len(s_norm.splitlines())}"
-                    if b"blood trap:" in s_err:
+                    if b"panic:" in s_err or b"Segmentation fault" in s_err:
                         note += " TRAP!"
                     diffs.append((tname, b_rc, s_rc, b_norm, s_norm, s_err))
 
@@ -194,7 +194,7 @@ def main():
             ))
             for ln in u[:16]:
                 print("  " + ln)
-            if b"blood trap:" in s_err:
+            if b"panic:" in s_err or b"Segmentation fault" in s_err:
                 print("  TRAP STDERR:", s_err.decode("utf-8", "replace")[:300])
 
     return 0 if exact_pass == total_suites else 1

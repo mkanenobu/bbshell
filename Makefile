@@ -1,33 +1,33 @@
-BLOOD      ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
+ZIG        ?= zig
+ZIG_TARGET ?= aarch64-macos.15.0
+ZIG_FLAGS  ?= -target $(ZIG_TARGET) -lc
 BASH_REF   ?= $(shell [ -x /opt/homebrew/bin/bash ] && echo /opt/homebrew/bin/bash || echo /bin/bash)
 PYTHON     ?= python3
 BIN        ?= $(CURDIR)/bbshell
 
+SRCS       := src/main.zig csrc/bbshell_shim.c
 FUZZ_COUNT ?= 400
 FUZZ_SEED  ?= 42
 TIMEOUT    ?= 5.0
 
 .DEFAULT_GOAL := build
 
-.PHONY: help build dev check lint unit test test-diff test-pty test-fuzz test-spec test-bash test-all run clean
+.PHONY: help build dev check unit test test-diff test-pty test-fuzz test-spec test-bash test-all run clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 build: ## Build release binary (./bbshell)
-	$(BLOOD) build bbshell.main --release -o $(BIN)
+	$(ZIG) build-exe $(ZIG_FLAGS) -O ReleaseFast $(SRCS) -femit-bin=$(BIN)
 
 dev: ## Build debug binary (./bbshell)
-	$(BLOOD) build bbshell.main --dev -o $(BIN)
+	$(ZIG) build-exe $(ZIG_FLAGS) -O Debug $(SRCS) -femit-bin=$(BIN)
 
-check: ## Type & borrow check Blood sources
-	$(BLOOD) check
+check: ## Syntax check Zig sources
+	@for f in src/*.zig; do $(ZIG) ast-check "$$f" || exit 1; done
 
-lint: ## Run Blood linter
-	$(BLOOD) lint
-
-unit: ## Run Blood unit tests
-	$(BLOOD) test
+unit: ## Run Zig unit tests
+	$(ZIG) test $(ZIG_FLAGS) src/tests.zig csrc/bbshell_shim.c
 
 test-diff: build ## Run POSIX & Bash differential tests (GNU Bash + self-hosted bbshell)
 	$(BASH_REF) tests/diff_test.sh
@@ -53,7 +53,7 @@ else
 	BBSHELL=$(BIN) BASH_REF=$(BASH_REF) $(PYTHON) tests/bash_tests_runner.py --timeout $(TIMEOUT) $(BASH_TEST_ARGS)
 endif
 
-test: check lint unit build test-diff test-pty test-fuzz ## Run full regression suite (must pass 100%)
+test: check unit build test-diff test-pty test-fuzz ## Run full regression suite (must pass 100%)
 
 test-all: test ## Run regression suite plus Oils spec & GNU Bash official compatibility reports
 	-$(MAKE) test-spec

@@ -1,0 +1,1512 @@
+const std = @import("std");
+const ast = @import("ast.zig");
+const sys = @import("sys.zig");
+
+pub const JobStatus = union(enum) {
+    running,
+    stopped,
+    done: i32,
+};
+
+pub const Job = struct {
+    id: u64,
+    pgid: i32,
+    cmd_text: []u8,
+    status: JobStatus,
+};
+
+pub const IndexedArray = struct {
+    elems: std.AutoHashMap(i64, []u8),
+    max_key: i64 = -1,
+
+    pub fn init(alloc: std.mem.Allocator) IndexedArray {
+        return .{ .elems = std.AutoHashMap(i64, []u8).init(alloc), .max_key = -1 };
+    }
+
+    pub fn deinit(self: *IndexedArray, alloc: std.mem.Allocator) void {
+        var it = self.elems.valueIterator();
+        while (it.next()) |v| {
+            if (v.*.len > 0) alloc.free(v.*);
+        }
+        self.elems.deinit();
+    }
+
+    pub fn clone(self: *const IndexedArray, alloc: std.mem.Allocator) IndexedArray {
+        var out = IndexedArray.init(alloc);
+        out.max_key = self.max_key;
+        var it = self.elems.iterator();
+        while (it.next()) |e| {
+            const v: []u8 = if (e.value_ptr.*.len > 0) (alloc.dupe(u8, e.value_ptr.*) catch &.{}) else &.{};
+            out.elems.put(e.key_ptr.*, v) catch {};
+        }
+        return out;
+    }
+
+    pub fn recomputeMax(self: *IndexedArray) void {
+        var mk: i64 = -1;
+        var it = self.elems.keyIterator();
+        while (it.next()) |k| {
+            if (k.* > mk) mk = k.*;
+        }
+        self.max_key = mk;
+    }
+};
+
+pub const VarValue = union(enum) {
+    scalar: []u8,
+    indexed: IndexedArray,
+    assoc: std.StringHashMap([]u8),
+    nameref: []u8,
+
+    pub fn deinit(self: *VarValue, alloc: std.mem.Allocator) void {
+        switch (self.*) {
+            .scalar => |s| if (s.len > 0) alloc.free(s),
+            .indexed => |*arr| arr.deinit(alloc),
+            .assoc => |*m| {
+                var it = m.iterator();
+                while (it.next()) |e| {
+                    alloc.free(e.key_ptr.*);
+                    if (e.value_ptr.*.len > 0) alloc.free(e.value_ptr.*);
+                }
+                m.deinit();
+            },
+            .nameref => |t| if (t.len > 0) alloc.free(t),
+        }
+    }
+
+    pub fn clone(self: *const VarValue, alloc: std.mem.Allocator) VarValue {
+        return switch (self.*) {
+            .scalar => |s| .{ .scalar = if (s.len > 0) (alloc.dupe(u8, s) catch &.{}) else &.{} },
+            .indexed => |*arr| .{ .indexed = arr.clone(alloc) },
+            .assoc => |*m| blk: {
+                var nm = std.StringHashMap([]u8).init(alloc);
+                var it = m.iterator();
+                while (it.next()) |e| {
+                    const k = alloc.dupe(u8, e.key_ptr.*) catch continue;
+                    const v: []u8 = if (e.value_ptr.*.len > 0) (alloc.dupe(u8, e.value_ptr.*) catch &.{}) else &.{};
+                    nm.put(k, v) catch {};
+                }
+                break :blk .{ .assoc = nm };
+            },
+            .nameref => |t| .{ .nameref = if (t.len > 0) (alloc.dupe(u8, t) catch &.{}) else &.{} },
+        };
+    }
+};
+
+pub const VarCell = struct {
+    val: VarValue,
+    readonly: bool = false,
+    exported: bool = false,
+    integer: bool = false,
+    lower: bool = false,
+    upper: bool = false,
+
+    pub fn deinit(self: *VarCell, alloc: std.mem.Allocator) void {
+        self.val.deinit(alloc);
+    }
+
+    pub fn clone(self: *const VarCell, alloc: std.mem.Allocator) VarCell {
+        return .{
+            .val = self.val.clone(alloc),
+            .readonly = self.readonly,
+            .exported = self.exported,
+            .integer = self.integer,
+            .lower = self.lower,
+            .upper = self.upper,
+        };
+    }
+};
+
+pub const CompSpec = struct {
+    wordlist: ?[]u8 = null,
+    func_name: ?[]u8 = null,
+    command: ?[]u8 = null,
+    globpat: ?[]u8 = null,
+    filterpat: ?[]u8 = null,
+    prefix: ?[]u8 = null,
+    suffix: ?[]u8 = null,
+    actions: std.ArrayList([]u8) = .empty,
+    short_flags: std.ArrayList(u8) = .empty,
+    options: std.ArrayList([]u8) = .empty,
+    files: bool = false,
+    dirs: bool = false,
+    nospace: bool = false,
+    default_fallback: bool = false,
+};
+
+pub const SavedOpts = struct {
+    errexit: bool,
+    nounset: bool,
+    xtrace: bool,
+    pipefail: bool,
+    errtrace: bool,
+    functrace: bool,
+    noexec: bool,
+    noclobber: bool,
+    noglob: bool,
+    allexport: bool,
+};
+
+pub const HashEntry = struct {
+    path: []u8,
+    hits: u64,
+};
+
+pub const VarAttrFlags = struct {
+    integer: bool = false,
+    lower: bool = false,
+    upper: bool = false,
+};
+
+pub const ShellState = struct {
+    alloc: std.mem.Allocator,
+    vars: std.StringHashMap(VarCell),
+    exported: std.StringHashMap(void),
+    scope_stack: std.ArrayList(std.StringHashMap(?VarCell)),
+    saved_opts_stack: std.ArrayList(?SavedOpts),
+    saved_opt_pos_stack: std.ArrayList(u64),
+    funcs: std.StringHashMap(*const ast.Cmd),
+    func_stack: std.ArrayList([]u8),
+    call_lines: std.ArrayList(u64),
+    call_files: std.ArrayList([]u8),
+    source_stack: std.ArrayList([]u8),
+    traps: std.StringHashMap([]u8),
+    aliases: std.StringHashMap([]u8),
+    completions: std.StringHashMap(CompSpec),
+    loaded_comp_plugins: std.StringHashMap(void),
+    key_bindings: std.StringHashMap([]u8),
+    shell_bindings: std.StringHashMap([]u8),
+    rl_completion_ignore_case: bool = false,
+    rl_completion_map_case: bool = false,
+    history: std.ArrayList([]u8),
+    history_appended_count: usize = 0,
+    history_file_offset: usize = 0,
+    history_dirty: bool = false,
+    dir_stack: std.ArrayList([]u8),
+    jobs: std.ArrayList(Job),
+    next_job_id: u64 = 1,
+    last_bg_pid: i32 = 0,
+    proc_subst_fds: std.ArrayList(i32),
+    proc_subst_pids: std.ArrayList(i32),
+    interactive: bool = false,
+    shell_pgid: i32 = 0,
+    root_pid: i32 = 0,
+    subshell_level: u64 = 0,
+    positional: std.ArrayList([]u8),
+    arg0: []u8,
+    last_status: i32 = 0,
+    errexit: bool = false,
+    nounset: bool = false,
+    xtrace: bool = false,
+    pipefail: bool = false,
+    errtrace: bool = false,
+    functrace: bool = false,
+    noexec: bool = false,
+    noclobber: bool = false,
+    noglob: bool = false,
+    allexport: bool = false,
+    opt_nullglob: bool = false,
+    opt_dotglob: bool = false,
+    opt_nocaseglob: bool = false,
+    opt_nocasematch: bool = false,
+    opt_lastpipe: bool = false,
+    opt_expand_aliases: bool = false,
+    opt_extglob: bool = false,
+    opt_failglob: bool = false,
+    glob_failed: bool = false,
+    arith_failed: bool = false,
+    exec_direct: bool = false,
+    comp_nospace: bool = false,
+    shopt_extra: std.StringHashMap(bool),
+    seto_extra: std.StringHashMap(bool),
+    cmd_hash: std.StringHashMap(HashEntry),
+    lineno: u64 = 1,
+    opt_char_pos: u64 = 0,
+    rng_state: u64 = 0x5DEECE66D,
+    start_sec: i64 = 0,
+    in_cond_depth: u64 = 0,
+    in_dquote_depth: u64 = 0,
+    cmd_subst_count: u64 = 0,
+    in_exit_trap: bool = false,
+    in_err_trap: bool = false,
+    in_debug_trap: bool = false,
+    in_return_trap: bool = false,
+    should_exit: bool = false,
+    exit_code: i32 = 0,
+    should_return: bool = false,
+    loop_depth: u64 = 0,
+    break_count: u64 = 0,
+    continue_count: u64 = 0,
+    scratch_buf: [128]u8 = undefined,
+
+    pub fn init(alloc: std.mem.Allocator, arg0: []const u8) ShellState {
+        var st = ShellState{
+            .alloc = alloc,
+            .vars = std.StringHashMap(VarCell).init(alloc),
+            .exported = std.StringHashMap(void).init(alloc),
+            .scope_stack = .empty,
+            .saved_opts_stack = .empty,
+            .saved_opt_pos_stack = .empty,
+            .funcs = std.StringHashMap(*const ast.Cmd).init(alloc),
+            .func_stack = .empty,
+            .call_lines = .empty,
+            .call_files = .empty,
+            .source_stack = .empty,
+            .traps = std.StringHashMap([]u8).init(alloc),
+            .aliases = std.StringHashMap([]u8).init(alloc),
+            .completions = std.StringHashMap(CompSpec).init(alloc),
+            .loaded_comp_plugins = std.StringHashMap(void).init(alloc),
+            .key_bindings = std.StringHashMap([]u8).init(alloc),
+            .shell_bindings = std.StringHashMap([]u8).init(alloc),
+            .history = .empty,
+            .dir_stack = .empty,
+            .jobs = .empty,
+            .proc_subst_fds = .empty,
+            .proc_subst_pids = .empty,
+            .positional = .empty,
+            .arg0 = alloc.dupe(u8, arg0) catch &.{},
+            .shopt_extra = defaultShoptExtra(alloc),
+            .seto_extra = defaultSetoExtra(alloc),
+            .cmd_hash = std.StringHashMap(HashEntry).init(alloc),
+        };
+        st.initRuntime();
+        return st;
+    }
+
+    fn defaultShoptExtra(alloc: std.mem.Allocator) std.StringHashMap(bool) {
+        var m = std.StringHashMap(bool).init(alloc);
+        const entries = .{
+            .{ "array_expand_once", false },
+            .{ "assoc_expand_once", false },
+            .{ "autocd", false },
+            .{ "bash_source_fullpath", false },
+            .{ "cdable_vars", false },
+            .{ "cdspell", false },
+            .{ "checkhash", false },
+            .{ "checkjobs", false },
+            .{ "checkwinsize", true },
+            .{ "cmdhist", true },
+            .{ "compat31", false },
+            .{ "compat32", false },
+            .{ "compat40", false },
+            .{ "compat41", false },
+            .{ "compat42", false },
+            .{ "compat43", false },
+            .{ "compat44", false },
+            .{ "complete_fullquote", true },
+            .{ "direxpand", false },
+            .{ "dirspell", false },
+            .{ "execfail", false },
+            .{ "extdebug", false },
+            .{ "extquote", true },
+            .{ "force_fignore", true },
+            .{ "globasciiranges", true },
+            .{ "globskipdots", true },
+            .{ "globstar", false },
+            .{ "gnu_errfmt", false },
+            .{ "histappend", false },
+            .{ "histreedit", false },
+            .{ "histverify", false },
+            .{ "hostcomplete", true },
+            .{ "huponexit", false },
+            .{ "inherit_errexit", false },
+            .{ "interactive_comments", true },
+            .{ "lithist", false },
+            .{ "localvar_inherit", false },
+            .{ "localvar_unset", false },
+            .{ "login_shell", false },
+            .{ "mailwarn", false },
+            .{ "no_empty_cmd_completion", false },
+            .{ "noexpand_translation", false },
+            .{ "patsub_replacement", true },
+            .{ "progcomp", true },
+            .{ "progcomp_alias", false },
+            .{ "promptvars", true },
+            .{ "restricted_shell", false },
+            .{ "shift_verbose", false },
+            .{ "sourcepath", true },
+            .{ "varredir_close", false },
+            .{ "xpg_echo", false },
+        };
+        inline for (entries) |e| {
+            m.put(e[0], e[1]) catch {};
+        }
+        return m;
+    }
+
+    fn defaultSetoExtra(alloc: std.mem.Allocator) std.StringHashMap(bool) {
+        var m = std.StringHashMap(bool).init(alloc);
+        const entries = .{
+            .{ "braceexpand", true },
+            .{ "emacs", false },
+            .{ "hashall", true },
+            .{ "histexpand", false },
+            .{ "history", false },
+            .{ "ignoreeof", false },
+            .{ "interactive-comments", true },
+            .{ "keyword", false },
+            .{ "monitor", false },
+            .{ "nolog", false },
+            .{ "notify", false },
+            .{ "onecmd", false },
+            .{ "physical", false },
+            .{ "posix", false },
+            .{ "privileged", false },
+            .{ "verbose", false },
+            .{ "vi", false },
+        };
+        inline for (entries) |e| {
+            m.put(e[0], e[1]) catch {};
+        }
+        return m;
+    }
+
+    pub fn initRuntime(self: *ShellState) void {
+        self.start_sec = sys.bbshell_time_sec();
+        self.root_pid = sys.bbshell_getpid();
+        const cwd = sys.getcwdStr(self.alloc);
+        defer self.alloc.free(cwd);
+        if (cwd.len > 0) self.exportVar("PWD", cwd);
+
+        const cur_shlvl_opt = self.getVarAlloc(self.alloc, "SHLVL");
+        defer if (cur_shlvl_opt) |s| self.alloc.free(s);
+        const cur_shlvl = if (cur_shlvl_opt) |s| (std.fmt.parseInt(i64, std.mem.trim(u8, s, " \t\n\r"), 10) catch 0) else 0;
+        var buf: [32]u8 = undefined;
+        const shlvl_s = std.fmt.bufPrint(&buf, "{d}", .{cur_shlvl + 1}) catch "1";
+        self.exportVar("SHLVL", shlvl_s);
+
+        if (!self.varIsSet("BASH")) self.setVar("BASH", "bbshell");
+        if (!self.varIsSet("IFS")) self.setVar("IFS", " \t\n");
+
+        var bvi = IndexedArray.init(self.alloc);
+        const vers = [_][]const u8{ "5", "2", "0", "1", "release", "bbshell" };
+        for (vers, 0..) |v, i| {
+            bvi.elems.put(@intCast(i), self.alloc.dupe(u8, v) catch &.{}) catch {};
+        }
+        bvi.max_key = 5;
+        self.putVarCell("BASH_VERSINFO", .{ .val = .{ .indexed = bvi } });
+    }
+
+    fn putVarCell(self: *ShellState, name: []const u8, cell: VarCell) void {
+        const gop = self.vars.getOrPut(name) catch return;
+        if (gop.found_existing) {
+            gop.value_ptr.deinit(self.alloc);
+        } else {
+            gop.key_ptr.* = self.alloc.dupe(u8, name) catch return;
+        }
+        gop.value_ptr.* = cell;
+    }
+
+    fn putExportedKey(self: *ShellState, name: []const u8) void {
+        const gop = self.exported.getOrPut(name) catch return;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.alloc.dupe(u8, name) catch return;
+        }
+    }
+
+    fn removeExportedKey(self: *ShellState, name: []const u8) void {
+        if (self.exported.fetchRemove(name)) |kv| {
+            self.alloc.free(kv.key);
+        }
+    }
+
+    pub fn resolveNameref(self: *const ShellState, name: []const u8) []const u8 {
+        var cur = name;
+        var hops: usize = 0;
+        while (hops < 16) : (hops += 1) {
+            if (self.vars.get(cur)) |c| {
+                switch (c.val) {
+                    .nameref => |target| {
+                        cur = target;
+                        continue;
+                    },
+                    else => {},
+                }
+            }
+            break;
+        }
+        return cur;
+    }
+
+    pub fn setNameref(self: *ShellState, name: []const u8, target: []const u8) bool {
+        if (self.isReadonly(name)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(name);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        const t: []u8 = if (target.len > 0) (self.alloc.dupe(u8, target) catch &.{}) else &.{};
+        self.putVarCell(name, .{ .val = .{ .nameref = t } });
+        return true;
+    }
+
+    pub fn syncFuncname(self: *ShellState) void {
+        const n = self.func_stack.items.len;
+        if (n == 0) {
+            if (self.vars.fetchRemove("FUNCNAME")) |kv| {
+                var c = kv.value;
+                c.deinit(self.alloc);
+                self.alloc.free(kv.key);
+            }
+            return;
+        }
+        var arr = IndexedArray.init(self.alloc);
+        var idx: i64 = 0;
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const d: []u8 = if (self.func_stack.items[i].len > 0) (self.alloc.dupe(u8, self.func_stack.items[i]) catch &.{}) else &.{};
+            arr.elems.put(idx, d) catch {};
+            idx += 1;
+        }
+        arr.max_key = idx - 1;
+        self.putVarCell("FUNCNAME", .{ .val = .{ .indexed = arr } });
+    }
+
+    pub fn syncBashLineno(self: *ShellState) void {
+        const n = self.call_lines.items.len;
+        if (n == 0) {
+            if (self.vars.fetchRemove("BASH_LINENO")) |kv| {
+                var c = kv.value;
+                c.deinit(self.alloc);
+                self.alloc.free(kv.key);
+            }
+            return;
+        }
+        var arr = IndexedArray.init(self.alloc);
+        var idx: i64 = 0;
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const s: []u8 = std.fmt.allocPrint(self.alloc, "{d}", .{self.call_lines.items[i]}) catch &.{};
+            arr.elems.put(idx, s) catch {};
+            idx += 1;
+        }
+        arr.max_key = idx - 1;
+        self.putVarCell("BASH_LINENO", .{ .val = .{ .indexed = arr } });
+    }
+
+    pub fn syncBashSource(self: *ShellState) void {
+        const n = self.source_stack.items.len;
+        if (n == 0) {
+            if (self.vars.fetchRemove("BASH_SOURCE")) |kv| {
+                var c = kv.value;
+                c.deinit(self.alloc);
+                self.alloc.free(kv.key);
+            }
+            return;
+        }
+        var arr = IndexedArray.init(self.alloc);
+        var idx: i64 = 0;
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const d: []u8 = if (self.source_stack.items[i].len > 0) (self.alloc.dupe(u8, self.source_stack.items[i]) catch &.{}) else &.{};
+            arr.elems.put(idx, d) catch {};
+            idx += 1;
+        }
+        arr.max_key = idx - 1;
+        self.putVarCell("BASH_SOURCE", .{ .val = .{ .indexed = arr } });
+    }
+
+    pub fn setPipestatus(self: *ShellState, codes: []const i32) void {
+        var arr = IndexedArray.init(self.alloc);
+        for (codes, 0..) |c, i| {
+            const s: []u8 = std.fmt.allocPrint(self.alloc, "{d}", .{c}) catch &.{};
+            arr.elems.put(@intCast(i), s) catch {};
+        }
+        arr.max_key = @as(i64, @intCast(codes.len)) - 1;
+        self.putVarCell("PIPESTATUS", .{ .val = .{ .indexed = arr } });
+    }
+
+    pub fn varAttrsString(self: *const ShellState, out_alloc: std.mem.Allocator, name: []const u8) []u8 {
+        const c = self.vars.get(name) orelse return out_alloc.dupe(u8, "") catch &.{};
+        var out: std.ArrayList(u8) = .empty;
+        switch (c.val) {
+            .indexed => out.append(out_alloc, 'a') catch {},
+            .assoc => out.append(out_alloc, 'A') catch {},
+            .nameref => out.append(out_alloc, 'n') catch {},
+            .scalar => {},
+        }
+        if (c.integer) out.append(out_alloc, 'i') catch {};
+        if (c.lower) out.append(out_alloc, 'l') catch {};
+        if (c.upper) out.append(out_alloc, 'u') catch {};
+        if (c.readonly) out.append(out_alloc, 'r') catch {};
+        if (c.exported) out.append(out_alloc, 'x') catch {};
+        return out.toOwnedSlice(out_alloc) catch &.{};
+    }
+
+    pub fn nextRandom(self: *ShellState) u64 {
+        self.rng_state = self.rng_state *% 6364136223846793005 +% 1442695040888963407;
+        return (self.rng_state >> 33) & 32767;
+    }
+
+    pub fn addJob(self: *ShellState, pgid: i32, cmd_text: []const u8, status: JobStatus) u64 {
+        const id = self.next_job_id;
+        self.next_job_id += 1;
+        const txt: []u8 = self.alloc.dupe(u8, cmd_text) catch &.{};
+        self.jobs.append(self.alloc, .{ .id = id, .pgid = pgid, .cmd_text = txt, .status = status }) catch {};
+        return id;
+    }
+
+    pub fn pushScope(self: *ShellState) void {
+        self.scope_stack.append(self.alloc, std.StringHashMap(?VarCell).init(self.alloc)) catch {};
+        self.saved_opts_stack.append(self.alloc, null) catch {};
+        self.saved_opt_pos_stack.append(self.alloc, self.opt_char_pos) catch {};
+    }
+
+    pub fn saveLocalOpts(self: *ShellState) void {
+        if (self.saved_opts_stack.items.len == 0) return;
+        const top = self.saved_opts_stack.items.len - 1;
+        if (self.saved_opts_stack.items[top] == null) {
+            self.saved_opts_stack.items[top] = .{
+                .errexit = self.errexit,
+                .nounset = self.nounset,
+                .xtrace = self.xtrace,
+                .pipefail = self.pipefail,
+                .errtrace = self.errtrace,
+                .functrace = self.functrace,
+                .noexec = self.noexec,
+                .noclobber = self.noclobber,
+                .noglob = self.noglob,
+                .allexport = self.allexport,
+            };
+        }
+    }
+
+    pub fn popScope(self: *ShellState) void {
+        if (self.saved_opts_stack.items.len > 0) {
+            if (self.saved_opts_stack.pop().?) |o| {
+                self.errexit = o.errexit;
+                self.nounset = o.nounset;
+                self.xtrace = o.xtrace;
+                self.pipefail = o.pipefail;
+                self.errtrace = o.errtrace;
+                self.functrace = o.functrace;
+                self.noexec = o.noexec;
+                self.noclobber = o.noclobber;
+                self.noglob = o.noglob;
+                self.allexport = o.allexport;
+            }
+        }
+        const saved_opt_pos = if (self.saved_opt_pos_stack.items.len > 0) self.saved_opt_pos_stack.pop() else null;
+        if (self.scope_stack.items.len == 0) return;
+        var frame = self.scope_stack.pop().?;
+        if (frame.contains("OPTIND")) {
+            if (saved_opt_pos) |pp| self.opt_char_pos = pp;
+        }
+        var it = frame.iterator();
+        while (it.next()) |e| {
+            const k = e.key_ptr.*;
+            if (e.value_ptr.*) |cell| {
+                const was_exp = cell.exported;
+                const scalar_v: ?[]const u8 = switch (cell.val) {
+                    .scalar => |s| s,
+                    else => null,
+                };
+                self.putVarCell(k, cell);
+                if (was_exp) {
+                    self.putExportedKey(k);
+                    if (scalar_v) |sv| _ = sys.setenv(k, sv);
+                } else {
+                    self.removeExportedKey(k);
+                    _ = sys.unsetenv(k);
+                }
+            } else {
+                if (self.vars.fetchRemove(k)) |kv| {
+                    var c = kv.value;
+                    c.deinit(self.alloc);
+                    self.alloc.free(kv.key);
+                }
+                self.removeExportedKey(k);
+                _ = sys.unsetenv(k);
+            }
+            self.alloc.free(k);
+        }
+        frame.deinit();
+    }
+
+    pub fn markLocal(self: *ShellState, name: []const u8) void {
+        if (self.scope_stack.items.len == 0) return;
+        const top = &self.scope_stack.items[self.scope_stack.items.len - 1];
+        if (top.contains(name)) return;
+        const k = self.alloc.dupe(u8, name) catch return;
+        const prev: ?VarCell = if (self.vars.getPtr(name)) |c|
+            c.clone(self.alloc)
+        else if (sys.getenvOpt(self.alloc, name)) |ev|
+            .{ .val = .{ .scalar = ev }, .exported = true }
+        else
+            null;
+        top.put(k, prev) catch {};
+    }
+
+    pub fn varNamesWithPrefix(self: *const ShellState, out_alloc: std.mem.Allocator, prefix: []const u8) [][]u8 {
+        var out: std.ArrayList([]u8) = .empty;
+        var it = self.vars.keyIterator();
+        while (it.next()) |k| {
+            if (std.mem.startsWith(u8, k.*, prefix)) {
+                out.append(out_alloc, out_alloc.dupe(u8, k.*) catch continue) catch {};
+            }
+        }
+        const slice = out.toOwnedSlice(out_alloc) catch return &.{};
+        std.mem.sort([]u8, slice, {}, struct {
+            fn lt(_: void, a: []u8, b: []u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.lt);
+        return slice;
+    }
+
+    pub fn varIsSet(self: *const ShellState, name: []const u8) bool {
+        const resolved = self.resolveNameref(name);
+        if (std.mem.eql(u8, resolved, "BASH_VERSION") or std.mem.eql(u8, resolved, "LINENO") or
+            std.mem.eql(u8, resolved, "SECONDS") or std.mem.eql(u8, resolved, "RANDOM") or
+            std.mem.eql(u8, resolved, "UID") or std.mem.eql(u8, resolved, "EUID") or
+            std.mem.eql(u8, resolved, "BASHPID") or std.mem.eql(u8, resolved, "BASH_SUBSHELL") or
+            std.mem.eql(u8, resolved, "OSTYPE") or std.mem.eql(u8, resolved, "HOSTNAME") or
+            std.mem.eql(u8, resolved, "EPOCHSECONDS") or std.mem.eql(u8, resolved, "EPOCHREALTIME"))
+        {
+            return true;
+        }
+        if (self.vars.get(resolved)) |cell| {
+            return switch (cell.val) {
+                .scalar => true,
+                .indexed => |arr| arr.elems.count() > 0,
+                .assoc => |m| m.count() > 0,
+                .nameref => false,
+            };
+        }
+        if (sys.getenvOpt(self.alloc, resolved)) |v| {
+            self.alloc.free(v);
+            return true;
+        }
+        return false;
+    }
+
+    pub fn isIntegerVar(self: *const ShellState, name: []const u8) bool {
+        const resolved = self.resolveNameref(name);
+        if (self.vars.get(resolved)) |c| return c.integer;
+        return false;
+    }
+
+    pub fn setVarAttrs(self: *ShellState, name: []const u8, flags: VarAttrFlags) void {
+        const resolved = self.resolveNameref(name);
+        if (self.vars.getPtr(resolved)) |c| {
+            if (flags.integer) c.integer = true;
+            if (flags.lower) { c.lower = true; c.upper = false; }
+            if (flags.upper) { c.upper = true; c.lower = false; }
+            switch (c.val) {
+                .scalar => |s| {
+                    const tr = transformCase(self.alloc, s, c.lower, c.upper);
+                    if (s.len > 0) self.alloc.free(s);
+                    c.val = .{ .scalar = tr };
+                },
+                else => {},
+            }
+        } else {
+            self.putVarCell(resolved, .{
+                .val = .{ .scalar = &.{} },
+                .integer = flags.integer,
+                .lower = flags.lower,
+                .upper = flags.upper,
+            });
+        }
+    }
+
+    pub fn clearVarAttrs(self: *ShellState, name: []const u8, flags: VarAttrFlags) void {
+        const resolved = self.resolveNameref(name);
+        if (self.vars.getPtr(resolved)) |c| {
+            if (flags.integer) c.integer = false;
+            if (flags.lower) c.lower = false;
+            if (flags.upper) c.upper = false;
+        }
+    }
+
+    pub fn unexportVar(self: *ShellState, name: []const u8) void {
+        const resolved = self.resolveNameref(name);
+        if (self.vars.getPtr(resolved)) |c| {
+            c.exported = false;
+        } else if (sys.getenvOpt(self.alloc, resolved)) |ev| {
+            self.putVarCell(resolved, .{ .val = .{ .scalar = ev }, .exported = false });
+        }
+        self.removeExportedKey(resolved);
+        _ = sys.unsetenv(resolved);
+    }
+
+    pub fn isReadonly(self: *const ShellState, name: []const u8) bool {
+        if (self.vars.get(name)) |c| return c.readonly;
+        return false;
+    }
+
+    pub fn setReadonly(self: *ShellState, name: []const u8) void {
+        if (self.vars.getPtr(name)) |c| {
+            c.readonly = true;
+        } else if (sys.getenvOpt(self.alloc, name)) |ev| {
+            self.putVarCell(name, .{ .val = .{ .scalar = ev }, .readonly = true, .exported = true });
+        } else {
+            self.putVarCell(name, .{ .val = .{ .scalar = &.{} }, .readonly = true });
+        }
+    }
+
+    pub fn isAssoc(self: *const ShellState, name: []const u8) bool {
+        const resolved = self.resolveNameref(name);
+        if (self.vars.get(resolved)) |c| return c.val == .assoc;
+        return false;
+    }
+
+    pub fn isArray(self: *const ShellState, name: []const u8) bool {
+        const resolved = self.resolveNameref(name);
+        if (self.vars.get(resolved)) |c| return c.val == .indexed or c.val == .assoc;
+        return false;
+    }
+
+    pub fn getVarAlloc(self: *ShellState, out_alloc: std.mem.Allocator, name: []const u8) ?[]u8 {
+        const resolved = self.resolveNameref(name);
+        if (std.mem.eql(u8, resolved, "BASH_VERSION")) return out_alloc.dupe(u8, "5.2.0(1)-bbshell") catch null;
+        if (std.mem.eql(u8, resolved, "BASHPID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_getpid()}) catch null;
+        if (std.mem.eql(u8, resolved, "BASH_SUBSHELL")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.subshell_level}) catch null;
+        if (std.mem.eql(u8, resolved, "OSTYPE")) return sys.ostypeStr(out_alloc);
+        if (std.mem.eql(u8, resolved, "HOSTNAME")) return sys.gethostnameStr(out_alloc);
+        if (std.mem.eql(u8, resolved, "EPOCHSECONDS")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_time_sec()}) catch null;
+        if (std.mem.eql(u8, resolved, "EPOCHREALTIME")) {
+            const ms = sys.bbshell_time_ms();
+            const sec = @divTrunc(ms, 1000);
+            const rem = @rem(ms, 1000);
+            return std.fmt.allocPrint(out_alloc, "{d}.{d:0>3}000", .{ sec, @as(u64, @intCast(@max(rem, 0))) }) catch null;
+        }
+        if (std.mem.eql(u8, resolved, "LINENO")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.lineno}) catch null;
+        if (std.mem.eql(u8, resolved, "UID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_getuid()}) catch null;
+        if (std.mem.eql(u8, resolved, "EUID")) return std.fmt.allocPrint(out_alloc, "{d}", .{sys.bbshell_geteuid()}) catch null;
+        if (std.mem.eql(u8, resolved, "RANDOM")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.nextRandom()}) catch null;
+        if (std.mem.eql(u8, resolved, "SECONDS")) {
+            const now = sys.bbshell_time_sec();
+            const base = if (self.start_sec == 0) now else self.start_sec;
+            const elapsed = if (now >= base) now - base else 0;
+            return std.fmt.allocPrint(out_alloc, "{d}", .{elapsed}) catch null;
+        }
+        if (self.vars.get(resolved)) |cell| {
+            return switch (cell.val) {
+                .scalar => |s| out_alloc.dupe(u8, s) catch null,
+                .indexed => |arr| if (arr.elems.get(0)) |v| (out_alloc.dupe(u8, v) catch null) else null,
+                .assoc => |m| if (m.get("0")) |v| (out_alloc.dupe(u8, v) catch null) else null,
+                .nameref => null,
+            };
+        }
+        return sys.getenvOpt(out_alloc, resolved);
+    }
+
+    pub fn setVar(self: *ShellState, name: []const u8, val: []const u8) void {
+        _ = self.setVarChecked(name, val);
+    }
+
+    pub fn setVarChecked(self: *ShellState, name: []const u8, val: []const u8) bool {
+        const resolved_ref = self.resolveNameref(name);
+        // Copy name in case val aliases or vars rehashes
+        var name_buf: [256]u8 = undefined;
+        const resolved: []const u8 = if (resolved_ref.len <= name_buf.len) blk: {
+            @memcpy(name_buf[0..resolved_ref.len], resolved_ref);
+            break :blk name_buf[0..resolved_ref.len];
+        } else resolved_ref;
+
+        if (std.mem.eql(u8, resolved, "RANDOM")) {
+            self.rng_state = std.fmt.parseInt(u64, std.mem.trim(u8, val, " \t\n\r"), 10) catch 1;
+            return true;
+        }
+        if (std.mem.eql(u8, resolved, "SECONDS")) {
+            const offset = std.fmt.parseInt(i64, std.mem.trim(u8, val, " \t\n\r"), 10) catch 0;
+            self.start_sec = sys.bbshell_time_sec() - offset;
+            return true;
+        }
+        if (std.mem.eql(u8, resolved, "OPTIND")) {
+            self.opt_char_pos = 0;
+        }
+
+        var exp = false;
+        var is_int = false;
+        var is_low = false;
+        var is_upp = false;
+        if (self.vars.get(resolved)) |existing| {
+            if (existing.readonly) {
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(resolved);
+                sys.writeStderr(": readonly variable\n");
+                return false;
+            }
+            exp = existing.exported;
+            is_int = existing.integer;
+            is_low = existing.lower;
+            is_upp = existing.upper;
+        } else {
+            if (self.exported.contains(resolved)) {
+                exp = true;
+            } else if (sys.getenvOpt(self.alloc, resolved)) |ev| {
+                self.alloc.free(ev);
+                exp = true;
+            }
+        }
+        if (self.allexport) exp = true;
+        const stored = transformCase(self.alloc, val, is_low, is_upp);
+        self.putVarCell(resolved, .{
+            .val = .{ .scalar = stored },
+            .readonly = false,
+            .exported = exp,
+            .integer = is_int,
+            .lower = is_low,
+            .upper = is_upp,
+        });
+        if (exp) {
+            self.putExportedKey(resolved);
+            _ = sys.setenv(resolved, stored);
+        }
+        return true;
+    }
+
+    pub fn declareIndexed(self: *ShellState, name: []const u8) bool {
+        if (self.isReadonly(name)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(name);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        var exp = false;
+        var is_int = false;
+        var is_low = false;
+        var is_upp = false;
+        if (self.vars.get(name)) |c| {
+            if (c.val == .indexed) return true;
+            exp = c.exported;
+            is_int = c.integer;
+            is_low = c.lower;
+            is_upp = c.upper;
+        }
+        var arr = IndexedArray.init(self.alloc);
+        if (self.getVarAlloc(self.alloc, name)) |old| {
+            arr.elems.put(0, old) catch {};
+            arr.max_key = 0;
+        }
+        self.putVarCell(name, .{
+            .val = .{ .indexed = arr },
+            .exported = exp,
+            .integer = is_int,
+            .lower = is_low,
+            .upper = is_upp,
+        });
+        return true;
+    }
+
+    pub fn declareAssoc(self: *ShellState, name: []const u8) bool {
+        if (self.isReadonly(name)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(name);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        var exp = false;
+        var is_int = false;
+        var is_low = false;
+        var is_upp = false;
+        if (self.vars.get(name)) |c| {
+            if (c.val == .assoc) return true;
+            exp = c.exported;
+            is_int = c.integer;
+            is_low = c.lower;
+            is_upp = c.upper;
+        }
+        self.putVarCell(name, .{
+            .val = .{ .assoc = std.StringHashMap([]u8).init(self.alloc) },
+            .exported = exp,
+            .integer = is_int,
+            .lower = is_low,
+            .upper = is_upp,
+        });
+        return true;
+    }
+
+    pub fn clearAssocArray(self: *ShellState, name: []const u8) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        var exp = false;
+        var is_int = false;
+        var is_low = false;
+        var is_upp = false;
+        if (self.vars.get(rname)) |c| {
+            exp = c.exported;
+            is_int = c.integer;
+            is_low = c.lower;
+            is_upp = c.upper;
+        }
+        self.putVarCell(rname, .{
+            .val = .{ .assoc = std.StringHashMap([]u8).init(self.alloc) },
+            .exported = exp,
+            .integer = is_int,
+            .lower = is_low,
+            .upper = is_upp,
+        });
+        return true;
+    }
+
+    pub fn indexedNextKey(self: *const ShellState, name: []const u8) i64 {
+        const rname = self.resolveNameref(name);
+        const c = self.vars.get(rname) orelse return 0;
+        return switch (c.val) {
+            .indexed => |arr| arr.max_key + 1,
+            .scalar => 1,
+            .assoc, .nameref => 0,
+        };
+    }
+
+    pub fn clearIndexedArray(self: *ShellState, name: []const u8) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        var exp = false;
+        var is_int = false;
+        var is_low = false;
+        var is_upp = false;
+        if (self.vars.get(rname)) |c| {
+            exp = c.exported;
+            is_int = c.integer;
+            is_low = c.lower;
+            is_upp = c.upper;
+        }
+        self.putVarCell(rname, .{
+            .val = .{ .indexed = IndexedArray.init(self.alloc) },
+            .exported = exp,
+            .integer = is_int,
+            .lower = is_low,
+            .upper = is_upp,
+        });
+        return true;
+    }
+
+    pub fn setIndexedArray(self: *ShellState, name: []const u8, items: []const []const u8) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        var exp = false;
+        var is_int = false;
+        var is_low = false;
+        var is_upp = false;
+        if (self.vars.get(rname)) |c| {
+            exp = c.exported;
+            is_int = c.integer;
+            is_low = c.lower;
+            is_upp = c.upper;
+        }
+        var arr = IndexedArray.init(self.alloc);
+        for (items, 0..) |it, i| {
+            arr.elems.put(@intCast(i), transformCase(self.alloc, it, is_low, is_upp)) catch {};
+        }
+        arr.max_key = @as(i64, @intCast(items.len)) - 1;
+        self.putVarCell(rname, .{
+            .val = .{ .indexed = arr },
+            .exported = exp,
+            .integer = is_int,
+            .lower = is_low,
+            .upper = is_upp,
+        });
+        return true;
+    }
+
+    pub fn appendIndexedArray(self: *ShellState, name: []const u8, items: []const []const u8) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        const gop = self.vars.getOrPut(rname) catch return false;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.alloc.dupe(u8, rname) catch return false;
+            gop.value_ptr.* = .{ .val = .{ .indexed = IndexedArray.init(self.alloc) } };
+        } else {
+            switch (gop.value_ptr.val) {
+                .indexed => {},
+                .scalar => |s| {
+                    var na = IndexedArray.init(self.alloc);
+                    na.elems.put(0, s) catch {};
+                    na.max_key = 0;
+                    gop.value_ptr.val = .{ .indexed = na };
+                },
+                else => {
+                    gop.value_ptr.val.deinit(self.alloc);
+                    gop.value_ptr.val = .{ .indexed = IndexedArray.init(self.alloc) };
+                },
+            }
+        }
+        const c = gop.value_ptr;
+        var arr = &c.val.indexed;
+        var next_idx = arr.max_key + 1;
+        for (items) |item| {
+            arr.elems.put(next_idx, transformCase(self.alloc, item, c.lower, c.upper)) catch {};
+            arr.max_key = next_idx;
+            next_idx += 1;
+        }
+        return true;
+    }
+
+    pub fn setIndexedElem(self: *ShellState, name: []const u8, idx: i64, val: []const u8, append: bool) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        const gop = self.vars.getOrPut(rname) catch return false;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.alloc.dupe(u8, rname) catch return false;
+            gop.value_ptr.* = .{ .val = .{ .indexed = IndexedArray.init(self.alloc) } };
+        } else {
+            switch (gop.value_ptr.val) {
+                .indexed => {},
+                .scalar => |s| {
+                    var na = IndexedArray.init(self.alloc);
+                    na.elems.put(0, s) catch {};
+                    na.max_key = 0;
+                    gop.value_ptr.val = .{ .indexed = na };
+                },
+                else => {
+                    gop.value_ptr.val.deinit(self.alloc);
+                    gop.value_ptr.val = .{ .indexed = IndexedArray.init(self.alloc) };
+                },
+            }
+        }
+        const c = gop.value_ptr;
+        var arr = &c.val.indexed;
+        const target = resolveIndexedKey(arr, idx);
+        if (target < 0) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": bad array subscript\n");
+            return false;
+        }
+        const egop = arr.elems.getOrPut(target) catch return false;
+        if (append and egop.found_existing) {
+            const old = egop.value_ptr.*;
+            const combined = std.fmt.allocPrint(self.alloc, "{s}{s}", .{ old, val }) catch return false;
+            const tr = transformCase(self.alloc, combined, c.lower, c.upper);
+            self.alloc.free(combined);
+            if (old.len > 0) self.alloc.free(old);
+            egop.value_ptr.* = tr;
+        } else {
+            if (egop.found_existing and egop.value_ptr.*.len > 0) self.alloc.free(egop.value_ptr.*);
+            egop.value_ptr.* = transformCase(self.alloc, val, c.lower, c.upper);
+        }
+        if (target > arr.max_key) arr.max_key = target;
+        return true;
+    }
+
+    pub fn setAssocElem(self: *ShellState, name: []const u8, key: []const u8, val: []const u8, append: bool) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        const gop = self.vars.getOrPut(rname) catch return false;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = self.alloc.dupe(u8, rname) catch return false;
+            gop.value_ptr.* = .{ .val = .{ .assoc = std.StringHashMap([]u8).init(self.alloc) } };
+        } else if (gop.value_ptr.val != .assoc) {
+            gop.value_ptr.val.deinit(self.alloc);
+            gop.value_ptr.val = .{ .assoc = std.StringHashMap([]u8).init(self.alloc) };
+        }
+        const c = gop.value_ptr;
+        var m = &c.val.assoc;
+        const egop = m.getOrPut(key) catch return false;
+        if (!egop.found_existing) {
+            egop.key_ptr.* = self.alloc.dupe(u8, key) catch return false;
+            egop.value_ptr.* = transformCase(self.alloc, val, c.lower, c.upper);
+        } else if (append) {
+            const old = egop.value_ptr.*;
+            const combined = std.fmt.allocPrint(self.alloc, "{s}{s}", .{ old, val }) catch return false;
+            const tr = transformCase(self.alloc, combined, c.lower, c.upper);
+            self.alloc.free(combined);
+            if (old.len > 0) self.alloc.free(old);
+            egop.value_ptr.* = tr;
+        } else {
+            if (egop.value_ptr.*.len > 0) self.alloc.free(egop.value_ptr.*);
+            egop.value_ptr.* = transformCase(self.alloc, val, c.lower, c.upper);
+        }
+        return true;
+    }
+
+    pub fn getIndexedElemAlloc(self: *const ShellState, out_alloc: std.mem.Allocator, name: []const u8, idx: i64) ?[]u8 {
+        const rname = self.resolveNameref(name);
+        if (self.vars.get(rname)) |c| {
+            return switch (c.val) {
+                .indexed => |arr| blk: {
+                    const target = resolveIndexedKey(&arr, idx);
+                    if (target < 0) break :blk null;
+                    break :blk if (arr.elems.get(target)) |v| (out_alloc.dupe(u8, v) catch null) else null;
+                },
+                .scalar => |s| if (idx == 0 or idx == -1) (out_alloc.dupe(u8, s) catch null) else null,
+                .assoc => |m| blk: {
+                    var buf: [32]u8 = undefined;
+                    const ks = std.fmt.bufPrint(&buf, "{d}", .{idx}) catch break :blk null;
+                    break :blk if (m.get(ks)) |v| (out_alloc.dupe(u8, v) catch null) else null;
+                },
+                .nameref => null,
+            };
+        }
+        if (idx == 0 or idx == -1) return sys.getenvOpt(out_alloc, rname);
+        return null;
+    }
+
+    pub fn getAssocElemAlloc(self: *const ShellState, out_alloc: std.mem.Allocator, name: []const u8, key: []const u8) ?[]u8 {
+        const rname = self.resolveNameref(name);
+        if (self.vars.get(rname)) |c| {
+            if (c.val == .assoc) {
+                if (c.val.assoc.get(key)) |v| return out_alloc.dupe(u8, v) catch null;
+            }
+        }
+        return null;
+    }
+
+    pub fn arrayValues(self: *const ShellState, out_alloc: std.mem.Allocator, name: []const u8) [][]u8 {
+        const rname = self.resolveNameref(name);
+        if (self.vars.get(rname)) |c| {
+            switch (c.val) {
+                .indexed => |arr| {
+                    const n = arr.elems.count();
+                    if (n == 0) return &.{};
+                    const keys = out_alloc.alloc(i64, n) catch return &.{};
+                    var idx: usize = 0;
+                    var it = arr.elems.keyIterator();
+                    while (it.next()) |k| { keys[idx] = k.*; idx += 1; }
+                    std.mem.sort(i64, keys, {}, std.sort.asc(i64));
+                    const res = out_alloc.alloc([]u8, n) catch return &.{};
+                    for (keys, 0..) |k, i| {
+                        res[i] = out_alloc.dupe(u8, arr.elems.get(k) orelse "") catch &.{};
+                    }
+                    return res;
+                },
+                .assoc => |m| {
+                    const n = m.count();
+                    if (n == 0) return &.{};
+                    const keys = out_alloc.alloc([]const u8, n) catch return &.{};
+                    var idx: usize = 0;
+                    var it = m.keyIterator();
+                    while (it.next()) |k| { keys[idx] = k.*; idx += 1; }
+                    std.mem.sort([]const u8, keys, {}, struct {
+                        fn lt(_: void, a: []const u8, b: []const u8) bool { return std.mem.order(u8, a, b) == .lt; }
+                    }.lt);
+                    const res = out_alloc.alloc([]u8, n) catch return &.{};
+                    for (keys, 0..) |k, i| {
+                        res[i] = out_alloc.dupe(u8, m.get(k) orelse "") catch &.{};
+                    }
+                    return res;
+                },
+                .scalar => |s| {
+                    const res = out_alloc.alloc([]u8, 1) catch return &.{};
+                    res[0] = out_alloc.dupe(u8, s) catch &.{};
+                    return res;
+                },
+                .nameref => return &.{},
+            }
+        }
+        if (sys.getenvOpt(out_alloc, rname)) |ev| {
+            const res = out_alloc.alloc([]u8, 1) catch return &.{};
+            res[0] = ev;
+            return res;
+        }
+        return &.{};
+    }
+
+    pub fn arrayKeys(self: *const ShellState, out_alloc: std.mem.Allocator, name: []const u8) [][]u8 {
+        const rname = self.resolveNameref(name);
+        if (self.vars.get(rname)) |c| {
+            switch (c.val) {
+                .indexed => |arr| {
+                    const n = arr.elems.count();
+                    if (n == 0) return &.{};
+                    const keys = out_alloc.alloc(i64, n) catch return &.{};
+                    var idx: usize = 0;
+                    var it = arr.elems.keyIterator();
+                    while (it.next()) |k| { keys[idx] = k.*; idx += 1; }
+                    std.mem.sort(i64, keys, {}, std.sort.asc(i64));
+                    const res = out_alloc.alloc([]u8, n) catch return &.{};
+                    for (keys, 0..) |k, i| {
+                        res[i] = std.fmt.allocPrint(out_alloc, "{d}", .{k}) catch &.{};
+                    }
+                    return res;
+                },
+                .assoc => |m| {
+                    const n = m.count();
+                    if (n == 0) return &.{};
+                    const res = out_alloc.alloc([]u8, n) catch return &.{};
+                    var idx: usize = 0;
+                    var it = m.keyIterator();
+                    while (it.next()) |k| {
+                        res[idx] = out_alloc.dupe(u8, k.*) catch &.{};
+                        idx += 1;
+                    }
+                    std.mem.sort([]u8, res, {}, struct {
+                        fn lt(_: void, a: []u8, b: []u8) bool { return std.mem.order(u8, a, b) == .lt; }
+                    }.lt);
+                    return res;
+                },
+                .scalar => {
+                    const res = out_alloc.alloc([]u8, 1) catch return &.{};
+                    res[0] = out_alloc.dupe(u8, "0") catch &.{};
+                    return res;
+                },
+                .nameref => return &.{},
+            }
+        }
+        if (sys.getenvOpt(out_alloc, rname)) |ev| {
+            out_alloc.free(ev);
+            const res = out_alloc.alloc([]u8, 1) catch return &.{};
+            res[0] = out_alloc.dupe(u8, "0") catch &.{};
+            return res;
+        }
+        return &.{};
+    }
+
+    pub fn arrayLen(self: *const ShellState, name: []const u8) usize {
+        const rname = self.resolveNameref(name);
+        if (self.vars.get(rname)) |c| {
+            return switch (c.val) {
+                .indexed => |arr| arr.elems.count(),
+                .assoc => |m| m.count(),
+                .scalar => 1,
+                .nameref => 0,
+            };
+        }
+        if (sys.getenvOpt(self.alloc, rname)) |ev| {
+            self.alloc.free(ev);
+            return 1;
+        }
+        return 0;
+    }
+
+    pub fn unsetElem(self: *ShellState, name: []const u8, key: []const u8, idx_opt: ?i64) bool {
+        const rname = self.resolveNameref(name);
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": readonly variable\n");
+            return false;
+        }
+        const c = self.vars.getPtr(rname) orelse return true;
+        switch (c.val) {
+            .indexed => |*arr| {
+                const idx = idx_opt orelse 0;
+                const target = resolveIndexedKey(arr, idx);
+                if (target >= 0) {
+                    if (arr.elems.fetchRemove(target)) |kv| {
+                        if (kv.value.len > 0) self.alloc.free(kv.value);
+                        if (target == arr.max_key) arr.recomputeMax();
+                    }
+                }
+            },
+            .assoc => |*m| {
+                if (m.fetchRemove(key)) |kv| {
+                    self.alloc.free(kv.key);
+                    if (kv.value.len > 0) self.alloc.free(kv.value);
+                }
+            },
+            .scalar => {
+                if ((idx_opt orelse -1) == 0) {
+                    if (self.vars.fetchRemove(rname)) |kv| {
+                        var old = kv.value;
+                        old.deinit(self.alloc);
+                        self.alloc.free(kv.key);
+                    }
+                }
+            },
+            .nameref => {},
+        }
+        return true;
+    }
+
+    pub fn exportVar(self: *ShellState, name: []const u8, val: ?[]const u8) void {
+        self.putExportedKey(name);
+        if (val) |v| {
+            if (self.isReadonly(name)) {
+                sys.writeStderr("bbshell: ");
+                sys.writeStderr(name);
+                sys.writeStderr(": readonly variable\n");
+                return;
+            }
+            const dup: []u8 = if (v.len > 0) (self.alloc.dupe(u8, v) catch &.{}) else &.{};
+            self.putVarCell(name, .{ .val = .{ .scalar = dup }, .exported = true });
+            _ = sys.setenv(name, v);
+        } else {
+            if (self.getVarAlloc(self.alloc, name)) |existing| {
+                defer self.alloc.free(existing);
+                _ = sys.setenv(name, existing);
+                if (self.vars.getPtr(name)) |c| c.exported = true;
+            }
+        }
+    }
+
+    pub fn unsetVar(self: *ShellState, name: []const u8) void {
+        _ = self.unsetVarChecked(name);
+    }
+
+    pub fn unsetVarChecked(self: *ShellState, name: []const u8) bool {
+        const rname_ref = self.resolveNameref(name);
+        var nbuf: [256]u8 = undefined;
+        const rname: []const u8 = if (rname_ref.len <= nbuf.len) blk: {
+            @memcpy(nbuf[0..rname_ref.len], rname_ref);
+            break :blk nbuf[0..rname_ref.len];
+        } else rname_ref;
+
+        if (self.isReadonly(rname)) {
+            sys.writeStderr("bbshell: unset: ");
+            sys.writeStderr(rname);
+            sys.writeStderr(": cannot unset: readonly variable\n");
+            return false;
+        }
+        if (self.vars.fetchRemove(rname)) |kv| {
+            var c = kv.value;
+            c.deinit(self.alloc);
+            self.alloc.free(kv.key);
+        }
+        self.removeExportedKey(rname);
+        _ = sys.unsetenv(rname);
+        return true;
+    }
+
+    pub fn unsetNamerefItself(self: *ShellState, name: []const u8) bool {
+        if (self.isReadonly(name)) {
+            sys.writeStderr("bbshell: unset: ");
+            sys.writeStderr(name);
+            sys.writeStderr(": cannot unset: readonly variable\n");
+            return false;
+        }
+        if (self.vars.fetchRemove(name)) |kv| {
+            var c = kv.value;
+            c.deinit(self.alloc);
+            self.alloc.free(kv.key);
+        }
+        return true;
+    }
+
+    pub fn ifsAlloc(self: *ShellState, out_alloc: std.mem.Allocator) []u8 {
+        return self.getVarAlloc(out_alloc, "IFS") orelse (out_alloc.dupe(u8, " \t\n") catch &.{});
+    }
+
+    pub fn getParamAlloc(self: *ShellState, out_alloc: std.mem.Allocator, name: []const u8) ?[]u8 {
+        if (std.mem.eql(u8, name, "?")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.last_status}) catch null;
+        if (std.mem.eql(u8, name, "$$") or std.mem.eql(u8, name, "$")) {
+            const pid = if (self.root_pid > 0) self.root_pid else sys.bbshell_getpid();
+            return std.fmt.allocPrint(out_alloc, "{d}", .{pid}) catch null;
+        }
+        if (std.mem.eql(u8, name, "!")) {
+            if (self.last_bg_pid <= 0) return null;
+            return std.fmt.allocPrint(out_alloc, "{d}", .{self.last_bg_pid}) catch null;
+        }
+        if (std.mem.eql(u8, name, "#")) return std.fmt.allocPrint(out_alloc, "{d}", .{self.positional.items.len}) catch null;
+        if (std.mem.eql(u8, name, "0")) return out_alloc.dupe(u8, self.arg0) catch null;
+        if (std.mem.eql(u8, name, "-")) {
+            var fl: std.ArrayList(u8) = .empty;
+            fl.append(out_alloc, 'h') catch {};
+            if (self.interactive) fl.append(out_alloc, 'i') catch {};
+            if (self.errexit) fl.append(out_alloc, 'e') catch {};
+            if (self.nounset) fl.append(out_alloc, 'u') catch {};
+            if (self.xtrace) fl.append(out_alloc, 'x') catch {};
+            if (self.errtrace) fl.append(out_alloc, 'E') catch {};
+            if (self.functrace) fl.append(out_alloc, 'T') catch {};
+            if (self.noexec) fl.append(out_alloc, 'n') catch {};
+            if (self.noclobber) fl.append(out_alloc, 'C') catch {};
+            if (self.noglob) fl.append(out_alloc, 'f') catch {};
+            if (self.allexport) fl.append(out_alloc, 'a') catch {};
+            fl.append(out_alloc, 'B') catch {};
+            return fl.toOwnedSlice(out_alloc) catch null;
+        }
+        if (std.mem.eql(u8, name, "*") or std.mem.eql(u8, name, "@")) {
+            if (self.positional.items.len == 0) return null;
+            const ifs = self.ifsAlloc(out_alloc);
+            const sep: []const u8 = if (std.mem.eql(u8, name, "@")) " " else blk: {
+                if (ifs.len == 0) break :blk "";
+                const b0 = ifs[0];
+                const w: usize = if ((b0 & 0x80) == 0) 1
+                    else if ((b0 & 0xE0) == 0xC0) 2
+                    else if ((b0 & 0xF0) == 0xE0) 3
+                    else if ((b0 & 0xF8) == 0xF0) 4
+                    else 1;
+                break :blk ifs[0..@min(w, ifs.len)];
+            };
+            var out: std.ArrayList(u8) = .empty;
+            for (self.positional.items, 0..) |p, idx| {
+                if (idx > 0) out.appendSlice(out_alloc, sep) catch {};
+                out.appendSlice(out_alloc, p) catch {};
+            }
+            return out.toOwnedSlice(out_alloc) catch null;
+        }
+        if (name.len > 0 and name[0] >= '1' and name[0] <= '9') {
+            const idx = std.fmt.parseInt(usize, name, 10) catch return null;
+            if (idx >= 1 and idx <= self.positional.items.len) {
+                return out_alloc.dupe(u8, self.positional.items[idx - 1]) catch null;
+            }
+            return null;
+        }
+        return self.getVarAlloc(out_alloc, name);
+    }
+
+    pub fn setPositional(self: *ShellState, args: []const []const u8) void {
+        for (self.positional.items) |p| if (p.len > 0) self.alloc.free(p);
+        self.positional.clearRetainingCapacity();
+        for (args) |a| {
+            const d: []u8 = if (a.len > 0) (self.alloc.dupe(u8, a) catch &.{}) else &.{};
+            self.positional.append(self.alloc, d) catch {};
+        }
+    }
+
+    pub fn savePositional(self: *ShellState) [][]u8 {
+        const out = self.alloc.alloc([]u8, self.positional.items.len) catch return &.{};
+        for (self.positional.items, 0..) |p, i| {
+            out[i] = if (p.len > 0) (self.alloc.dupe(u8, p) catch &.{}) else &.{};
+        }
+        return out;
+    }
+
+    pub fn restorePositional(self: *ShellState, saved: [][]u8) void {
+        for (self.positional.items) |p| if (p.len > 0) self.alloc.free(p);
+        self.positional.clearRetainingCapacity();
+        for (saved) |p| self.positional.append(self.alloc, p) catch {};
+        if (saved.len > 0) self.alloc.free(saved);
+    }
+
+    pub fn stopping(self: *const ShellState) bool {
+        return self.should_exit or self.should_return or self.break_count > 0 or self.continue_count > 0;
+    }
+};
+
+fn resolveIndexedKey(arr: *const IndexedArray, idx: i64) i64 {
+    if (idx >= 0) return idx;
+    return if (arr.max_key < 0) -1 else arr.max_key + 1 + idx;
+}
+
+fn transformCase(alloc: std.mem.Allocator, s: []const u8, lower: bool, upper: bool) []u8 {
+    if (s.len == 0) return &.{};
+    const out = alloc.alloc(u8, s.len) catch return &.{};
+    if (!lower and !upper) {
+        @memcpy(out, s);
+        return out;
+    }
+    for (s, 0..) |b, i| {
+        if (lower and b >= 'A' and b <= 'Z') out[i] = b + 32
+        else if (upper and b >= 'a' and b <= 'z') out[i] = b - 32
+        else out[i] = b;
+    }
+    return out;
+}

@@ -1,4 +1,5 @@
-.blood/
+.zig-cache/
+zig-out/
 *.exe
 *.dll
 *.pdb

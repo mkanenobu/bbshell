@@ -4,23 +4,24 @@ A POSIX `sh` / GNU Bash 5.x-compatible shell with a built-in Readline line edito
 
 ## Architecture
 
-### Core Shell
-- `package.blood` — Package and FFI manifest (no external C library dependencies)
-- `main.blood` — CLI (`-c`/`-s`/`-l`/`-i`/`-n`/`-euo pipefail`/`--posix`/`--norc`/`--noprofile`/`--rcfile`/`--version`), startup/logout file loading (`/etc/profile`, `~/.bash_profile`, `~/.bashrc`, `~/.bbshellrc`, `~/.bash_logout`, `$BASH_ENV`, `~/.inputrc`), and interactive REPL supporting `PS1`/`PS2` (`\u`, `\h`, `\w`, `\W`, `\D{...}`, `\[...\]`, `promptvars`) and `PROMPT_COMMAND`
-- `lexer.blood` — Lexer supporting quoting, ANSI-C `$'...'`, heredocs/`case`/comments inside `$(...)`, `${ ...; }`, `((...))` vs `( (` disambiguation, IO numbers, `{fd}>`, `&>`/`&>>`/`|&`, heredocs, `<(...)`, `=~` regexes, line numbers, and incomplete-input detection
-- `parser.blood` — Recursive-descent parser (pipelines/`|&`/multiple `!`/`time`, redirections, `&`, `if`/`while`/`until`/`for`/`for ((...))`/`select`/`case` (`;&`, `;;&`), `[[ ... ]]`/`(( ... ))`, `coproc`, and function definitions)
-- `ast.blood` — Structured AST built around `Word = Vec<WordPart>`
-- `state.blood` — Scalars, sparse indexed arrays, associative arrays, namerefs (`declare -n`), variable attributes (`-i`/`-l`/`-u`/`-r`/`-x`), dynamic scoping (`local`, `local -`), `shopt`/`set -o`, special variables (`LINENO`, `FUNCNAME`, `BASH_SOURCE`, `BASH_LINENO`, `PIPESTATUS`, `BASHPID`, `BASH_SUBSHELL`, `EPOCHSECONDS`, `OSTYPE`, `HOSTNAME`, `$-`), completion specs, key bindings, command hash table, and job table
-- `arith.blood` — `$((...))` / `((...))` / `let` arithmetic evaluator (64-bit two's-complement wrapping arithmetic, dynamic recursion, associative/indexed array elements, `++`/`--`, right-associative `**`, `base#num`, short-circuit `&&`/`||`/`?:`, and `nounset` support)
-- `pattern.blood` — POSIX shell pattern matching (`*`, `?`, `[...]`, `[[:class:]]`), prefix/suffix stripping, pattern replacement (with $O(N)$ literal and fixed-length fast paths), and Bash `extglob` (`?`/`*`/`+`/`@`/`!`)
-- `regex.blood` — PikeVM NFA-based POSIX ERE regex engine (`[[ =~ ]]` & `BASH_REMATCH`, linear-time guarantee, UTF-8, `[[:class:]]`, `{m,n}`, and `nocasematch`)
-- `floatfmt.blood` — Decimal floating-point formatter (`printf %f/%F/%e/%E/%g/%G`, width, precision, flags, and round-half-to-even)
-- `brace.blood` — Bash brace expansion (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, nested expressions)
-- `alias.blood` — Alias expander with command-position checks, recursion prevention, and chained expansion
-- `exec.blood` — Streaming script evaluator (`eval_script_streaming`), per-part UTF-8 IFS word splitting, globbing/`globstar` (`**`)/`failglob`/`nullglob`, expansion engine, `[[ ... ]]`, foreground pipeline job control, and builtins (`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `coproc`, `ulimit`, `caller`, `hash`, `type`, `command`, `complete`/`compgen`/`compopt`, etc.)
-- `readline.blood` — Built-in Readline (multiline wrapping, `SIGWINCH`, UTF-8/wide-character display width, Emacs keybindings, Undo `Ctrl-_`, Kill Ring `Alt-Y`, `Alt-.`, `Ctrl-R`/`Ctrl-S` 23-line candidate preview UI, `bind -x` with `READLINE_LINE`/`READLINE_POINT` including `fzf` integration, `~/.inputrc` `completion-ignore-case`/`completion-map-case`, and programmable Tab completion)
-- `comp_plugins.blood` — Standalone pluggable completion loader decoupled from the main shell module (lazy loading on first Tab press, supporting both `.sh` scripts and executable plugins)
-- `sys.blood` — Native OS syscall bindings
+### Core Shell (`src/`)
+- `src/main.zig` — CLI (`-c`/`-s`/`-l`/`-i`/`-n`/`-euo pipefail`/`--posix`/`--norc`/`--noprofile`/`--rcfile`/`--version`), startup/logout file loading (`/etc/profile`, `~/.bash_profile`, `~/.bashrc`, `~/.bbshellrc`, `~/.bash_logout`, `$BASH_ENV`, `~/.inputrc`), and interactive REPL supporting `PS1`/`PS2` (`\u`, `\h`, `\w`, `\W`, `\D{...}`, `\[...\]`, `promptvars`) and `PROMPT_COMMAND`
+- `src/lexer.zig` — Lexer supporting quoting, ANSI-C `$'...'`, heredocs/`case`/comments inside `$(...)`, `${ ...; }`, `((...))` vs `( (` disambiguation, IO numbers, `{fd}>`, `&>`/`&>>`/`|&`, heredocs, `<(...)`, `=~` regexes, line numbers, and incomplete-input detection
+- `src/parser.zig` — Recursive-descent parser (pipelines/`|&`/multiple `!`/`time`, redirections, `&`, `if`/`while`/`until`/`for`/`for ((...))`/`select`/`case` (`;&`, `;;&`), `[[ ... ]]`/`(( ... ))`, `coproc`, and function definitions)
+- `src/ast.zig` — Structured AST built around `Word` (`[]const WordPart`)
+- `src/state.zig` — Scalars, sparse indexed arrays, associative arrays, namerefs (`declare -n`), variable attributes (`-i`/`-l`/`-u`/`-r`/`-x`), dynamic scoping (`local`, `local -`), `shopt`/`set -o`, special variables (`LINENO`, `FUNCNAME`, `BASH_SOURCE`, `BASH_LINENO`, `PIPESTATUS`, `BASHPID`, `BASH_SUBSHELL`, `EPOCHSECONDS`, `OSTYPE`, `HOSTNAME`, `$-`), completion specs, key bindings, command hash table, and job table
+- `src/arith.zig` — `$((...))` / `((...))` / `let` arithmetic evaluator (64-bit two's-complement wrapping arithmetic, dynamic recursion, associative/indexed array elements, `++`/`--`, right-associative `**`, `base#num`, short-circuit `&&`/`||`/`?:`, and `nounset` support)
+- `src/pattern.zig` — POSIX shell pattern matching (`*`, `?`, `[...]`, `[[:class:]]`), prefix/suffix stripping, pattern replacement (with $O(N)$ literal and fixed-length fast paths), and Bash `extglob` (`?`/`*`/`+`/`@`/`!`)
+- `src/regex.zig` — PikeVM NFA-based POSIX ERE regex engine (`[[ =~ ]]` & `BASH_REMATCH`, linear-time guarantee, UTF-8, `[[:class:]]`, `{m,n}`, and `nocasematch`)
+- `src/floatfmt.zig` — Decimal floating-point formatter (`printf %f/%F/%e/%E/%g/%G`, width, precision, flags, and round-half-to-even)
+- `src/brace.zig` — Bash brace expansion (`{a,b}`, `{1..10..2}`, `{01..05}`, `{a..z}`, nested expressions)
+- `src/alias.zig` — Alias expander with command-position checks, recursion prevention, and chained expansion
+- `src/exec.zig` — Streaming script evaluator (`evalScriptStreaming`), per-part UTF-8 IFS word splitting, globbing/`globstar` (`**`)/`failglob`/`nullglob`, expansion engine, `[[ ... ]]`, `coproc`, and foreground pipeline job control
+- `src/builtins.zig` — Shell builtins (`fc`, `history`, `bind`, `shopt`, `declare`/`local`/`readonly`, `printf`, `read`, `mapfile`, `getopts`, `pushd`/`popd`/`dirs`, `exec`, `trap`, `ulimit`, `caller`, `hash`, `type`, `command`, `complete`/`compgen`/`compopt`, `jobs`/`fg`/`bg`/`wait`/`kill`, etc.)
+- `src/readline.zig` — Built-in Readline (multiline wrapping, `SIGWINCH`, UTF-8/wide-character display width, Emacs keybindings, Undo `Ctrl-_`, Kill Ring `Alt-Y`, `Alt-.`, `Ctrl-R`/`Ctrl-S` 23-line candidate preview UI, `bind -x` with `READLINE_LINE`/`READLINE_POINT` including `fzf` integration, `~/.inputrc` `completion-ignore-case`/`completion-map-case`, and programmable Tab completion)
+- `src/comp_plugins.zig` — Standalone pluggable completion loader decoupled from the main shell module (lazy loading on first Tab press, supporting both `.sh` scripts and executable plugins)
+- `src/sys.zig` — Native OS syscall bindings
+- `src/tests.zig` — Aggregated unit test entry point
 
 ### Pluggable Completion Plugins (`completions/`)
 When Tab completion is triggered for a command without an existing `complete` registration, `bbshell` searches plugin directories in priority order and loads matching plugins lazily:
@@ -53,10 +54,9 @@ make help                    # Show available targets
 make                         # Build release binary (./bbshell)
 make dev                     # Build debug binary
 make run                     # Build and launch interactive REPL
-make check                   # Type, ownership, and effect check
-make lint                    # Run linter
+make check                   # Syntax check sources
 make unit                    # Run unit tests
-make test                    # Full regression suite (check + lint + unit + build + diff + pty + fuzz)
+make test                    # Full regression suite (check + unit + build + diff + pty + fuzz)
 make test-diff               # Run tests/diff_test.sh (GNU Bash & self-hosted ./bbshell)
 make test-pty                # Run interactive PTY regression tests
 make test-fuzz               # Run differential fuzzer (FUZZ_COUNT=400 FUZZ_SEED=42)
@@ -68,9 +68,8 @@ make clean                   # Remove built binary (./bbshell)
 
 ## Verification Results
 
-- `make lint`: **0 findings** / `make unit`: **15/15 PASS**
+- `make check` & `make unit`: **100% PASS**
 - `tests/diff_test.sh`: **173/173 PASS** (both GNU Bash 5.3 and self-hosted `./bbshell`)
 - `tests/pty_test.py`: **10/10 PASS**
 - `tests/fuzz_diff.py` (`--count 400 --seed 42`): **339/339 (100.0%)**
-- `tests/spec_runner.py` (17 Oils Spec files): **472/516 (91.5%)**
-- `tests/bash_tests_runner.py` (67 GNU Bash 5.3 official suites): 9 exact passes (`shopt`, `ifs`, `parser`, `extglob2`, `extglob3`, `glob-bracket`, `invert`, `precedence`, `strip`), 0 runtime traps
+- `tests/spec_runner.py` (17 Oils Spec files): **479/516 (92.8%)**

@@ -7,7 +7,7 @@ BBSHELL="$ROOT_DIR/bbshell"
 
 if [ ! -x "$BBSHELL" ]; then
     echo "Building bbshell..."
-    (cd "$ROOT_DIR" && blood build bbshell.main -o ./bbshell) || exit 1
+    (cd "$ROOT_DIR" && make build) || exit 1
 fi
 
 pass=0
@@ -237,9 +237,9 @@ run_bash_case "history -s, fc -lnr, and history -d match GNU Bash" 'history -c; 
 run_bash_case "temp prefix assignment exports to command builtin child" 'last_hist=42 command env | grep "^last_hist=42$"; echo "after:${last_hist:-unset}"'
 run_bash_case "bind -x and bind -X shell command bindings" 'bind -m emacs-standard -x "\"\C-r\": __test_hist__" 2>/dev/null; bind -X 2>/dev/null | grep -q "__test_hist__" && echo bind_x_ok'
 run_bash_case "bind set completion-ignore-case on/off and bind -v" 'bind "set completion-ignore-case on" 2>/dev/null; bind -v 2>/dev/null | grep "^set completion-ignore-case "; bind "set completion-ignore-case off" 2>/dev/null; bind -v 2>/dev/null | grep "^set completion-ignore-case "'
-run_bash_case "pure-Blood globbing (relative, absolute, ./, escaped space)" 'd="/tmp/bbshell_g_$$"; rm -rf "$d"; mkdir -p "$d/a b"; touch "$d/a b/x1.txt" "$d/a b/x2.txt" "$d/top.txt"; (cd "$d" && printf "<%s>" ./*.txt "a b"/*.txt); echo; rm -rf "$d"'
-run_bash_case "pure-Blood ERE regex (captures, {m,n}, POSIX classes, bad regex)" '[[ "2026-12-30" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] && echo "${BASH_REMATCH[0]}|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}|${BASH_REMATCH[3]}"; [[ "ab_12" =~ ^[[:alpha:]]+_[[:digit:]]{2}$ ]] && echo cls_ok; [[ "abc" =~ "[unclosed" ]]; echo "bad:$?"'
-run_bash_case "pure-Blood printf %f/%e/%E/%g/%G flags and rounding" 'printf "%08.2f|%+7.2f|%-7.2f|%.2e|%.2E|%g|%g\n" -3.5 3.5 3.5 1234.5 0.00456 3.1400 0.000012'
+run_bash_case "built-in globbing (relative, absolute, ./, escaped space)" 'd="/tmp/bbshell_g_$$"; rm -rf "$d"; mkdir -p "$d/a b"; touch "$d/a b/x1.txt" "$d/a b/x2.txt" "$d/top.txt"; (cd "$d" && printf "<%s>" ./*.txt "a b"/*.txt); echo; rm -rf "$d"'
+run_bash_case "built-in ERE regex (captures, {m,n}, POSIX classes, bad regex)" '[[ "2026-12-30" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] && echo "${BASH_REMATCH[0]}|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}|${BASH_REMATCH[3]}"; [[ "ab_12" =~ ^[[:alpha:]]+_[[:digit:]]{2}$ ]] && echo cls_ok; [[ "abc" =~ "[unclosed" ]]; echo "bad:$?"'
+run_bash_case "built-in printf %f/%e/%E/%g/%G flags and rounding" 'printf "%08.2f|%+7.2f|%-7.2f|%.2e|%.2E|%g|%g\n" -3.5 3.5 3.5 1234.5 0.00456 3.1400 0.000012'
 run_bash_case "large (>64KB) heredoc and here-string without pipe deadlock" 's=$(printf "%100000s" ""); n1=$(cat <<EOF | wc -c
 $s
 EOF

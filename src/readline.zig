@@ -1,0 +1,2255 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const state_mod = @import("state.zig");
+const sys = @import("sys.zig");
+const comp_plugins = @import("comp_plugins.zig");
+const exec = @import("exec.zig");
+
+pub const ReadOutcome = union(enum) {
+    line: []u8,
+    interrupted,
+    eof,
+};
+
+pub const KeyChar = struct {
+    buf: [4]u8 = .{ 0, 0, 0, 0 },
+    len: u8 = 0,
+
+    pub fn fromSlice(s: []const u8) KeyChar {
+        var kc = KeyChar{};
+        const n = @min(s.len, 4);
+        @memcpy(kc.buf[0..n], s[0..n]);
+        kc.len = @intCast(n);
+        return kc;
+    }
+
+    pub fn asSlice(self: *const KeyChar) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+pub const Key = union(enum) {
+    char: KeyChar,
+    enter,
+    backspace,
+    delete,
+    tab,
+    left,
+    right,
+    up,
+    down,
+    home,
+    end,
+    word_left,
+    word_right,
+    alt_y,
+    alt_dot,
+    ctrl_a,
+    ctrl_b,
+    ctrl_c,
+    ctrl_d,
+    ctrl_e,
+    ctrl_f,
+    ctrl_g,
+    ctrl_k,
+    ctrl_l,
+    ctrl_n,
+    ctrl_p,
+    ctrl_r,
+    ctrl_s,
+    ctrl_t,
+    ctrl_u,
+    ctrl_w,
+    ctrl_y,
+    ctrl_underscore,
+    esc,
+    resize,
+    eof,
+    unknown,
+};
+
+// ---- UTF-8 & Display Width Helpers ----
+
+inline fn isUtf8Cont(b: u8) bool {
+    return (b & 0xC0) == 0x80;
+}
+
+inline fn utf8SeqLen(first: u8) usize {
+    if ((first & 0x80) == 0) return 1;
+    if ((first & 0xE0) == 0xC0) return 2;
+    if ((first & 0xF0) == 0xE0) return 3;
+    if ((first & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+
+pub fn floorCharBoundary(s: []const u8, pos: usize) usize {
+    if (pos >= s.len) return s.len;
+    var i = pos;
+    while (i > 0 and isUtf8Cont(s[i])) : (i -= 1) {}
+    return i;
+}
+
+pub fn prevCharPos(s: []const u8, pos: usize) usize {
+    if (pos == 0) return 0;
+    var i = @min(pos, s.len) - 1;
+    while (i > 0 and isUtf8Cont(s[i])) : (i -= 1) {}
+    return i;
+}
+
+pub fn nextCharPos(s: []const u8, pos: usize) usize {
+    if (pos >= s.len) return s.len;
+    const step = utf8SeqLen(s[pos]);
+    const next = pos + step;
+    return if (next > s.len) s.len else next;
+}
+
+fn isWordByte(b: u8) bool {
+    return (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or
+        (b >= '0' and b <= '9') or b == '_' or b >= 128;
+}
+
+fn isWideCodepoint(cp: u32) bool {
+    return (cp >= 0x1100 and cp <= 0x115F) or
+        (cp >= 0x2E80 and cp <= 0x303E) or
+        (cp >= 0x3040 and cp <= 0xA4CF) or
+        (cp >= 0xAC00 and cp <= 0xD7A3) or
+        (cp >= 0xF900 and cp <= 0xFAFF) or
+        (cp >= 0xFE10 and cp <= 0xFE6F) or
+        (cp >= 0xFF01 and cp <= 0xFF60) or
+        (cp >= 0xFFE0 and cp <= 0xFFE6) or
+        (cp >= 0x1F300 and cp <= 0x1FAFF) or
+        (cp >= 0x20000 and cp <= 0x2FFFF);
+}
+
+fn decodeUtf8Char(s: []const u8, pos: usize) struct { cp: u32, len: usize } {
+    if (pos >= s.len) return .{ .cp = 0, .len = 0 };
+    const slen = std.unicode.utf8ByteSequenceLength(s[pos]) catch return .{ .cp = s[pos], .len = 1 };
+    if (pos + slen > s.len) return .{ .cp = s[pos], .len = 1 };
+    const cp = std.unicode.utf8Decode(s[pos .. pos + slen]) catch return .{ .cp = s[pos], .len = 1 };
+    return .{ .cp = cp, .len = slen };
+}
+
+/// Strips `\[`/`\]` readline invisible-width markers (`\x01`/`\x02`) for terminal output.
+fn stripPromptMarkers(alloc: std.mem.Allocator, s: []const u8) []u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |b| {
+        if (b != 1 and b != 2) {
+            out.append(alloc, b) catch {};
+        }
+    }
+    return out.toOwnedSlice(alloc) catch &.{};
+}
+
+/// Estimates terminal column width of a UTF-8 string (skipping `\x01..\x02` and ANSI CSI sequences, counting CJK/emoji as 2).
+pub fn displayWidth(s: []const u8) usize {
+    var w: usize = 0;
+    var i: usize = 0;
+    const n = s.len;
+    var in_ignore = false;
+    while (i < n) {
+        const b = s[i];
+        if (b == 1) {
+            in_ignore = true;
+            i += 1;
+            continue;
+        }
+        if (b == 2) {
+            in_ignore = false;
+            i += 1;
+            continue;
+        }
+        if (in_ignore) {
+            i += 1;
+            continue;
+        }
+        if (b == 27 and i + 1 < n and s[i + 1] == '[') {
+            i += 2;
+            while (i < n) {
+                const c = s[i];
+                i += 1;
+                if (c >= 0x40 and c <= 0x7E) break;
+            }
+            continue;
+        }
+        if (b == '\n') {
+            w = 0;
+            i += 1;
+            continue;
+        }
+        if (b < 128) {
+            if (b >= 32 and b != 127) {
+                w += 1;
+            }
+            i += 1;
+            continue;
+        }
+        const dec = decodeUtf8Char(s, i);
+        if (dec.len == 0) {
+            i += 1;
+            continue;
+        }
+        w += if (isWideCodepoint(dec.cp)) 2 else 1;
+        i += dec.len;
+    }
+    return w;
+}
+
+// ---- Multi-line Wrap Layout Math ----
+
+pub const WrapLayout = struct {
+    end_row: usize,
+    cursor_row: usize,
+    cursor_col: usize,
+    need_wrap_pad: bool,
+};
+
+/// Computes physical wrapped terminal rows and cursor position for a single logical prompt+line.
+pub fn computeWrapLayout(total_w: usize, cursor_w: usize, cols: usize) WrapLayout {
+    const c = if (cols == 0) 80 else cols;
+    const need_wrap_pad = total_w > 0 and (total_w % c) == 0;
+    return .{
+        .end_row = total_w / c,
+        .cursor_row = cursor_w / c,
+        .cursor_col = cursor_w % c,
+        .need_wrap_pad = need_wrap_pad,
+    };
+}
+
+// ---- UTF-8 LineBuffer ----
+
+pub const LineBuffer = struct {
+    alloc: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+    cursor: usize = 0,
+
+    pub fn init(alloc: std.mem.Allocator) LineBuffer {
+        return .{ .alloc = alloc, .buf = .empty, .cursor = 0 };
+    }
+
+    pub fn text(self: *const LineBuffer) []const u8 {
+        return self.buf.items;
+    }
+
+    pub fn set(self: *LineBuffer, s: []const u8) void {
+        self.buf.clearRetainingCapacity();
+        self.buf.appendSlice(self.alloc, s) catch {};
+        self.cursor = self.buf.items.len;
+    }
+
+    pub fn clear(self: *LineBuffer) void {
+        self.buf.clearRetainingCapacity();
+        self.cursor = 0;
+    }
+
+    pub fn insert(self: *LineBuffer, s: []const u8) void {
+        if (s.len == 0) return;
+        const pos = @min(self.cursor, self.buf.items.len);
+        self.buf.insertSlice(self.alloc, pos, s) catch return;
+        self.cursor = pos + s.len;
+    }
+
+    pub fn replaceRange(self: *LineBuffer, start: usize, end: usize, s: []const u8) void {
+        const len = self.buf.items.len;
+        const st = @min(start, len);
+        const en = @min(@max(end, st), len);
+        var next: std.ArrayList(u8) = .empty;
+        next.appendSlice(self.alloc, self.buf.items[0..st]) catch return;
+        next.appendSlice(self.alloc, s) catch {
+            next.deinit(self.alloc);
+            return;
+        };
+        const new_cur = next.items.len;
+        next.appendSlice(self.alloc, self.buf.items[en..len]) catch {
+            next.deinit(self.alloc);
+            return;
+        };
+        self.buf.deinit(self.alloc);
+        self.buf = next;
+        self.cursor = new_cur;
+    }
+
+    pub fn backspace(self: *LineBuffer) bool {
+        if (self.cursor == 0) return false;
+        const prev = prevCharPos(self.buf.items, self.cursor);
+        self.replaceRange(prev, self.cursor, "");
+        self.cursor = prev;
+        return true;
+    }
+
+    pub fn deleteChar(self: *LineBuffer) bool {
+        if (self.cursor >= self.buf.items.len) return false;
+        const next = nextCharPos(self.buf.items, self.cursor);
+        self.replaceRange(self.cursor, next, "");
+        return true;
+    }
+
+    pub fn moveLeft(self: *LineBuffer) void {
+        self.cursor = prevCharPos(self.buf.items, self.cursor);
+    }
+
+    pub fn moveRight(self: *LineBuffer) void {
+        self.cursor = nextCharPos(self.buf.items, self.cursor);
+    }
+
+    pub fn moveHome(self: *LineBuffer) void {
+        self.cursor = 0;
+    }
+
+    pub fn moveEnd(self: *LineBuffer) void {
+        self.cursor = self.buf.items.len;
+    }
+
+    pub fn moveWordLeft(self: *LineBuffer) void {
+        var i = self.cursor;
+        while (i > 0) {
+            const p = prevCharPos(self.buf.items, i);
+            if (!isWordByte(self.buf.items[p])) i = p else break;
+        }
+        while (i > 0) {
+            const p = prevCharPos(self.buf.items, i);
+            if (isWordByte(self.buf.items[p])) i = p else break;
+        }
+        self.cursor = i;
+    }
+
+    pub fn moveWordRight(self: *LineBuffer) void {
+        const n = self.buf.items.len;
+        var i = self.cursor;
+        while (i < n and !isWordByte(self.buf.items[i])) {
+            i = nextCharPos(self.buf.items, i);
+        }
+        while (i < n and isWordByte(self.buf.items[i])) {
+            i = nextCharPos(self.buf.items, i);
+        }
+        self.cursor = i;
+    }
+
+    pub fn killToEnd(self: *LineBuffer, alloc: std.mem.Allocator) []u8 {
+        if (self.cursor >= self.buf.items.len) return &.{};
+        const killed: []u8 = alloc.dupe(u8, self.buf.items[self.cursor..]) catch &.{};
+        self.buf.shrinkRetainingCapacity(self.cursor);
+        return killed;
+    }
+
+    pub fn killToStart(self: *LineBuffer, alloc: std.mem.Allocator) []u8 {
+        if (self.cursor == 0) return &.{};
+        const killed: []u8 = alloc.dupe(u8, self.buf.items[0..self.cursor]) catch &.{};
+        self.replaceRange(0, self.cursor, "");
+        self.cursor = 0;
+        return killed;
+    }
+
+    pub fn killPrevWord(self: *LineBuffer, alloc: std.mem.Allocator) []u8 {
+        if (self.cursor == 0) return &.{};
+        var i = self.cursor;
+        while (i > 0) {
+            const p = prevCharPos(self.buf.items, i);
+            const b = self.buf.items[p];
+            if (b == ' ' or b == '\t') i = p else break;
+        }
+        while (i > 0) {
+            const p = prevCharPos(self.buf.items, i);
+            const b = self.buf.items[p];
+            if (b != ' ' and b != '\t') i = p else break;
+        }
+        const killed: []u8 = alloc.dupe(u8, self.buf.items[i..self.cursor]) catch &.{};
+        self.replaceRange(i, self.cursor, "");
+        self.cursor = i;
+        return killed;
+    }
+
+    pub fn transposeChars(self: *LineBuffer) void {
+        if (self.buf.items.len < 2 or self.cursor == 0) return;
+        const end = if (self.cursor == self.buf.items.len)
+            self.cursor
+        else
+            nextCharPos(self.buf.items, self.cursor);
+        const c2_start = prevCharPos(self.buf.items, end);
+        if (c2_start == 0) return;
+        const c1_start = prevCharPos(self.buf.items, c2_start);
+        var next: std.ArrayList(u8) = .empty;
+        next.appendSlice(self.alloc, self.buf.items[0..c1_start]) catch return;
+        next.appendSlice(self.alloc, self.buf.items[c2_start..end]) catch {
+            next.deinit(self.alloc);
+            return;
+        };
+        next.appendSlice(self.alloc, self.buf.items[c1_start..c2_start]) catch {
+            next.deinit(self.alloc);
+            return;
+        };
+        next.appendSlice(self.alloc, self.buf.items[end..]) catch {
+            next.deinit(self.alloc);
+            return;
+        };
+        self.buf.deinit(self.alloc);
+        self.buf = next;
+        self.cursor = end;
+    }
+};
+
+// ---- Editor State (History, Undo, Kill Ring, Ctrl-R Search, Wrap Tracking) ----
+
+const UndoSnapshot = struct {
+    text: []u8,
+    cursor: usize,
+};
+
+const StepAction = union(enum) {
+    continue_edit,
+    accept: []u8,
+    interrupt,
+    eof,
+    clear_screen,
+    complete,
+    run_shell_cmd: []const u8,
+};
+
+pub const Editor = struct {
+    alloc: std.mem.Allocator,
+    buf: LineBuffer,
+    history: std.ArrayList([]u8) = .empty,
+    kill_ring: std.ArrayList([]u8) = .empty,
+    yank_idx: usize = 0,
+    yank_start: usize = 0,
+    yank_end: usize = 0,
+    last_was_yank: bool = false,
+    yank_arg_active: bool = false,
+    yank_arg_hist_idx: usize = 0,
+    yank_arg_start: usize = 0,
+    yank_arg_end: usize = 0,
+    undo_stack: std.ArrayList(UndoSnapshot) = .empty,
+    hist_idx: usize = 0,
+    draft: []u8 = &.{},
+    search_mode: bool = false,
+    search_query: std.ArrayList(u8) = .empty,
+    search_match: ?usize = null,
+    search_saved_text: []u8 = &.{},
+    search_saved_cursor: usize = 0,
+    rendered_cursor_row: usize = 0,
+    last_was_tab: bool = false,
+
+    pub fn init(alloc: std.mem.Allocator) Editor {
+        return .{
+            .alloc = alloc,
+            .buf = LineBuffer.init(alloc),
+        };
+    }
+
+    fn clearUndoStack(self: *Editor) void {
+        for (self.undo_stack.items) |snap| {
+            if (snap.text.len > 0) self.alloc.free(snap.text);
+        }
+        self.undo_stack.clearRetainingCapacity();
+    }
+
+    fn pushUndo(self: *Editor) void {
+        if (self.undo_stack.items.len >= 200) {
+            const oldest = self.undo_stack.orderedRemove(0);
+            if (oldest.text.len > 0) self.alloc.free(oldest.text);
+        }
+        const t: []u8 = if (self.buf.text().len > 0)
+            (self.alloc.dupe(u8, self.buf.text()) catch &.{})
+        else
+            &.{};
+        self.undo_stack.append(self.alloc, .{ .text = t, .cursor = self.buf.cursor }) catch {};
+    }
+
+    fn doUndo(self: *Editor) void {
+        if (self.undo_stack.items.len == 0) return;
+        const snap = self.undo_stack.pop().?;
+        self.buf.set(snap.text);
+        self.buf.cursor = @min(snap.cursor, self.buf.text().len);
+        if (snap.text.len > 0) self.alloc.free(snap.text);
+        self.last_was_yank = false;
+    }
+
+    fn pushKill(self: *Editor, text: []u8) void {
+        if (text.len == 0) return;
+        if (self.kill_ring.items.len >= 32) {
+            const oldest = self.kill_ring.orderedRemove(0);
+            if (oldest.len > 0) self.alloc.free(oldest);
+        }
+        self.kill_ring.append(self.alloc, text) catch {
+            self.alloc.free(text);
+        };
+    }
+
+    fn doYank(self: *Editor) void {
+        if (self.kill_ring.items.len == 0) return;
+        self.pushUndo();
+        const idx = self.kill_ring.items.len - 1;
+        const start = self.buf.cursor;
+        const entry = self.kill_ring.items[idx];
+        self.buf.insert(entry);
+        self.yank_idx = idx;
+        self.yank_start = start;
+        self.yank_end = self.buf.cursor;
+        self.last_was_yank = true;
+    }
+
+    fn doYankPop(self: *Editor) void {
+        if (!self.last_was_yank or self.kill_ring.items.len <= 1) return;
+        self.pushUndo();
+        const next_idx = if (self.yank_idx == 0) self.kill_ring.items.len - 1 else self.yank_idx - 1;
+        const entry = self.kill_ring.items[next_idx];
+        self.buf.replaceRange(self.yank_start, self.yank_end, entry);
+        self.yank_idx = next_idx;
+        self.yank_end = self.buf.cursor;
+        self.last_was_yank = true;
+    }
+
+    // ---- History Policy & File Persistence ----
+
+    pub fn addHistoryWithPolicy(self: *Editor, line: []const u8, histcontrol: []const u8, max_size: usize) void {
+        if (std.mem.trim(u8, line, " \t\r\n").len == 0) return;
+        const ignore_space = std.mem.indexOf(u8, histcontrol, "ignorespace") != null or
+            std.mem.indexOf(u8, histcontrol, "ignoreboth") != null;
+        const ignore_dups = std.mem.indexOf(u8, histcontrol, "ignoredups") != null or
+            std.mem.indexOf(u8, histcontrol, "ignoreboth") != null;
+        const erase_dups = std.mem.indexOf(u8, histcontrol, "erasedups") != null;
+
+        if (ignore_space and line.len > 0 and line[0] == ' ') return;
+        if (ignore_dups and self.history.items.len > 0 and
+            std.mem.eql(u8, self.history.items[self.history.items.len - 1], line))
+        {
+            return;
+        }
+        if (erase_dups) {
+            var i: usize = 0;
+            while (i < self.history.items.len) {
+                if (std.mem.eql(u8, self.history.items[i], line)) {
+                    const old = self.history.orderedRemove(i);
+                    if (old.len > 0) self.alloc.free(old);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        const dup = self.alloc.dupe(u8, line) catch return;
+        self.history.append(self.alloc, dup) catch {
+            self.alloc.free(dup);
+            return;
+        };
+        if (max_size > 0 and self.history.items.len > max_size) {
+            const drop_n = self.history.items.len - max_size;
+            for (self.history.items[0..drop_n]) |old| {
+                if (old.len > 0) self.alloc.free(old);
+            }
+            const rem = self.history.items.len - drop_n;
+            std.mem.copyForwards([]u8, self.history.items[0..rem], self.history.items[drop_n..]);
+            self.history.shrinkRetainingCapacity(rem);
+        }
+    }
+
+    fn addHistory(self: *Editor, line: []const u8) void {
+        self.addHistoryWithPolicy(line, "ignoredups", 1000);
+    }
+
+    pub fn historyLen(self: *const Editor) usize {
+        return self.history.items.len;
+    }
+
+    pub fn historyEntries(self: *const Editor, alloc: std.mem.Allocator) [][]u8 {
+        if (self.history.items.len == 0) return &.{};
+        const out = alloc.alloc([]u8, self.history.items.len) catch return &.{};
+        for (self.history.items, 0..) |h, i| {
+            out[i] = if (h.len > 0) (alloc.dupe(u8, h) catch &.{}) else &.{};
+        }
+        return out;
+    }
+
+    pub fn syncFrom(self: *Editor, entries: []const []const u8) void {
+        for (self.history.items) |old| {
+            if (old.len > 0) self.alloc.free(old);
+        }
+        self.history.clearRetainingCapacity();
+        for (entries) |e| {
+            const dup: []u8 = if (e.len > 0) (self.alloc.dupe(u8, e) catch &.{}) else &.{};
+            self.history.append(self.alloc, dup) catch {};
+        }
+    }
+
+    /// Loads history lines from `path` in O(N) time (trimming once at the end) and returns the file size read.
+    pub fn loadHistoryFile(self: *Editor, path: []const u8, max_size: usize) usize {
+        if (path.len == 0) return 0;
+        const fsz = sys.fileSize(path);
+        if (fsz <= 0) return 0;
+        const fd = sys.openRedir(path, 0);
+        if (fd < 0) return 0;
+        const content = sys.readAllFd(self.alloc, fd);
+        defer if (content.len > 0) self.alloc.free(content);
+        _ = sys.bbshell_close(fd);
+
+        var it = std.mem.splitScalar(u8, content, '\n');
+        while (it.next()) |raw_line| {
+            const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
+                raw_line[0 .. raw_line.len - 1]
+            else
+                raw_line;
+            if (line.len > 0) {
+                const dup = self.alloc.dupe(u8, line) catch continue;
+                self.history.append(self.alloc, dup) catch {};
+            }
+        }
+        if (max_size > 0 and self.history.items.len > max_size) {
+            const drop_n = self.history.items.len - max_size;
+            for (self.history.items[0..drop_n]) |old| {
+                if (old.len > 0) self.alloc.free(old);
+            }
+            const rem = self.history.items.len - drop_n;
+            std.mem.copyForwards([]u8, self.history.items[0..rem], self.history.items[drop_n..]);
+            self.history.shrinkRetainingCapacity(rem);
+        }
+        return @intCast(fsz);
+    }
+
+    fn setDraft(self: *Editor, s: []const u8) void {
+        if (self.draft.len > 0) self.alloc.free(self.draft);
+        self.draft = if (s.len > 0) (self.alloc.dupe(u8, s) catch &.{}) else &.{};
+    }
+
+    fn setSearchSavedText(self: *Editor, s: []const u8) void {
+        if (self.search_saved_text.len > 0) self.alloc.free(self.search_saved_text);
+        self.search_saved_text = if (s.len > 0) (self.alloc.dupe(u8, s) catch &.{}) else &.{};
+    }
+
+    fn historyPrev(self: *Editor) void {
+        if (self.history.items.len == 0 or self.hist_idx == 0) return;
+        if (self.hist_idx == self.history.items.len) {
+            self.setDraft(self.buf.text());
+        }
+        self.hist_idx -= 1;
+        self.buf.set(self.history.items[self.hist_idx]);
+    }
+
+    fn historyNext(self: *Editor) void {
+        if (self.hist_idx >= self.history.items.len) return;
+        self.hist_idx += 1;
+        if (self.hist_idx == self.history.items.len) {
+            self.buf.set(self.draft);
+        } else {
+            self.buf.set(self.history.items[self.hist_idx]);
+        }
+    }
+
+    fn findHistoryMatch(self: *const Editor, query: []const u8, from_idx: usize) ?usize {
+        if (self.history.items.len == 0) return null;
+        var i = if (from_idx >= self.history.items.len) self.history.items.len else from_idx + 1;
+        while (i > 0) {
+            i -= 1;
+            if (query.len == 0 or std.mem.indexOf(u8, self.history.items[i], query) != null) {
+                return i;
+            }
+        }
+        return null;
+    }
+
+    fn findHistoryMatchForward(self: *const Editor, query: []const u8, from_idx: usize) ?usize {
+        var i = from_idx;
+        while (i < self.history.items.len) : (i += 1) {
+            if (query.len == 0 or std.mem.indexOf(u8, self.history.items[i], query) != null) {
+                return i;
+            }
+        }
+        return null;
+    }
+
+    fn doYankLastArg(self: *Editor) void {
+        if (self.history.items.len == 0) return;
+        if (self.yank_arg_active) {
+            if (self.yank_arg_hist_idx == 0) return;
+            self.yank_arg_hist_idx -= 1;
+            const arg = lastWordOfLine(self.history.items[self.yank_arg_hist_idx]);
+            self.buf.replaceRange(self.yank_arg_start, self.yank_arg_end, arg);
+            self.yank_arg_end = self.yank_arg_start + arg.len;
+            return;
+        }
+        self.pushUndo();
+        const hidx = self.history.items.len - 1;
+        const arg = lastWordOfLine(self.history.items[hidx]);
+        const start = self.buf.cursor;
+        self.buf.insert(arg);
+        self.yank_arg_active = true;
+        self.yank_arg_hist_idx = hidx;
+        self.yank_arg_start = start;
+        self.yank_arg_end = start + arg.len;
+    }
+
+    fn updateSearch(self: *Editor, from_idx: usize) void {
+        self.search_match = self.findHistoryMatch(self.search_query.items, from_idx);
+        if (self.search_match) |idx| {
+            self.buf.set(self.history.items[idx]);
+        }
+    }
+
+    fn runNamedAction(self: *Editor, action: []const u8) StepAction {
+        if (action.len >= 2 and action[0] == '"' and action[action.len - 1] == '"') {
+            self.pushUndo();
+            self.buf.insert(action[1 .. action.len - 1]);
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "beginning-of-line")) {
+            self.buf.moveHome();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "end-of-line")) {
+            self.buf.moveEnd();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "backward-char")) {
+            self.buf.moveLeft();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "forward-char")) {
+            self.buf.moveRight();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "backward-word")) {
+            self.buf.moveWordLeft();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "forward-word")) {
+            self.buf.moveWordRight();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "previous-history")) {
+            self.historyPrev();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "next-history")) {
+            self.historyNext();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "kill-line")) {
+            self.pushUndo();
+            self.pushKill(self.buf.killToEnd(self.alloc));
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "unix-line-discard")) {
+            self.pushUndo();
+            self.pushKill(self.buf.killToStart(self.alloc));
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "unix-word-rubout")) {
+            self.pushUndo();
+            self.pushKill(self.buf.killPrevWord(self.alloc));
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "yank")) {
+            self.doYank();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "yank-pop")) {
+            self.doYankPop();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "yank-last-arg")) {
+            self.doYankLastArg();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "undo")) {
+            self.doUndo();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "transpose-chars")) {
+            self.pushUndo();
+            self.buf.transposeChars();
+            return .continue_edit;
+        }
+        if (std.mem.eql(u8, action, "clear-screen")) return .clear_screen;
+        if (std.mem.eql(u8, action, "complete")) return .complete;
+        if (std.mem.eql(u8, action, "reverse-search-history")) {
+            self.search_mode = true;
+            self.search_query.clearRetainingCapacity();
+            self.setSearchSavedText(self.buf.text());
+            self.search_saved_cursor = self.buf.cursor;
+            self.updateSearch(self.history.items.len);
+            return .continue_edit;
+        }
+        return .continue_edit;
+    }
+
+    fn handleSearchKey(
+        self: *Editor,
+        key: Key,
+        bindings: *const std.StringHashMap([]u8),
+        shell_bindings: *const std.StringHashMap([]u8),
+    ) StepAction {
+        switch (key) {
+            .resize => return .continue_edit,
+            .ctrl_r, .up, .ctrl_p => {
+                if (self.search_match) |idx| {
+                    if (idx > 0) {
+                        if (self.findHistoryMatch(self.search_query.items, idx - 1)) |older| {
+                            self.search_match = older;
+                            self.buf.set(self.history.items[older]);
+                        }
+                    }
+                } else {
+                    self.updateSearch(self.history.items.len);
+                }
+                return .continue_edit;
+            },
+            .ctrl_s, .down, .ctrl_n => {
+                if (self.search_match) |idx| {
+                    if (idx + 1 < self.history.items.len) {
+                        if (self.findHistoryMatchForward(self.search_query.items, idx + 1)) |newer| {
+                            self.search_match = newer;
+                            self.buf.set(self.history.items[newer]);
+                        }
+                    }
+                } else {
+                    self.updateSearch(self.history.items.len);
+                }
+                return .continue_edit;
+            },
+            .backspace => {
+                if (self.search_query.items.len > 0) {
+                    const p = prevCharPos(self.search_query.items, self.search_query.items.len);
+                    self.search_query.shrinkRetainingCapacity(p);
+                    self.updateSearch(self.history.items.len);
+                }
+                return .continue_edit;
+            },
+            .char => |ch| {
+                self.search_query.appendSlice(self.alloc, ch.asSlice()) catch {};
+                self.updateSearch(self.history.items.len);
+                return .continue_edit;
+            },
+            .enter => {
+                self.search_mode = false;
+                const line: []u8 = if (self.buf.text().len > 0)
+                    (self.alloc.dupe(u8, self.buf.text()) catch &.{})
+                else
+                    &.{};
+                return .{ .accept = line };
+            },
+            .ctrl_g, .ctrl_c => {
+                self.search_mode = false;
+                self.buf.set(self.search_saved_text);
+                self.buf.cursor = @min(self.search_saved_cursor, self.buf.text().len);
+                return if (key == .ctrl_c) .interrupt else .continue_edit;
+            },
+            .esc => {
+                self.search_mode = false;
+                return .continue_edit;
+            },
+            else => {
+                self.search_mode = false;
+                return self.handleNormalKey(key, bindings, shell_bindings);
+            },
+        }
+    }
+
+    fn handleNormalKey(
+        self: *Editor,
+        key: Key,
+        bindings: *const std.StringHashMap([]u8),
+        shell_bindings: *const std.StringHashMap([]u8),
+    ) StepAction {
+        if (key != .tab) self.last_was_tab = false;
+        if (key != .alt_y and key != .ctrl_y and key != .resize) self.last_was_yank = false;
+        if (key != .alt_dot and key != .resize) self.yank_arg_active = false;
+
+        // Check `bind -x` shell-command bindings first
+        if (shell_bindings.count() > 0) {
+            if (keyCanonicalName(key)) |kname| {
+                if (shell_bindings.get(kname)) |cmd_v| {
+                    return .{ .run_shell_cmd = cmd_v };
+                }
+            }
+        }
+        // Check user `bind` keymap
+        if (bindings.count() > 0) {
+            if (keyCanonicalName(key)) |kname| {
+                if (bindings.get(kname)) |action_v| {
+                    return self.runNamedAction(action_v);
+                }
+            }
+        }
+
+        switch (key) {
+            .resize => return .continue_edit,
+            .char => |ch| {
+                self.pushUndo();
+                self.buf.insert(ch.asSlice());
+                return .continue_edit;
+            },
+            .enter => {
+                const line: []u8 = if (self.buf.text().len > 0)
+                    (self.alloc.dupe(u8, self.buf.text()) catch &.{})
+                else
+                    &.{};
+                return .{ .accept = line };
+            },
+            .backspace => {
+                if (self.buf.cursor > 0) {
+                    self.pushUndo();
+                    _ = self.buf.backspace();
+                }
+                return .continue_edit;
+            },
+            .delete => {
+                if (self.buf.cursor < self.buf.text().len) {
+                    self.pushUndo();
+                    _ = self.buf.deleteChar();
+                }
+                return .continue_edit;
+            },
+            .tab => return .complete,
+            .left, .ctrl_b => {
+                self.buf.moveLeft();
+                return .continue_edit;
+            },
+            .right, .ctrl_f => {
+                self.buf.moveRight();
+                return .continue_edit;
+            },
+            .home, .ctrl_a => {
+                self.buf.moveHome();
+                return .continue_edit;
+            },
+            .end, .ctrl_e => {
+                self.buf.moveEnd();
+                return .continue_edit;
+            },
+            .word_left => {
+                self.buf.moveWordLeft();
+                return .continue_edit;
+            },
+            .word_right => {
+                self.buf.moveWordRight();
+                return .continue_edit;
+            },
+            .up, .ctrl_p => {
+                self.historyPrev();
+                return .continue_edit;
+            },
+            .down, .ctrl_n => {
+                self.historyNext();
+                return .continue_edit;
+            },
+            .ctrl_d => {
+                if (self.buf.text().len == 0) return .eof;
+                self.pushUndo();
+                _ = self.buf.deleteChar();
+                return .continue_edit;
+            },
+            .ctrl_c => {
+                self.buf.clear();
+                return .interrupt;
+            },
+            .ctrl_k => {
+                if (self.buf.cursor < self.buf.text().len) {
+                    self.pushUndo();
+                    self.pushKill(self.buf.killToEnd(self.alloc));
+                }
+                return .continue_edit;
+            },
+            .ctrl_u => {
+                if (self.buf.cursor > 0) {
+                    self.pushUndo();
+                    self.pushKill(self.buf.killToStart(self.alloc));
+                }
+                return .continue_edit;
+            },
+            .ctrl_w => {
+                if (self.buf.cursor > 0) {
+                    self.pushUndo();
+                    self.pushKill(self.buf.killPrevWord(self.alloc));
+                }
+                return .continue_edit;
+            },
+            .ctrl_y => {
+                self.doYank();
+                return .continue_edit;
+            },
+            .alt_y => {
+                self.doYankPop();
+                return .continue_edit;
+            },
+            .alt_dot => {
+                self.doYankLastArg();
+                return .continue_edit;
+            },
+            .ctrl_underscore => {
+                self.doUndo();
+                return .continue_edit;
+            },
+            .ctrl_t => {
+                self.pushUndo();
+                self.buf.transposeChars();
+                return .continue_edit;
+            },
+            .ctrl_l => return .clear_screen,
+            .ctrl_r, .ctrl_s => {
+                self.search_mode = true;
+                self.search_query.clearRetainingCapacity();
+                self.setSearchSavedText(self.buf.text());
+                self.search_saved_cursor = self.buf.cursor;
+                self.updateSearch(self.history.items.len);
+                return .continue_edit;
+            },
+            .eof => return .eof,
+            .ctrl_g, .esc, .unknown => return .continue_edit,
+        }
+    }
+
+    fn handleKey(
+        self: *Editor,
+        key: Key,
+        bindings: *const std.StringHashMap([]u8),
+        shell_bindings: *const std.StringHashMap([]u8),
+    ) StepAction {
+        if (self.search_mode) {
+            return self.handleSearchKey(key, bindings, shell_bindings);
+        }
+        return self.handleNormalKey(key, bindings, shell_bindings);
+    }
+
+    fn applyCompletion(self: *Editor, st: *state_mod.ShellState) bool {
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        const aa = arena.allocator();
+
+        const ws = findWordStart(self.buf.text(), self.buf.cursor);
+        const word = self.buf.text()[ws..self.buf.cursor];
+        const comp = collectCompletions(aa, self.buf.text(), self.buf.cursor, word, st);
+        const cands = comp.cands;
+        const nospace = comp.nospace;
+        if (cands.len == 0) return false;
+
+        if (cands.len == 1) {
+            self.pushUndo();
+            const c0 = cands[0];
+            if (!nospace and !std.mem.endsWith(u8, c0, "/") and !std.mem.endsWith(u8, c0, " ") and !std.mem.endsWith(u8, c0, "=")) {
+                const repl = std.fmt.allocPrint(aa, "{s} ", .{c0}) catch c0;
+                self.buf.replaceRange(ws, self.buf.cursor, repl);
+            } else {
+                self.buf.replaceRange(ws, self.buf.cursor, c0);
+            }
+            self.last_was_tab = false;
+            return false;
+        }
+
+        const lcp = longestCommonPrefix(aa, cands, caseModeOf(st));
+        if (lcp.len > word.len or (st.rl_completion_ignore_case and lcp.len == word.len and !std.mem.eql(u8, lcp, word) and !self.last_was_tab)) {
+            self.pushUndo();
+            self.buf.replaceRange(ws, self.buf.cursor, lcp);
+            self.last_was_tab = true;
+            return false;
+        }
+
+        const cols_i = sys.bbshell_tty_cols();
+        const cols: usize = if (cols_i > 0) @intCast(cols_i) else 80;
+        var max_w: usize = 1;
+        for (cands) |c| {
+            const cw = displayWidth(c);
+            if (cw > max_w) max_w = cw;
+        }
+        const col_w = max_w + 2;
+        const per_row = if (cols > col_w) cols / col_w else 1;
+        sys.writeStdout("\n");
+        for (cands, 0..) |c, idx| {
+            sys.writeStdout(c);
+            const ci = idx + 1;
+            if (ci % per_row == 0 or ci == cands.len) {
+                sys.writeStdout("\n");
+            } else {
+                const cw = displayWidth(c);
+                const pad = if (col_w > cw) col_w - cw else 1;
+                var k: usize = 0;
+                while (k < pad) : (k += 1) {
+                    sys.writeStdout(" ");
+                }
+            }
+        }
+        self.rendered_cursor_row = 0;
+        self.last_was_tab = true;
+        return true;
+    }
+
+    /// Reads one line interactively using the built-in Readline editor.
+    pub fn readline(self: *Editor, prompt: []const u8, st: *state_mod.ShellState) ReadOutcome {
+        if (sys.bbshell_tty_raw_enter() != 0) {
+            return readLineCooked(self.alloc, prompt);
+        }
+        defer sys.bbshell_tty_raw_leave();
+
+        self.buf.clear();
+        self.clearUndoStack();
+        self.hist_idx = self.history.items.len;
+        self.setDraft("");
+        self.search_mode = false;
+        self.search_query.clearRetainingCapacity();
+        self.search_match = null;
+        self.rendered_cursor_row = 0;
+        self.last_was_yank = false;
+        self.last_was_tab = false;
+
+        renderLine(prompt, self);
+        while (true) {
+            const key = readTtyKey();
+            switch (self.handleKey(key, &st.key_bindings, &st.shell_bindings)) {
+                .continue_edit => renderLine(prompt, self),
+                .clear_screen => {
+                    sys.writeStdout("\x1b[2J\x1b[H");
+                    self.rendered_cursor_row = 0;
+                    renderLine(prompt, self);
+                },
+                .complete => {
+                    _ = self.applyCompletion(st);
+                    renderLine(prompt, self);
+                },
+                .run_shell_cmd => |cmd_ref| {
+                    const cmd_str = self.alloc.dupe(u8, cmd_ref) catch continue;
+                    defer self.alloc.free(cmd_str);
+
+                    // Clear current prompt line and temporarily restore cooked TTY for interactive widgets (e.g. fzf)
+                    var clr: std.ArrayList(u8) = .empty;
+                    defer clr.deinit(self.alloc);
+                    if (self.rendered_cursor_row > 0) {
+                        var nbuf: [32]u8 = undefined;
+                        const ns = std.fmt.bufPrint(&nbuf, "\x1b[{d}A", .{self.rendered_cursor_row}) catch "";
+                        clr.appendSlice(self.alloc, ns) catch {};
+                    }
+                    clr.appendSlice(self.alloc, "\r\x1b[J") catch {};
+                    _ = sys.writeFd(1, clr.items);
+                    sys.bbshell_tty_raw_leave();
+
+                    const saved_status = st.last_status;
+                    var pt_buf: [32]u8 = undefined;
+                    const pt_str = std.fmt.bufPrint(&pt_buf, "{d}", .{self.buf.cursor}) catch "0";
+                    st.setVar("READLINE_LINE", self.buf.text());
+                    st.setVar("READLINE_POINT", pt_str);
+
+                    _ = exec.evalStr(st, cmd_str);
+
+                    const new_line_opt = st.getVarAlloc(self.alloc, "READLINE_LINE");
+                    defer if (new_line_opt) |nl| self.alloc.free(nl);
+                    const new_pt_opt = st.getVarAlloc(self.alloc, "READLINE_POINT");
+                    defer if (new_pt_opt) |np| self.alloc.free(np);
+                    st.unsetVar("READLINE_LINE");
+                    st.unsetVar("READLINE_POINT");
+                    st.last_status = saved_status;
+
+                    if (st.history_dirty) {
+                        self.syncFrom(st.history.items);
+                        st.history_dirty = false;
+                    }
+                    if (new_line_opt) |new_line| {
+                        if (!std.mem.eql(u8, new_line, self.buf.text())) {
+                            self.pushUndo();
+                            self.buf.set(new_line);
+                        }
+                    }
+                    const new_pt_raw: []const u8 = new_pt_opt orelse "";
+                    const pt = if (new_pt_raw.len > 0)
+                        parseReadlinePoint(new_pt_raw, self.buf.text().len)
+                    else
+                        self.buf.text().len;
+                    self.buf.cursor = floorCharBoundary(self.buf.text(), pt);
+
+                    if (st.should_exit) {
+                        return .eof;
+                    }
+                    _ = sys.bbshell_tty_raw_enter();
+                    self.rendered_cursor_row = 0;
+                    renderLine(prompt, self);
+                },
+                .accept => |line| {
+                    self.buf.moveEnd();
+                    renderLine(prompt, self);
+                    sys.writeStdout("\n");
+                    return .{ .line = line };
+                },
+                .interrupt => {
+                    self.buf.moveEnd();
+                    renderLine(prompt, self);
+                    sys.writeStdout("^C\n");
+                    return .interrupted;
+                },
+                .eof => {
+                    sys.writeStdout("\n");
+                    return .eof;
+                },
+            }
+        }
+    }
+};
+
+// ---- Free History File Helpers ----
+
+inline fn fileHelperAlloc() std.mem.Allocator {
+    return if (builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;
+}
+
+/// Reads only lines appended to `path` after `offset` into `dst` (O(delta)), returning the new file offset.
+pub fn readHistoryLinesFrom(
+    alloc: std.mem.Allocator,
+    path: []const u8,
+    offset: usize,
+    max_size: usize,
+    dst: *std.ArrayList([]u8),
+) usize {
+    if (path.len == 0) return offset;
+    const fsz = sys.fileSize(path);
+    if (fsz < 0) return offset;
+    const ufsz: usize = @intCast(fsz);
+    if (ufsz <= offset) return ufsz;
+    const fd = sys.openRedir(path, 0);
+    if (fd < 0) return offset;
+    if (offset > 0) {
+        _ = sys.bbshell_lseek_set(fd, @intCast(offset));
+    }
+    const content = sys.readAllFd(alloc, fd);
+    defer if (content.len > 0) alloc.free(content);
+    _ = sys.bbshell_close(fd);
+
+    var it = std.mem.splitScalar(u8, content, '\n');
+    while (it.next()) |raw_line| {
+        const line = if (raw_line.len > 0 and raw_line[raw_line.len - 1] == '\r')
+            raw_line[0 .. raw_line.len - 1]
+        else
+            raw_line;
+        if (line.len > 0) {
+            const dup = alloc.dupe(u8, line) catch continue;
+            dst.append(alloc, dup) catch {};
+        }
+    }
+    if (max_size > 0 and dst.items.len > max_size) {
+        const drop_n = dst.items.len - max_size;
+        for (dst.items[0..drop_n]) |old| {
+            if (old.len > 0) alloc.free(old);
+        }
+        const rem = dst.items.len - drop_n;
+        std.mem.copyForwards([]u8, dst.items[0..rem], dst.items[drop_n..]);
+        dst.shrinkRetainingCapacity(rem);
+    }
+    return ufsz;
+}
+
+pub fn appendHistoryLineFile(path: []const u8, line: []const u8) usize {
+    if (path.len == 0 or line.len == 0) return 0;
+    if (std.mem.indexOfScalar(u8, line, '\n') != null) return 0;
+    const fd = sys.openRedir(path, 2);
+    if (fd < 0) return 0;
+    defer _ = sys.bbshell_close(fd);
+
+    var stack_buf: [4096]u8 = undefined;
+    if (line.len + 1 <= stack_buf.len) {
+        @memcpy(stack_buf[0..line.len], line);
+        stack_buf[line.len] = '\n';
+        const n = sys.writeFd(fd, stack_buf[0 .. line.len + 1]);
+        return if (n > 0) @intCast(n) else 0;
+    }
+    const alloc = fileHelperAlloc();
+    const payload = alloc.alloc(u8, line.len + 1) catch return 0;
+    defer alloc.free(payload);
+    @memcpy(payload[0..line.len], line);
+    payload[line.len] = '\n';
+    const n = sys.writeFd(fd, payload);
+    return if (n > 0) @intCast(n) else 0;
+}
+
+pub fn appendHistorySliceFile(path: []const u8, entries: []const []const u8, from_idx: usize) i64 {
+    if (path.len == 0) return -1;
+    if (from_idx >= entries.len) return 0;
+    const fd = sys.openRedir(path, 2);
+    if (fd < 0) return -1;
+    defer _ = sys.bbshell_close(fd);
+
+    const alloc = fileHelperAlloc();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    var i = from_idx;
+    while (i < entries.len) : (i += 1) {
+        if (std.mem.indexOfScalar(u8, entries[i], '\n') == null) {
+            out.appendSlice(alloc, entries[i]) catch {};
+            out.append(alloc, '\n') catch {};
+        }
+    }
+    return if (out.items.len > 0) sys.writeFd(fd, out.items) else 0;
+}
+
+pub fn writeHistoryFile(path: []const u8, entries: []const []const u8) bool {
+    if (path.len == 0) return false;
+    const fd = sys.openRedir(path, 1);
+    if (fd < 0) return false;
+    defer _ = sys.bbshell_close(fd);
+
+    const alloc = fileHelperAlloc();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    for (entries) |e| {
+        if (std.mem.indexOfScalar(u8, e, '\n') == null) {
+            out.appendSlice(alloc, e) catch {};
+            out.append(alloc, '\n') catch {};
+        }
+    }
+    _ = sys.writeFd(fd, out.items);
+    return true;
+}
+
+fn lastWordOfLine(line: []const u8) []const u8 {
+    const trimmed = std.mem.trim(u8, line, " \t\r\n");
+    if (trimmed.len == 0) return "";
+    var i = trimmed.len;
+    while (i > 0) {
+        const c = trimmed[i - 1];
+        if (c == ' ' or c == '\t') break;
+        i -= 1;
+    }
+    return trimmed[i..];
+}
+
+fn keyCanonicalName(key: Key) ?[]const u8 {
+    return switch (key) {
+        .ctrl_a => "\\C-a",
+        .ctrl_b => "\\C-b",
+        .ctrl_c => "\\C-c",
+        .ctrl_d => "\\C-d",
+        .ctrl_e => "\\C-e",
+        .ctrl_f => "\\C-f",
+        .ctrl_g => "\\C-g",
+        .ctrl_k => "\\C-k",
+        .ctrl_l => "\\C-l",
+        .ctrl_n => "\\C-n",
+        .ctrl_p => "\\C-p",
+        .ctrl_r => "\\C-r",
+        .ctrl_s => "\\C-s",
+        .ctrl_t => "\\C-t",
+        .ctrl_u => "\\C-u",
+        .ctrl_w => "\\C-w",
+        .ctrl_y => "\\C-y",
+        .ctrl_underscore => "\\C-_",
+        .alt_y => "\\ey",
+        .alt_dot => "\\e.",
+        .word_left => "\\eb",
+        .word_right => "\\ef",
+        else => null,
+    };
+}
+
+// ---- Tab Completion (Programmable + $VAR + Shell-Escaped Paths + Commands) ----
+
+fn needsShellEscape(b: u8) bool {
+    return b == ' ' or b == '\t' or b == '\'' or b == '"' or b == '\\' or
+        b == '(' or b == ')' or b == '&' or b == ';' or b == '|' or
+        b == '<' or b == '>' or b == '$' or b == '*' or b == '?' or
+        b == '[' or b == ']' or b == '#' or b == '`';
+}
+
+/// Escapes shell metacharacters (including spaces) in an unquoted completion candidate.
+pub fn escapeShellPath(alloc: std.mem.Allocator, s: []const u8) []u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |c| {
+        if (needsShellEscape(c)) {
+            out.append(alloc, '\\') catch {};
+        }
+        out.append(alloc, c) catch {};
+    }
+    return out.toOwnedSlice(alloc) catch &.{};
+}
+
+/// Unescapes backslash-escaped characters in a typed path prefix before filesystem matching.
+pub fn unescapeShellPath(alloc: std.mem.Allocator, s: []const u8) []u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '\\' and i + 1 < s.len) {
+            out.append(alloc, s[i + 1]) catch {};
+            i += 2;
+        } else {
+            out.append(alloc, c) catch {};
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(alloc) catch &.{};
+}
+
+const CaseMode = enum {
+    exact,
+    ignore_case,
+    map_case,
+};
+
+fn caseModeOf(st: *const state_mod.ShellState) CaseMode {
+    if (!st.rl_completion_ignore_case) return .exact;
+    if (st.rl_completion_map_case) return .map_case;
+    return .ignore_case;
+}
+
+inline fn foldCompByte(b: u8, mode: CaseMode) u8 {
+    return switch (mode) {
+        .exact => b,
+        .ignore_case => if (b >= 'A' and b <= 'Z') b + 32 else b,
+        .map_case => if (b >= 'A' and b <= 'Z') b + 32 else if (b == '-') '_' else b,
+    };
+}
+
+fn startsWithMode(s: []const u8, prefix: []const u8, mode: CaseMode) bool {
+    if (mode == .exact) return std.mem.startsWith(u8, s, prefix);
+    if (prefix.len > s.len) return false;
+    for (prefix, 0..) |pb, i| {
+        if (foldCompByte(s[i], mode) != foldCompByte(pb, mode)) return false;
+    }
+    return true;
+}
+
+fn longestCommonPrefix(alloc: std.mem.Allocator, items: []const []const u8, mode: CaseMode) []u8 {
+    if (items.len == 0) return &.{};
+    var lcp: []const u8 = items[0];
+    var i: usize = 1;
+    while (i < items.len) : (i += 1) {
+        const other = items[i];
+        const lim = @min(lcp.len, other.len);
+        var k: usize = 0;
+        if (mode == .exact) {
+            while (k < lim and lcp[k] == other[k]) : (k += 1) {}
+        } else {
+            while (k < lim and foldCompByte(lcp[k], mode) == foldCompByte(other[k], mode)) : (k += 1) {}
+        }
+        const safe = floorCharBoundary(lcp, k);
+        lcp = lcp[0..safe];
+        if (lcp.len == 0) break;
+    }
+    return if (lcp.len > 0) (alloc.dupe(u8, lcp) catch &.{}) else &.{};
+}
+
+const BUILTIN_NAMES = [_][]const u8{
+    "alias",    "bg",       "bind",     "break",
+    "builtin",  "cd",       "command",  "compgen",
+    "complete", "compopt",  "continue", "declare",
+    "dirs",     "echo",     "eval",     "exec",
+    "exit",     "export",   "false",    "fc",
+    "fg",       "getopts",  "hash",     "history",
+    "jobs",     "kill",     "let",      "local",
+    "mapfile",  "popd",     "printf",   "pushd",
+    "pwd",      "read",     "readarray", "readonly",
+    "return",   "set",      "shift",    "shopt",
+    "source",   "test",     "trap",     "true",
+    "type",     "typeset",  "umask",    "unalias",
+    "unset",    "wait",
+};
+
+pub fn builtinNames() []const []const u8 {
+    return &BUILTIN_NAMES;
+}
+
+/// Finds the start of the current word, treating `\ ` (escaped space) as part of the word.
+fn findWordStart(text: []const u8, cursor: usize) usize {
+    var i = @min(cursor, text.len);
+    while (i > 0) {
+        const b = text[i - 1];
+        const is_sep = b == ' ' or b == '\t' or b == '|' or b == ';' or
+            b == '&' or b == '(' or b == '<' or b == '>';
+        if (is_sep) {
+            if (i >= 2 and text[i - 2] == '\\') {
+                i -= 2;
+                continue;
+            }
+            break;
+        }
+        i -= 1;
+    }
+    return i;
+}
+
+fn sortStrings(slice: [][]u8) void {
+    std.mem.sort([]u8, slice, {}, struct {
+        fn lt(_: void, a: []u8, b: []u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lt);
+}
+
+fn collectVarCompletions(alloc: std.mem.Allocator, word: []const u8, st: *const state_mod.ShellState) [][]u8 {
+    const braced = std.mem.startsWith(u8, word, "${");
+    const prefix = if (braced) word[2..] else word[1..];
+    var seen = std.StringHashMap(void).init(alloc);
+    var out: std.ArrayList([]u8) = .empty;
+
+    const specials = [_][]const u8{
+        "BASH_REMATCH", "BASH_SOURCE", "BASH_VERSION",
+        "FUNCNAME",     "HISTCONTROL", "HISTFILE",
+        "HISTSIZE",     "HOME",        "IFS",
+        "LINENO",       "OLDPWD",      "OPTIND",
+        "PATH",         "PIPESTATUS",  "PS1",
+        "PS2",          "PWD",         "RANDOM",
+        "SECONDS",
+    };
+
+    const mode = caseModeOf(st);
+    var it = st.vars.keyIterator();
+    while (it.next()) |kp| {
+        const k = kp.*;
+        if (startsWithMode(k, prefix, mode) and !seen.contains(k)) {
+            seen.put(k, {}) catch {};
+            const cand = if (braced)
+                (std.fmt.allocPrint(alloc, "${{{s}}}", .{k}) catch continue)
+            else
+                (std.fmt.allocPrint(alloc, "${s}", .{k}) catch continue);
+            out.append(alloc, cand) catch {};
+        }
+    }
+    for (specials) |sp| {
+        if (startsWithMode(sp, prefix, mode) and !seen.contains(sp)) {
+            seen.put(sp, {}) catch {};
+            const cand = if (braced)
+                (std.fmt.allocPrint(alloc, "${{{s}}}", .{sp}) catch continue)
+            else
+                (std.fmt.allocPrint(alloc, "${s}", .{sp}) catch continue);
+            out.append(alloc, cand) catch {};
+        }
+    }
+    const slice = out.toOwnedSlice(alloc) catch return &.{};
+    sortStrings(slice);
+    return slice;
+}
+
+/// Splits the active command segment of `line` (up to `cursor`) into `(COMP_WORDS, COMP_CWORD)`.
+fn tokenizeCompWords(alloc: std.mem.Allocator, line: []const u8, cursor: usize) struct { words: [][]u8, cword: usize } {
+    const lim = @min(cursor, line.len);
+    var seg_start: usize = 0;
+    var k: usize = 0;
+    var in_sq = false;
+    var in_dq = false;
+    while (k < lim) {
+        const c = line[k];
+        if (in_sq) {
+            if (c == '\'') in_sq = false;
+        } else if (in_dq) {
+            if (c == '\\' and k + 1 < lim) {
+                k += 2;
+                continue;
+            }
+            if (c == '"') in_dq = false;
+        } else {
+            if (c == '\\' and k + 1 < lim) {
+                k += 2;
+                continue;
+            }
+            if (c == '\'') in_sq = true else if (c == '"') in_dq = true else if (c == ';' or c == '|' or c == '&') {
+                seg_start = k + 1;
+            }
+        }
+        k += 1;
+    }
+
+    var words: std.ArrayList([]u8) = .empty;
+    var cur: std.ArrayList(u8) = .empty;
+    var has_word = false;
+    var i = seg_start;
+    in_sq = false;
+    in_dq = false;
+    while (i < lim) {
+        const c = line[i];
+        if (in_sq) {
+            if (c == '\'') in_sq = false else cur.append(alloc, c) catch {};
+            has_word = true;
+            i += 1;
+        } else if (in_dq) {
+            if (c == '\\' and i + 1 < lim) {
+                cur.append(alloc, line[i + 1]) catch {};
+                i += 2;
+            } else if (c == '"') {
+                in_dq = false;
+                i += 1;
+            } else {
+                cur.append(alloc, c) catch {};
+                i += 1;
+            }
+            has_word = true;
+        } else if (c == ' ' or c == '\t') {
+            if (has_word) {
+                words.append(alloc, cur.toOwnedSlice(alloc) catch &.{}) catch {};
+                has_word = false;
+            }
+            i += 1;
+        } else if (c == '\'') {
+            in_sq = true;
+            has_word = true;
+            i += 1;
+        } else if (c == '"') {
+            in_dq = true;
+            has_word = true;
+            i += 1;
+        } else if (c == '\\' and i + 1 < lim) {
+            cur.append(alloc, line[i + 1]) catch {};
+            has_word = true;
+            i += 2;
+        } else {
+            cur.append(alloc, c) catch {};
+            has_word = true;
+            i += 1;
+        }
+    }
+    if (has_word) {
+        words.append(alloc, cur.toOwnedSlice(alloc) catch &.{}) catch {};
+    } else {
+        words.append(alloc, &.{}) catch {};
+    }
+    const owned = words.toOwnedSlice(alloc) catch return .{ .words = &.{}, .cword = 0 };
+    const cword = if (owned.len > 0) owned.len - 1 else 0;
+    return .{ .words = owned, .cword = cword };
+}
+
+fn collectCompletions(
+    alloc: std.mem.Allocator,
+    line: []const u8,
+    cursor: usize,
+    word: []const u8,
+    st: *state_mod.ShellState,
+) struct { cands: [][]u8, nospace: bool } {
+    // 1. Variable name completion ($VAR or ${VAR)
+    if (std.mem.startsWith(u8, word, "$") and std.mem.indexOfScalar(u8, word, '/') == null) {
+        return .{ .cands = collectVarCompletions(alloc, word, st), .nospace = false };
+    }
+
+    const tok = tokenizeCompWords(alloc, line, cursor);
+    const words = tok.words;
+    const cword = tok.cword;
+    const is_cmd_pos = cword == 0;
+    const cmd_name: []const u8 = if (words.len > 0) words[0] else "";
+    const prev_word: []const u8 = if (cword > 0 and cword - 1 < words.len) words[cword - 1] else "";
+
+    const mode = caseModeOf(st);
+    var seen = std.StringHashMap(void).init(alloc);
+    var out: std.ArrayList([]u8) = .empty;
+    var nospace = false;
+
+    // 2. Programmable completion registered via `complete` (with lazy pluggable loader)
+    if (!is_cmd_pos and cmd_name.len > 0) {
+        comp_plugins.ensureLoaded(cmd_name, st);
+        const lookup_name = comp_plugins.sanitizeCmdName(cmd_name) orelse cmd_name;
+        const spec_ptr = st.completions.getPtr(cmd_name) orelse
+            st.completions.getPtr(lookup_name) orelse
+            st.completions.getPtr("");
+        if (spec_ptr) |spec| {
+            // Snapshot fields before invoking user function (which may mutate `st.completions`)
+            const sp_nospace = spec.nospace;
+            const sp_files = spec.files;
+            const sp_dirs = spec.dirs;
+            const sp_default_fallback = spec.default_fallback;
+            const sp_wordlist: ?[]u8 = if (spec.wordlist) |wl| (alloc.dupe(u8, wl) catch null) else null;
+            const sp_func_name: ?[]u8 = if (spec.func_name) |fnm| (alloc.dupe(u8, fnm) catch null) else null;
+
+            nospace = sp_nospace;
+            st.comp_nospace = sp_nospace;
+            if (sp_wordlist) |wl| {
+                var wlit = std.mem.splitScalar(u8, wl, ' ');
+                while (wlit.next()) |w| {
+                    const tw = std.mem.trim(u8, w, " \t\r\n");
+                    if (tw.len > 0 and startsWithMode(tw, word, mode) and !seen.contains(tw)) {
+                        const dup = alloc.dupe(u8, tw) catch continue;
+                        seen.put(dup, {}) catch {};
+                        out.append(alloc, dup) catch {};
+                    }
+                }
+            }
+            if (sp_func_name) |fname| {
+                const req = exec.CompRequest{
+                    .func_name = fname,
+                    .cmd_name = cmd_name,
+                    .cur_word = word,
+                    .prev_word = prev_word,
+                    .words = words,
+                    .cword = cword,
+                    .line = line,
+                    .point = cursor,
+                };
+                const results = exec.runCompFunc(alloc, req, st);
+                for (results) |r| {
+                    if (!seen.contains(r)) {
+                        seen.put(r, {}) catch {};
+                        out.append(alloc, r) catch {};
+                    }
+                }
+                if (st.comp_nospace) {
+                    nospace = true;
+                }
+            }
+            if (sp_files or sp_dirs) {
+                for (sys.listDirEntries(alloc, ".")) |ent| {
+                    const is_d = std.mem.endsWith(u8, ent, "/");
+                    if (sp_dirs and !is_d) continue;
+                    if (startsWithMode(ent, word, mode) and !seen.contains(ent)) {
+                        seen.put(ent, {}) catch {};
+                        out.append(alloc, escapeShellPath(alloc, ent)) catch {};
+                    }
+                }
+            }
+            if (out.items.len > 0 or !sp_default_fallback) {
+                const slice: [][]u8 = out.toOwnedSlice(alloc) catch &.{};
+                sortStrings(slice);
+                return .{ .cands = slice, .nospace = nospace };
+            }
+        } else {
+            const ereq = comp_plugins.ExecCompRequest{
+                .cmd_name = cmd_name,
+                .cur_word = word,
+                .prev_word = prev_word,
+                .words = words,
+                .cword = cword,
+                .line = line,
+                .point = cursor,
+            };
+            if (comp_plugins.runExecPlugin(alloc, ereq, st)) |cands| {
+                for (cands) |r| {
+                    if (startsWithMode(r, word, mode) and !seen.contains(r)) {
+                        seen.put(r, {}) catch {};
+                        out.append(alloc, r) catch {};
+                    }
+                }
+                if (out.items.len > 0) {
+                    const slice: [][]u8 = out.toOwnedSlice(alloc) catch &.{};
+                    sortStrings(slice);
+                    return .{ .cands = slice, .nospace = false };
+                }
+            }
+        }
+    }
+
+    // 3. Command position completion
+    if (is_cmd_pos and std.mem.indexOfScalar(u8, word, '/') == null and
+        !std.mem.startsWith(u8, word, ".") and !std.mem.startsWith(u8, word, "~"))
+    {
+        for (builtinNames()) |b| {
+            if (startsWithMode(b, word, mode) and !seen.contains(b)) {
+                const dup = alloc.dupe(u8, b) catch continue;
+                seen.put(dup, {}) catch {};
+                out.append(alloc, dup) catch {};
+            }
+        }
+        var fit = st.funcs.keyIterator();
+        while (fit.next()) |kp| {
+            const k = kp.*;
+            if (startsWithMode(k, word, mode) and !seen.contains(k)) {
+                const dup = alloc.dupe(u8, k) catch continue;
+                seen.put(dup, {}) catch {};
+                out.append(alloc, dup) catch {};
+            }
+        }
+        var ait = st.aliases.keyIterator();
+        while (ait.next()) |kp| {
+            const k = kp.*;
+            if (startsWithMode(k, word, mode) and !seen.contains(k)) {
+                const dup = alloc.dupe(u8, k) catch continue;
+                seen.put(dup, {}) catch {};
+                out.append(alloc, dup) catch {};
+            }
+        }
+        if (word.len > 0) {
+            if (st.getVarAlloc(alloc, "PATH")) |path_env| {
+                var pit = std.mem.splitScalar(u8, path_env, ':');
+                while (pit.next()) |dir| {
+                    if (dir.len == 0) continue;
+                    for (sys.listDirEntries(alloc, dir)) |ent| {
+                        if (std.mem.endsWith(u8, ent, "/")) continue;
+                        if (startsWithMode(ent, word, mode) and !seen.contains(ent)) {
+                            seen.put(ent, {}) catch {};
+                            out.append(alloc, ent) catch {};
+                        }
+                    }
+                }
+            }
+        }
+        const slice: [][]u8 = out.toOwnedSlice(alloc) catch &.{};
+        sortStrings(slice);
+        return .{ .cands = slice, .nospace = false };
+    }
+
+    // 4. Path completion with shell-escaping for spaces & metacharacters
+    const unesc = unescapeShellPath(alloc, word);
+    const slash_pos = std.mem.lastIndexOfScalar(u8, unesc, '/');
+    const dir_prefix: []const u8 = if (slash_pos) |sp| unesc[0 .. sp + 1] else "";
+    const base_prefix: []const u8 = if (slash_pos) |sp| unesc[sp + 1 ..] else unesc;
+    const lookup_dir: []const u8 = if (dir_prefix.len == 0)
+        "."
+    else if (std.mem.startsWith(u8, dir_prefix, "~/")) blk: {
+        const home = st.getVarAlloc(alloc, "HOME") orelse "~";
+        break :blk std.fmt.allocPrint(alloc, "{s}{s}", .{ home, dir_prefix[1..] }) catch dir_prefix;
+    } else dir_prefix;
+
+    const show_hidden = std.mem.startsWith(u8, base_prefix, ".");
+    for (sys.listDirEntries(alloc, lookup_dir)) |ent| {
+        if (!show_hidden and std.mem.startsWith(u8, ent, ".")) continue;
+        if (startsWithMode(ent, base_prefix, mode)) {
+            const raw_cand = std.fmt.allocPrint(alloc, "{s}{s}", .{ dir_prefix, ent }) catch continue;
+            out.append(alloc, escapeShellPath(alloc, raw_cand)) catch {};
+        }
+    }
+    const slice: [][]u8 = out.toOwnedSlice(alloc) catch &.{};
+    sortStrings(slice);
+    return .{ .cands = slice, .nospace = false };
+}
+
+// ---- Terminal Raw Key Decoding & Multi-Line Wrap Rendering ----
+
+fn readTtyRawByte() i32 {
+    return sys.bbshell_tty_read_byte();
+}
+
+fn readByteFd0() ?u8 {
+    var b: [1]u8 = .{0};
+    const n = sys.readFd(0, &b);
+    if (n <= 0) return null;
+    return b[0];
+}
+
+fn readEscapeKey() Key {
+    const r1 = readTtyRawByte();
+    if (r1 < 0) return if (r1 == -2) .resize else .esc;
+    const b1: u8 = @intCast(r1 & 0xFF);
+    if (b1 == '[') {
+        const r2 = readTtyRawByte();
+        if (r2 < 0) return .esc;
+        const b2: u8 = @intCast(r2 & 0xFF);
+        switch (b2) {
+            'A' => return .up,
+            'B' => return .down,
+            'C' => return .right,
+            'D' => return .left,
+            'H' => return .home,
+            'F' => return .end,
+            '0'...'9' => {
+                var seq: [20]u8 = undefined;
+                var slen: usize = 0;
+                seq[slen] = b2;
+                slen += 1;
+                while (slen < seq.len) {
+                    const rn = readTtyRawByte();
+                    if (rn < 0) break;
+                    const bn: u8 = @intCast(rn & 0xFF);
+                    seq[slen] = bn;
+                    slen += 1;
+                    if (bn >= 0x40 and bn <= 0x7E) break;
+                    if (slen > 16) break;
+                }
+                const s = seq[0..slen];
+                if (std.mem.eql(u8, s, "3~")) return .delete;
+                if (std.mem.eql(u8, s, "1~") or std.mem.eql(u8, s, "7~")) return .home;
+                if (std.mem.eql(u8, s, "4~") or std.mem.eql(u8, s, "8~")) return .end;
+                if (std.mem.eql(u8, s, "1;5C") or std.mem.eql(u8, s, "1;3C")) return .word_right;
+                if (std.mem.eql(u8, s, "1;5D") or std.mem.eql(u8, s, "1;3D")) return .word_left;
+                return .unknown;
+            },
+            else => return .unknown,
+        }
+    }
+    if (b1 == 'O') {
+        const r2 = readTtyRawByte();
+        if (r2 < 0) return .esc;
+        const b2: u8 = @intCast(r2 & 0xFF);
+        return switch (b2) {
+            'A' => .up,
+            'B' => .down,
+            'C' => .right,
+            'D' => .left,
+            'H' => .home,
+            'F' => .end,
+            else => .unknown,
+        };
+    }
+    if (b1 == 'b' or b1 == 'B') return .word_left;
+    if (b1 == 'f' or b1 == 'F') return .word_right;
+    if (b1 == 'y' or b1 == 'Y') return .alt_y;
+    if (b1 == '.' or b1 == '_') return .alt_dot;
+    if (b1 == 127 or b1 == 8) return .ctrl_w;
+    return .esc;
+}
+
+fn readTtyKey() Key {
+    const r = readTtyRawByte();
+    if (r == -2) return .resize;
+    if (r < 0) return .eof;
+    const b: u8 = @intCast(r & 0xFF);
+    if (b == 13 or b == 10) return .enter;
+    if (b == 127 or b == 8) return .backspace;
+    if (b == 9) return .tab;
+    if (b == 1) return .ctrl_a;
+    if (b == 2) return .ctrl_b;
+    if (b == 3) return .ctrl_c;
+    if (b == 4) return .ctrl_d;
+    if (b == 5) return .ctrl_e;
+    if (b == 6) return .ctrl_f;
+    if (b == 7) return .ctrl_g;
+    if (b == 11) return .ctrl_k;
+    if (b == 12) return .ctrl_l;
+    if (b == 14) return .ctrl_n;
+    if (b == 16) return .ctrl_p;
+    if (b == 18) return .ctrl_r;
+    if (b == 19) return .ctrl_s;
+    if (b == 20) return .ctrl_t;
+    if (b == 21) return .ctrl_u;
+    if (b == 23) return .ctrl_w;
+    if (b == 24) {
+        // Ctrl-X prefix (e.g., Ctrl-X Ctrl-U for undo)
+        const r2 = readTtyRawByte();
+        if (r2 == 21) return .ctrl_underscore;
+        return .unknown;
+    }
+    if (b == 25) return .ctrl_y;
+    if (b == 27) return readEscapeKey();
+    if (b == 31) return .ctrl_underscore;
+    if (b < 32) return .unknown;
+
+    const seq_len = utf8SeqLen(b);
+    var kc = KeyChar{};
+    kc.buf[0] = b;
+    kc.len = 1;
+    var i: usize = 1;
+    while (i < seq_len and i < 4) : (i += 1) {
+        const rn = readTtyRawByte();
+        if (rn < 0) break;
+        kc.buf[i] = @intCast(rn & 0xFF);
+        kc.len = @intCast(i + 1);
+    }
+    return .{ .char = kc };
+}
+
+/// Sanitizes control chars/newlines and truncates `s` to fit within `max_cols` terminal columns.
+fn truncatePreviewLine(alloc: std.mem.Allocator, s: []const u8, max_cols: usize) []u8 {
+    if (max_cols == 0) return &.{};
+    var out: std.ArrayList(u8) = .empty;
+    var used: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const b = s[i];
+        if (b < 32 or b == 127) {
+            if (used + 1 > max_cols) break;
+            out.append(alloc, ' ') catch {};
+            used += 1;
+            i += 1;
+            continue;
+        }
+        const nx = nextCharPos(s, i);
+        const ch = s[i..nx];
+        const cw = displayWidth(ch);
+        if (used + cw > max_cols) break;
+        out.appendSlice(alloc, ch) catch {};
+        used += cw;
+        i = nx;
+    }
+    return out.toOwnedSlice(alloc) catch &.{};
+}
+
+/// Collects up to `max_items` matching history entries starting from the active match downward.
+fn collectSearchPreview(alloc: std.mem.Allocator, ed: *const Editor, max_items: usize) [][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (ed.history.items.len == 0 or max_items == 0) return &.{};
+    const active_idx = ed.search_match orelse return &.{};
+
+    var seen = std.StringHashMap(void).init(alloc);
+    defer seen.deinit();
+    const active_cmd = ed.history.items[active_idx];
+    seen.put(active_cmd, {}) catch {};
+    out.append(alloc, active_cmd) catch {};
+
+    var i = active_idx;
+    var scanned: usize = 0;
+    while (i > 0 and out.items.len < max_items and scanned < 20000) {
+        i -= 1;
+        scanned += 1;
+        const cand = ed.history.items[i];
+        if (ed.search_query.items.len == 0 or std.mem.indexOf(u8, cand, ed.search_query.items) != null) {
+            if (!seen.contains(cand)) {
+                seen.put(cand, {}) catch {};
+                out.append(alloc, cand) catch {};
+            }
+        }
+    }
+    return out.toOwnedSlice(alloc) catch &.{};
+}
+
+/// Parses `READLINE_POINT` (decimal or `0x...` hex such as fzf's `0x7fffffff`), clamped to `max_len`.
+fn parseReadlinePoint(raw: []const u8, max_len: usize) usize {
+    const s = std.mem.trim(u8, raw, " \t\r\n");
+    if (s.len == 0) return 0;
+    if (s[0] == '-') return 0;
+    if ((std.mem.startsWith(u8, s, "0x") or std.mem.startsWith(u8, s, "0X")) and s.len > 2) {
+        var val: usize = 0;
+        var i: usize = 2;
+        while (i < s.len) : (i += 1) {
+            const c = s[i];
+            const d: usize = if (c >= '0' and c <= '9')
+                c - '0'
+            else if (c >= 'a' and c <= 'f')
+                (c - 'a') + 10
+            else if (c >= 'A' and c <= 'F')
+                (c - 'A') + 10
+            else
+                break;
+            if (val >= max_len) return max_len;
+            val = val * 16 + d;
+        }
+        return @min(val, max_len);
+    }
+    const parsed = std.fmt.parseInt(u64, s, 10) catch return max_len;
+    return if (parsed > max_len) max_len else @intCast(parsed);
+}
+
+fn appendEscNum(alloc: std.mem.Allocator, out: *std.ArrayList(u8), n: usize, suffix: u8) void {
+    var nbuf: [32]u8 = undefined;
+    const s = std.fmt.bufPrint(&nbuf, "\x1b[{d}{c}", .{ n, suffix }) catch return;
+    out.appendSlice(alloc, s) catch {};
+}
+
+fn renderLine(prompt: []const u8, ed: *Editor) void {
+    var arena = std.heap.ArenaAllocator.init(ed.alloc);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const cols_i = sys.bbshell_tty_cols();
+    const cols: usize = if (cols_i > 0) @intCast(cols_i) else 80;
+    var out: std.ArrayList(u8) = .empty;
+
+    // Move back to row 0, col 0 of the current logical input and clear all wrapped lines
+    if (ed.rendered_cursor_row > 0) {
+        appendEscNum(aa, &out, ed.rendered_cursor_row, 'A');
+    }
+    out.appendSlice(aa, "\r\x1b[J") catch {};
+
+    const shown_prompt: []const u8 = if (ed.search_mode) blk: {
+        const prefix = if (ed.search_match != null or ed.search_query.items.len == 0)
+            "(reverse-i-search)'"
+        else
+            "(failed reverse-i-search)'";
+        break :blk std.fmt.allocPrint(aa, "{s}{s}': ", .{ prefix, ed.search_query.items }) catch prompt;
+    } else prompt;
+
+    const stripped = stripPromptMarkers(aa, shown_prompt);
+    out.appendSlice(aa, stripped) catch {};
+    out.appendSlice(aa, ed.buf.text()) catch {};
+
+    const pw = displayWidth(shown_prompt);
+    const total_w = pw + displayWidth(ed.buf.text());
+    const cursor_w = if (ed.search_mode)
+        total_w
+    else
+        pw + displayWidth(ed.buf.text()[0..@min(ed.buf.cursor, ed.buf.text().len)]);
+    const lay = computeWrapLayout(total_w, cursor_w, cols);
+
+    // Force wrap past exact right margin so terminal cursor row matches `lay.end_row` consistently
+    if (lay.need_wrap_pad) {
+        out.appendSlice(aa, " \r") catch {};
+    }
+
+    // In Ctrl-R search mode, render up to 23 matching history candidates below the prompt
+    // (capped to terminal height so the prompt row never scrolls off-screen)
+    var extra_rows: usize = 0;
+    if (ed.search_mode) {
+        const rows_i = sys.bbshell_tty_rows();
+        const rows: usize = if (rows_i > 0) @intCast(rows_i) else 24;
+        const avail_rows = if (rows > lay.end_row + 1) rows - lay.end_row - 1 else 0;
+        const max_preview = @min(avail_rows, 23);
+        const preview = collectSearchPreview(aa, ed, max_preview);
+        const max_item_cols = if (cols > 4) cols - 4 else 2;
+        for (preview, 0..) |item, pi| {
+            out.appendSlice(aa, "\r\n") catch {};
+            const shown = truncatePreviewLine(aa, item, max_item_cols);
+            if (pi == 0) {
+                out.appendSlice(aa, "\x1b[7m> ") catch {};
+                out.appendSlice(aa, shown) catch {};
+                out.appendSlice(aa, "\x1b[0m") catch {};
+            } else {
+                out.appendSlice(aa, "\x1b[2m  ") catch {};
+                out.appendSlice(aa, shown) catch {};
+                out.appendSlice(aa, "\x1b[0m") catch {};
+            }
+            extra_rows += 1;
+        }
+    }
+
+    // Move UP from `lay.end_row + extra_rows` to `lay.cursor_row`
+    const bottom_row = lay.end_row + extra_rows;
+    if (bottom_row > lay.cursor_row) {
+        appendEscNum(aa, &out, bottom_row - lay.cursor_row, 'A');
+    }
+    out.append(aa, '\r') catch {};
+    if (lay.cursor_col > 0) {
+        appendEscNum(aa, &out, lay.cursor_col, 'C');
+    }
+
+    ed.rendered_cursor_row = lay.cursor_row;
+    _ = sys.writeFd(1, out.items);
+}
+
+fn readLineCooked(alloc: std.mem.Allocator, prompt: []const u8) ReadOutcome {
+    const stripped = stripPromptMarkers(alloc, prompt);
+    defer if (stripped.len > 0) alloc.free(stripped);
+    sys.writeStdout(stripped);
+
+    var line: std.ArrayList(u8) = .empty;
+    var got_any = false;
+    while (true) {
+        const b = readByteFd0() orelse {
+            if (!got_any) {
+                line.deinit(alloc);
+                return .eof;
+            }
+            break;
+        };
+        got_any = true;
+        if (b == '\n') break;
+        if (b != '\r') line.append(alloc, b) catch {};
+    }
+    return .{ .line = line.toOwnedSlice(alloc) catch &.{} };
+}
+
+// ---- Unit Tests (pure Zig, no TTY needed) ----
+
+fn testChar(s: []const u8) Key {
+    return .{ .char = KeyChar.fromSlice(s) };
+}
+
+test "readline UTF-8 editing, kill ring Alt-Y, and Undo" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var ed = Editor.init(alloc);
+    var empty_bind = std.StringHashMap([]u8).init(alloc);
+    _ = ed.handleKey(testChar("こ"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("ん"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("に"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("ち"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("は"), &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("こんにちは", ed.buf.text());
+    try std.testing.expectEqual(@as(usize, 10), displayWidth(ed.buf.text()));
+
+    _ = ed.handleKey(.left, &empty_bind, &empty_bind);
+    _ = ed.handleKey(.left, &empty_bind, &empty_bind);
+    _ = ed.handleKey(.backspace, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("こんちは", ed.buf.text());
+
+    _ = ed.handleKey(.ctrl_underscore, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("こんにちは", ed.buf.text());
+
+    ed.buf.set("first");
+    _ = ed.handleKey(.ctrl_u, &empty_bind, &empty_bind);
+    ed.buf.set("second");
+    _ = ed.handleKey(.ctrl_u, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("", ed.buf.text());
+    _ = ed.handleKey(.ctrl_y, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("second", ed.buf.text());
+    _ = ed.handleKey(.alt_y, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("first", ed.buf.text());
+    _ = ed.handleKey(.alt_y, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("second", ed.buf.text());
+}
+
+test "readline wrap layout, path escaping, HISTCONTROL, and bind" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const l1 = computeWrapLayout(25, 13, 10);
+    try std.testing.expect(l1.end_row == 2 and l1.cursor_row == 1 and l1.cursor_col == 3 and !l1.need_wrap_pad);
+    const l2 = computeWrapLayout(20, 20, 10);
+    try std.testing.expect(l2.end_row == 2 and l2.cursor_row == 2 and l2.cursor_col == 0 and l2.need_wrap_pad);
+
+    try std.testing.expectEqualStrings("my\\ dir/hello\\ world.txt", escapeShellPath(alloc, "my dir/hello world.txt"));
+    try std.testing.expectEqualStrings("my dir/hello world.txt", unescapeShellPath(alloc, "my\\ dir/hello\\ world.txt"));
+    try std.testing.expectEqual(@as(usize, 4), findWordStart("cat my\\ file", 12));
+
+    var ed = Editor.init(alloc);
+    ed.addHistoryWithPolicy(" secret", "ignoreboth", 100);
+    try std.testing.expectEqual(@as(usize, 0), ed.history.items.len);
+    ed.addHistoryWithPolicy("echo 1", "ignoreboth", 100);
+    ed.addHistoryWithPolicy("echo 1", "ignoreboth", 100);
+    try std.testing.expectEqual(@as(usize, 1), ed.history.items.len);
+    ed.addHistoryWithPolicy("echo 2", "erasedups", 100);
+    ed.addHistoryWithPolicy("echo 1", "erasedups", 100);
+    try std.testing.expectEqual(@as(usize, 2), ed.history.items.len);
+    try std.testing.expectEqualStrings("echo 2", ed.history.items[0]);
+    try std.testing.expectEqualStrings("echo 1", ed.history.items[1]);
+
+    var binds = std.StringHashMap([]u8).init(alloc);
+    var empty_shell = std.StringHashMap([]u8).init(alloc);
+    try binds.put("\\C-t", try alloc.dupe(u8, "\"hello_macro\""));
+    _ = ed.handleKey(.ctrl_t, &binds, &empty_shell);
+    try std.testing.expectEqualStrings("hello_macro", ed.buf.text());
+}
+
+test "readline history navigation and Ctrl-R reverse search" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var ed = Editor.init(alloc);
+    var empty_bind = std.StringHashMap([]u8).init(alloc);
+    ed.addHistory("echo first");
+    ed.addHistory("git status");
+    ed.addHistory("echo second");
+    ed.hist_idx = ed.history.items.len;
+
+    _ = ed.handleKey(testChar("d"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("r"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(.up, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.buf.text());
+    _ = ed.handleKey(.up, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("git status", ed.buf.text());
+    _ = ed.handleKey(.down, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.buf.text());
+    _ = ed.handleKey(.down, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("dr", ed.buf.text());
+
+    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("e"), &empty_bind, &empty_bind);
+    _ = ed.handleKey(testChar("c"), &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.buf.text());
+    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo first", ed.buf.text());
+    _ = ed.handleKey(.ctrl_s, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.buf.text());
+    const act = ed.handleKey(.enter, &empty_bind, &empty_bind);
+    try std.testing.expect(act == .accept);
+
+    ed.buf.set("cat ");
+    _ = ed.handleKey(.alt_dot, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("cat second", ed.buf.text());
+    _ = ed.handleKey(.alt_dot, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("cat status", ed.buf.text());
+    _ = ed.handleKey(.alt_dot, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("cat first", ed.buf.text());
+
+    const t1 = tokenizeCompWords(alloc, "git checkout ma", 15);
+    try std.testing.expect(t1.words.len == 3 and std.mem.eql(u8, t1.words[0], "git") and
+        std.mem.eql(u8, t1.words[1], "checkout") and std.mem.eql(u8, t1.words[2], "ma") and t1.cword == 2);
+    const t2 = tokenizeCompWords(alloc, "echo ok && git log ", 19);
+    try std.testing.expect(t2.words.len == 3 and std.mem.eql(u8, t2.words[0], "git") and
+        std.mem.eql(u8, t2.words[1], "log") and std.mem.eql(u8, t2.words[2], "") and t2.cword == 2);
+
+    _ = ed.handleKey(.ctrl_r, &empty_bind, &empty_bind);
+    const prev = collectSearchPreview(alloc, &ed, 6);
+    try std.testing.expect(prev.len == 3 and std.mem.eql(u8, prev[0], "echo second") and
+        std.mem.eql(u8, prev[1], "git status") and std.mem.eql(u8, prev[2], "echo first"));
+    _ = ed.handleKey(.up, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("git status", ed.buf.text());
+    const prev2 = collectSearchPreview(alloc, &ed, 6);
+    try std.testing.expect(prev2.len == 2 and std.mem.eql(u8, prev2[0], "git status") and
+        std.mem.eql(u8, prev2[1], "echo first"));
+    _ = ed.handleKey(.down, &empty_bind, &empty_bind);
+    try std.testing.expectEqualStrings("echo second", ed.buf.text());
+    _ = ed.handleKey(.esc, &empty_bind, &empty_bind);
+
+    try std.testing.expectEqual(@as(usize, 12), parseReadlinePoint("0x7fffffff", 12));
+    try std.testing.expectEqual(@as(usize, 16), parseReadlinePoint("0x10", 100));
+    try std.testing.expectEqual(@as(usize, 5), parseReadlinePoint("5", 12));
+    try std.testing.expectEqualStrings("a b c", truncatePreviewLine(alloc, "a\nb\tcdef", 5));
+
+    var sh_binds = std.StringHashMap([]u8).init(alloc);
+    try sh_binds.put("\\C-r", try alloc.dupe(u8, "__fzf_history__"));
+    const sh_act = ed.handleKey(.ctrl_r, &empty_bind, &sh_binds);
+    try std.testing.expect(sh_act == .run_shell_cmd);
+
+    try std.testing.expect(startsWithMode("Documents/", "doc", .ignore_case));
+    try std.testing.expect(!startsWithMode("Documents/", "doc", .exact));
+    try std.testing.expect(startsWithMode("my_dir/", "MY-D", .map_case));
+    const mix = [_][]const u8{ "README.md", "readme.txt" };
+    try std.testing.expectEqualStrings("README.", longestCommonPrefix(alloc, &mix, .ignore_case));
+    try std.testing.expectEqualStrings("", longestCommonPrefix(alloc, &mix, .exact));
+}
